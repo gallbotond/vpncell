@@ -87,6 +87,50 @@ that order, before the Windows and macOS design (#69).
 |---|---|---|---|
 | test lab plan and shopping list for #58–#64 | `chore/backend-test-lab-plan` | [#66](https://github.com/gallbotond/vpncell/pull/66) | merged |
 
+## New backends, layer 0 (2026-11-28)
+
+Layer plan: #58 (OpenConnect OC0–OC9), #60 (IKEv2 IK0–IK6). Layer 0 is
+design only and waits for the user's approval; **do not merge these PRs
+without it** (same gate as #69). Host packages and the services masked
+before installing them: see #81's row (PR #100).
+
+| Issue(s) / PR | Branch | PR | State |
+|---|---|---|---|
+| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | (this PR) | waiting for approval |
+
+### #91 IK0 (spike and docs)
+
+- Packages: `charon-systemd`, `strongswan-swanctl`,
+  `libcharon-extra-plugins`, `libcharon-extauth-plugins`,
+  `libstrongswan-standard-plugins` 6.0.4, installed with
+  `--no-install-recommends` after `systemctl mask strongswan.service
+  strongswan-starter.service ipsec.service strongswan-swanctl.service`
+  (none was active afterwards; keep them masked). Host state (`ip rule`,
+  `ip -6 rule`, routes of all tables, `nft list ruleset`, `ip xfrm
+  state/policy`) compared before and after the install and every run:
+  unchanged. No AppArmor change: the spike drives charon over vici, not
+  with the enforced `swanctl`; `charon-systemd`'s profile is in complain
+  mode.
+- `test/ikspike` passed 3 of 3 runs (DESIGN.md §4.6.1): XFRM interfaces
+  with `if_id` 42 and 43 moved into two profile namespaces carry IPv4 and
+  IPv6; nothing visible from inside; all SPD policies in the host
+  stand-in carry an `if_id`; the stand-in's own traffic stays plaintext;
+  rekey keeps the `if_id`; terminate fails closed; no routes, rules or
+  addresses.
+- Surprises: `install_routes = no` alone still adds `ip rule … lookup
+  220` (`routing_table = 0` needed); DNS from the configuration payload
+  reaches `updown` only with `updown.dns_handler = yes`; `ip xfrm policy`
+  also lists charon's per-socket policies (no `if_id`); a killed charon
+  leaves working SAs and policies that a new charon ignores; the
+  `resolve` plugin would reach the host's systemd-resolved even from a
+  test namespace.
+- Harness note: a goroutine locked to Go's main thread that enters a
+  namespace leaves that thread there (Go never destroys the main
+  thread). The spike locks the main thread in `init` and reads host state
+  through `nsenter --net=/proc/1/ns/net`.
+- Decision for the user: host XFRM state (DESIGN.md §4.6.5); open
+  questions §4.6.10.
+
 ## Issue run (2026-11-28)
 
 | Issue(s) / PR | Branch | PR | State |
