@@ -30,6 +30,37 @@ prompt, this file wins.
 - **Ubuntu 26.04 LTS only.** Keep Ubuntu-specific parts in one place, as the
   prompt says. 24.04 is not supported or tested.
 
+> **Proposed change: PENDING, not approved** (issues #69, #70; design in
+> [DESIGN.md](DESIGN.md) §17). Until the user approves it, the bullet
+> above is the decision, and no Windows or macOS platform code is
+> written. If approved, the bullet above becomes the Linux entry and these
+> entries are added:
+>
+> - **Linux: Ubuntu 26.04 LTS** (unchanged). Full design (§1–§16):
+>   namespaces, confined terminals, WireGuard and OpenVPN.
+> - **Windows 11 (x64, arm64) and macOS 15 or later (Apple silicon and
+>   Intel): Firefox containers with WireGuard profiles.** Each profile is
+>   a userspace WireGuard + network stack in its own worker process,
+>   reached only through its SOCKS proxy (§17.3). No adapter, route,
+>   firewall rule or DNS setting is created on the host. Overlapping
+>   subnets and per-profile DNS work as on Linux.
+> - **Terminals on Windows and macOS are not confined.** `vpncell shell`
+>   and `vpncell run` refuse there. `vpncell env <profile>` prints proxy
+>   variables for programs that honour them, and says that it is best
+>   effort, not fail-closed and may leak DNS (§17.6). An enforced mode
+>   (Seatbelt on macOS, a WFP filter per session on Windows) is a later,
+>   separate decision after a spike on each OS.
+> - **OpenVPN on Windows and macOS: not supported** in the first version.
+>   On macOS, `openvpn` 2.7 feeding the userspace stack through
+>   `--dev-node unix:` is the next step, after a spike. Windows has no
+>   such path (§17.5).
+> - **Not chosen:** a kernel driver on Windows (WFP callout), and a
+>   NetworkExtension system extension on macOS. They need EV or Apple
+>   entitlement signing, and per-app routing would still not give
+>   overlapping subnets (§17.2).
+> - Packaging, signing and version numbers: §17.10. Signing accounts,
+>   costs and the version scheme are the user's decisions.
+
 ## Language
 
 - **Go** for the daemon, the CLI and the native messaging host. Explain the
