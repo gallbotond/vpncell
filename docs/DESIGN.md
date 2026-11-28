@@ -46,7 +46,8 @@ The binary, unit, group, path and extension-ID strings live in one Go package
 | `/usr/sbin/vpncelld` | root, `vpncelld.service` | The only privileged long-running component. Profiles, namespaces, tunnels, supervision, control socket, SOCKS5 servers. |
 | `vpncelld session-helper` (same binary, internal mode) | root, then the caller's uid | One per terminal session. Enters the profile namespace, sets up the private mount namespace, starts the user command with full privilege drop, then drops its own privileges and reports the exit status. |
 | `vpncelld ovpn-hook` (same binary, internal mode) | root, started by `openvpn` | OpenVPN `--up`/`--down` hook. Moves the tun device into the namespace and applies pushed addresses, routes and DNS there. |
-| `/usr/bin/vpncell` | the user | CLI. Talks only to the control socket. |
+| `vpncelld oc-exec` / `vpncelld oc-hook` (same binary, internal modes; planned, §4.5) | root, in `vpncell-openconnect@<profile>` | `oc-exec` builds openconnect's arguments, gets the login cookie and hands it over on stdin, then execs `openconnect`. `oc-hook` is openconnect's `--script`: moves the tun into the namespace and applies addresses, routes and DNS there. |
+| `/usr/bin/vpncell` | the user | CLI. Talks only to the control socket. For OpenConnect logins it also runs `openconnect --authenticate` as the user (planned, §4.5.8). |
 | `/usr/lib/vpncell/vpncell-native` | the user, started by Firefox or the portal | Native messaging host. Relays between the extension and the control socket. |
 | Firefox extension (TypeScript → JS) | Firefox | Container → profile mapping, `proxy.onRequest`, popup UI. |
 
@@ -91,7 +92,9 @@ them.
 
 Privileged code is `cmd/vpncelld` plus `internal/{netns,backend,session,socks,firewall,dnsfiles}`.
 Nothing in the daemon calls a shell or `ip`/`wg`/`nft`. The only external
-program it starts is `openvpn`, and only through systemd.
+program it starts is `openvpn`, and only through systemd. The planned
+OpenConnect backend (§4.5) adds `openconnect`, also only through systemd
+(its own unit); the CLI runs `openconnect --authenticate` as the user.
 
 ## 4. Namespaces and tunnels
 
@@ -209,6 +212,368 @@ management /run/vpncell/<profile>/mgmt.sock unix
 - **AppArmor:** Ubuntu 26.04 ships no AppArmor profile for `openvpn` (checked:
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
+
+### 4.5 OpenConnect (design for #81, not built yet)
+
+Status: **proposed** (OC0, #81), waiting for the user's approval. Layers
+OC1–OC9 (#82–#90) build it; the table at the end of this section says what
+each one ships. Background: #58, #59, #72.
+
+`openconnect` (9.12 from Ubuntu universe) speaks Cisco AnyConnect / Secure
+Client first (`--protocol anyconnect`), and later GlobalProtect, Pulse,
+F5, Fortinet and Array through the same backend (OC8). It runs like
+OpenVPN (§4.4): a templated systemd unit in the host namespace, with a
+vpncell hook that moves the tun device into the profile namespace and
+configures it there. The new part is the login: OpenConnect separates the
+login (which produces a session **cookie**) from the tunnel (which uses
+the cookie), so an interactive login can run as the user while the
+tunnel runs as root.
+
+#### 4.5.1 Verified on this host
+
+Checked on 2026-11-28 with openconnect 9.12-3.3 and ocserv 1.3.0-3, in
+test namespaces only (a server namespace, one that stands in for the host
+namespace, and a profile namespace, joined by a veth pair). The scripts are
+in `test/spikes/oc0/`. The design below relies on these results, not on
+the documentation alone.
+
+| What | Result |
+|---|---|
+| `openconnect --authenticate` (as uid 1000) | exit 0; stdout has exactly five shell assignments: `COOKIE`, `HOST`, `CONNECT_URL`, `FINGERPRINT`, `RESOLVE`. With `--servercert`, `FINGERPRINT` is the `pin-sha256:` pin. The ocserv cookie was 238 bytes. Prompts and messages go to stderr / the terminal, never to stdout (checked through a pty with password + TOTP). |
+| `--authenticate` failures | all exit 1; only stderr differs: unknown certificate (prints the `--servercert pin-sha256:…` to use), wrong pin (`None of the 1 fingerprint(s) specified via --servercert match`), wrong password (`Login failed.`, then `User input required in non-interactive mode`), wrong OTP (`401 Authentication failed`), unreachable (`Failed to open HTTPS connection`). |
+| `--cookie-on-stdin` | reads one line from stdin. The cookie is not in `/proc/<pid>/cmdline` and not in the hook's environment. |
+| `--script` | run through `/bin/sh -c`, so `vpncelld oc-hook <profile>` gets its arguments. The script inherits openconnect's whole environment (a terminal's `DISPLAY`, `SUDO_*` … appear), so the hook reads only the variables it knows. |
+| Hook `reason` values | `pre-init` (no tun yet), `connect` (tun exists in openconnect's namespace, down, no address), `attempt-reconnect` (once per attempt), `reconnect` (same tun, wherever it is now), `disconnect` (every orderly exit). |
+| Hook variables (ocserv) | `TUNDEV`, `VPNGATEWAY`, `VPNPID`, `INTERNAL_IP4_ADDRESS`/`_NETMASK`/`_NETMASKLEN`/`_NETADDR`/`_MTU`, `INTERNAL_IP4_DNS` (**holds the IPv6 DNS server too**: `10.99.0.53 fd99::53`), `INTERNAL_IP6_ADDRESS`, `INTERNAL_IP6_NETMASK` (`addr/len`), `CISCO_DEF_DOMAIN` (space-separated list), `CISCO_SPLIT_DNS`, `CISCO_SPLIT_INC`/`_EXC` with `_n_ADDR`/`_MASK`/`_MASKLEN`, `CISCO_IPV6_SPLIT_INC_n_ADDR`/`_MASKLEN`, and the raw `X-CSTP-*` headers, among them `X-CSTP-Session-Timeout-Remaining` (seconds until the login expires). The variables are the same on `reconnect`. |
+| Tun moved into the profile namespace | IPv4 and IPv6 traffic flows, also with openconnect's vhost-net acceleration (`Using vhost-net for tun acceleration`). Without `/dev/vhost-net` it logs `Failed to open /dev/vhost-net` and uses plain tun. |
+| `SIGUSR2` | `attempt-reconnect`, then `reconnect`; same process, same cookie; the tun stays in the profile namespace with its addresses. |
+| Outage (gateway rejects TCP) | one `attempt-reconnect` per try until `--reconnect-timeout`, then `CSTP reconnect failed`, `disconnect`, **exit 1**. With dropped packets one TCP connect can take longer than the timeout. During the outage the tun stays, so the namespace stays fail-closed. |
+| `SIGHUP` | `disconnect`, exit 0, **cookie still valid** (a new openconnect connects with it). |
+| `SIGTERM` (also `systemctl stop`) | sends BYE (`Aborted by caller`), `disconnect`, exit 0; the cookie is **logged off** (ocserv with `persistent-cookies = false`, its default; with `true` ocserv keeps it). |
+| Cookie refused at start | `401 Cookie is not acceptable`, `Cookie was rejected by server; exiting.`, **exit 2**, no hook call at all. |
+| Cookie refused on reconnect | `attempt-reconnect`, `disconnect`, **exit 2**; the tun is gone. |
+| Server ends the session | `Session terminated by server`, `disconnect`, exit 1. |
+| `SIGKILL` | no hook call; the tun disappears with the process; the cookie stays valid. |
+| DTLS blocked (UDP 443 dropped) | TLS carries the traffic (`DTLS in progress`), but the `connect` call comes only after the DTLS attempt, about 8 s later. |
+| Hook fails on `connect` (exit 1) | openconnect logs `Script … returned error 1` and **keeps running**, with the tun left in the host namespace, down and without an address. A `SIGHUP` to `VPNPID` from inside the hook makes it exit (0) cleanly, run `disconnect`, remove the tun and keep the cookie. |
+| Hardened unit | openconnect plus the hook work as a transient service with the hardening listed in 4.5.3 (`CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN`, `NoNewPrivileges`, `ProtectSystem=strict`, `DevicePolicy=closed`, …). `systemctl stop` gives the SIGTERM behaviour above. |
+| `X-CSTP-Session-Timeout` | with ocserv `session-timeout = 3600`, the hook sees `X-CSTP-Session-Timeout-Remaining=3600`, and openconnect logs `Session authentication will expire at …`. |
+| `--external-browser` | present in 9.12 for AnyConnect `single-sign-on-v2`; openconnect listens on the **fixed local port 29786** for the browser's callback (`Accepted incoming external-browser connection on port 29786`). Not tried end to end: ocserv 1.3 has no SSO (OC6 builds ocserv ≥ 1.6). |
+
+Not verified here: SSO end to end (OC6), client certificates (OC3), an IPv6
+gateway address (OC4), other vendors (OC8), a real Cisco headend (OC9).
+
+#### 4.5.2 Shape
+
+```
+user (host namespace)                       root (host namespace)                      profile namespace
+vpncell login work                          vpncelld
+  └ openconnect --authenticate  ── cookie ──▶ (memory only) ── on request ──┐
+     (terminal prompts or the                                               │
+      user's browser for SSO)               vpncell-openconnect@work.service│
+                                              vpncelld oc-exec work ◀───────┘ pipe → stdin
+                                                └ exec openconnect --cookie-on-stdin …
+                                                     └ vpncelld oc-hook work ──── moves vpnoc<N> ──▶ vpnoc<N> + lo
+```
+
+- Interface `vpnoc<N>` (new prefix `brand.OcIfPrefix`; `N` is the
+  profile index as for `vpnwg`/`vpntun`). openconnect creates it with
+  `--interface vpnoc<N>`.
+- **Login methods** (`[openconnect] login`, 10.1):
+  - `password-file`: user name in the profile, password in a root-only file
+    (OC2). No user interaction.
+  - `certificate`: client certificate and key, root-only (OC3).
+  - `interactive`: password + OTP typed by the user in a terminal
+    (`vpncell login`, OC5).
+  - `sso`: SAML/OIDC in the user's browser (`--external-browser`, OC6).
+  A client certificate can be combined with any of them (some gateways ask
+  for both).
+- Two phases in every case: a login produces a cookie, then
+  `openconnect --cookie-on-stdin` uses it. For `password-file` and
+  `certificate` the unit does both phases itself; for `interactive` and
+  `sso` the user does the first.
+
+#### 4.5.3 The unit `vpncell-openconnect@<profile>.service`
+
+```ini
+[Unit]
+Description=vpncell OpenConnect tunnel for profile %i
+After=network-online.target
+Wants=network-online.target
+# Started and stopped by vpncelld; not part of vpncelld.service.
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/vpncelld oc-exec %i
+Restart=on-failure
+RestartSec=5s
+# 2: login needed (no cookie, or the gateway refused it)
+# 3: login refused; 4: server certificate does not match; 5: profile error
+RestartPreventExitStatus=2 3 4 5
+KillSignal=SIGTERM          # logs the session off (see 4.5.7)
+TimeoutStopSec=10s
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+DeviceAllow=/dev/vhost-net rw
+ProtectSystem=strict
+ReadWritePaths=/run/vpncell/profiles/%i
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+SyslogIdentifier=vpncell-openconnect@%i
+```
+
+- `CAP_SYS_ADMIN` is for `setns` in the hook (same as OpenVPN, §4.4).
+- `Type=simple`: openconnect has no sd_notify; "connected" comes from the
+  hook.
+- `Restart=on-failure` covers a lost connection (exit 1) and a crash: the
+  next start logs in again (`password-file`, `certificate`) or reuses the
+  cookie the daemon holds (`interactive`, `sso`). Exit codes 2–5 are not
+  retried: retrying a refused password could lock the user's account, and a
+  certificate mismatch could be an impostor.
+- `/dev/vhost-net` is allowed because it works after the move (4.5.1).
+  Dropping it costs only throughput.
+
+**`vpncelld oc-exec <profile>`** (internal mode, runs as the unit's main
+process before it `exec`s openconnect):
+
+1. Reads and validates the profile file (exit 5 on error). Nothing from the
+   import is passed through as a command line; the arguments are built from
+   the validated fields:
+   `--protocol P --servercert PIN… [--authgroup G] [--user U]
+   [--certificate F --sslkey F] [--no-dtls] --reconnect-timeout S
+   --interface vpnoc<N> --script "/usr/sbin/vpncelld oc-hook <profile>"
+   --non-inter --cookie-on-stdin [--resolve H:IP] URL`.
+2. Gets a cookie:
+   - `password-file`, `certificate`: runs `openconnect --authenticate
+     --non-inter --passwd-on-stdin …` as a child (the password goes in on a
+     pipe), reads the five assignments from its stdout into memory and
+     copies its stderr to the journal. Exit codes from the stderr
+     classification in 4.5.6: login refused → 3, certificate mismatch → 4,
+     anything else → 1 (retried).
+   - `interactive`, `sso`: asks the daemon over the control socket
+     (`tunnel_secret`, §11). No cookie held → exit 2 (login needed).
+3. Creates a pipe, writes `cookie + "\n"`, closes the write end, makes the
+   read end fd 0 and `exec`s openconnect. The cookie never appears in
+   argv, the environment, the journal or a file (4.5.1: not in the cmdline
+   or the hook's environment). The pipe buffer (64 KiB) holds it, so the
+   write cannot block.
+
+#### 4.5.4 The hook `vpncelld oc-hook <profile>`
+
+Runs as root in the host namespace, called by openconnect with the
+vpnc-script environment. Like `ovpn-hook` it does its work with netlink
+itself, so reconnects work while the daemon restarts, and then notifies the
+daemon on a best-effort basis. It never touches the host's routes, rules,
+firewall or DNS, and it never runs vpnc-script.
+
+| `reason` | What the hook does |
+|---|---|
+| `pre-init` | nothing (no tun yet) |
+| `connect` | Check `TUNDEV` against `^vpnoc[0-9]{1,4}$`. Delete a stale link with that name in the profile namespace (left by a killed openconnect only if its fd is still open somewhere; normally none). Move the tun into the namespace, then inside it: addresses (`INTERNAL_IP4_ADDRESS/32`, `INTERNAL_IP6_NETMASK` or `INTERNAL_IP6_ADDRESS/128`), MTU (`INTERNAL_IP4_MTU`), link up, the profile's routes (`routing.routes`, as for OpenVPN; the server's split routes are only reported). Write `pushed.json` and `oc-state.json` (below), then the DNS files. |
+| `attempt-reconnect` | record `reconnecting` in `oc-state.json` (status `connecting`); the tun stays. |
+| `reconnect` | re-apply addresses, MTU and routes inside the namespace (idempotent; the tun is already there), record `connected`. |
+| `disconnect` | record `disconnected`. The tun goes away with the process. |
+
+- **Failure:** if moving or configuring fails, the hook sends `SIGHUP` to
+  `VPNPID`, records the reason (`hook: <error>`) and exits 1. openconnect
+  ignores the script's exit status (4.5.1), so without the signal it would
+  keep a session open with an unconfigured tun in the host namespace.
+  `SIGHUP` keeps the cookie and makes openconnect exit 0, so systemd does
+  not restart it; the daemon shows `failed: hook: …` and does not retry by
+  itself (a hook failure is a bug or a missing namespace).
+- **Pushed DNS:** `INTERNAL_IP4_DNS` (both families; 4.5.1) plus
+  `INTERNAL_IP6_DNS` if present; search domains from `CISCO_DEF_DOMAIN`
+  (split on spaces). `CISCO_SPLIT_DNS` lists domains the gateway wants
+  resolved through the tunnel; vpncell sends all of the profile's DNS
+  through the tunnel anyway, so it is only reported. `dns.use_pushed`
+  defaults to true for OpenConnect, as for OpenVPN.
+- **Routes for status** (#15): `CISCO_SPLIT_INC_*` and
+  `CISCO_IPV6_SPLIT_INC_*` (none means the gateway tunnels everything),
+  `CISCO_SPLIT_EXC_*` as "excluded". Advisory, like OpenVPN's pushed routes.
+- **`oc-state.json`** (`/run/vpncell/profiles/<p>/`, mode 0644, no
+  secrets): `{phase, reason, at, connected_at, login_expires}`. `phase` is
+  `connected`, `reconnecting`, `disconnected` or `failed`;
+  `login_expires` = now + `X-CSTP-Session-Timeout-Remaining` (absent when
+  the gateway sends 0 or `none`).
+- **Process context:** the hook is a child of openconnect inside the unit,
+  so it has the unit's hardening. It may write only to
+  `/run/vpncell/profiles/<p>/` (`ReadWritePaths`); connecting to the
+  control socket works on a read-only mount.
+
+#### 4.5.5 Status
+
+- **State** from the unit (D-Bus `ActiveState`, `ExecMainStatus`) and
+  `oc-state.json`:
+  - `up`: unit active, phase `connected`, tun present in the namespace;
+  - `connecting`: unit activating or active before the first `connect`
+    (up to about 10 s with DTLS blocked, 4.5.1), or phase `reconnecting`;
+  - `login-needed` (new state, §11): the unit exited with 2, or an
+    `interactive`/`sso` profile has no cookie, or `login_expires` has
+    passed;
+  - `failed: <reason>`: exit 3/4/5, or phase `failed` (hook), or the unit
+    is in systemd's failed state;
+  - `down`: unit inactive after `vpncell down`.
+- **Bytes** from the tun's netlink statistics inside the namespace.
+- **Reason** (#14 style): from the exit code and the last openconnect
+  lines in the unit's journal, classified as in 4.5.6. `LogHint`:
+  `journalctl -u vpncell-openconnect@<p>`.
+- **Login expiry** in `vpncell status`: "login expires in 7 h 12 min" from
+  `login_expires`.
+
+#### 4.5.6 Failure reasons
+
+openconnect has no management interface, so reasons come from exit codes
+plus stderr lines. The lines are not a stable API: OC3 pins them in tests
+against the lab server, and unknown output falls back to the generic
+reason with the log hint.
+
+| Reason | Source (verified in 4.5.1) | Unit exit | Retried |
+|---|---|---|---|
+| `server-cert` | `None of the … fingerprint(s) specified via --servercert match` | 4 | no |
+| `auth-failure` | `Login failed.`, `401 Authentication failed` | 3 | no |
+| `login-needed` | `Cookie was rejected by server`, or no cookie | 2 | no |
+| `unreachable` | `Failed to open HTTPS connection`, connection refused, timeout | 1 | yes |
+| `server-ended` | `Session terminated by server` | 1 | yes (password and certificate logins log in again; a stale cookie then gives `login-needed`) |
+| `lost` | `CSTP reconnect failed` after `--reconnect-timeout` | 1 | yes |
+| `hook` | the hook's recorded error | 0 | no |
+
+#### 4.5.7 Lifecycle
+
+- **Up:** write nothing secret; for `interactive`/`sso` without a cookie,
+  go straight to `login-needed` without starting the unit. Otherwise
+  reset-failed and start the unit, then wait (bounded, as for OpenVPN) for
+  phase `connected`.
+- **Down:** stop the unit. `SIGTERM` logs the session off at the gateway
+  (4.5.1), and the daemon forgets the cookie, so an `interactive`/`sso`
+  profile needs a new login after `down`. This is deliberate: `down` means
+  the session is over. (`SIGHUP` would keep the gateway session; see the
+  open question about a "pause".)
+- **Daemon restart:** the unit is not part of `vpncelld.service`, so the
+  tunnel keeps running; `Adopt` finds the active unit and reads
+  `oc-state.json`. openconnect keeps the cookie in its own memory, so its
+  reconnects keep working. The daemon's copy is lost, so if openconnect
+  itself later exits with 1 (outage longer than `reconnect_timeout`) an
+  `interactive`/`sso` profile goes to `login-needed` instead of
+  reconnecting. Keeping the cookie across daemon restarts is an open
+  question (a `memfd` in the daemon's fd store, never on disk).
+- **openconnect crash or `kill -9`:** the tun disappears (4.5.1), systemd
+  restarts the unit, and the hook moves the new tun. The cookie is still
+  valid, so a held cookie works.
+- **Host network change or resume:** `OnHostNetworkChange` sends `SIGUSR2`
+  to the unit's main process (`KillUnit` with `main`), only while the phase
+  is `connected` (same rule as OpenVPN, §12 item 37). Verified: same
+  process, same tun, same addresses.
+- **First start after boot / uninstall** (§13): also remove
+  `vpncell-openconnect@*` units and host-namespace `vpnoc*` links. The
+  NetworkManager drop-in adds `interface-name:vpnoc*` to
+  `unmanaged-devices`.
+
+#### 4.5.8 Interactive login (OC5, OC6)
+
+`vpncell login <profile>` (and `vpncell up` / `vpncell shell` on an
+`on-use` profile when the state is `login-needed` and stdin is a terminal):
+
+1. The CLI sends `login {profile}`. The daemon checks that the caller may
+   use the profile (the `exec` rule) and replies with the login parameters
+   from the profile: gateway URL, protocol, server pins, user group, user
+   name, method. The user never chooses the gateway.
+2. The CLI refuses to run inside a profile namespace (`current` says so):
+   the login must take the same network path as the tunnel, the host's.
+3. The CLI runs, as the calling user in the host namespace,
+   `openconnect --authenticate --protocol P --servercert PIN… [--authgroup
+   G] [--user U] URL` with stdin and stderr on the terminal and stdout on
+   a pipe (4.5.1: only the five assignments arrive there). For `sso` it
+   adds `--external-browser /usr/bin/xdg-open`, so the login page opens in
+   the user's default browser (a Firefox default tab connects directly, as
+   the gateway's identity provider must be reached through the host
+   network). Embedded-browser SSO is not supported.
+4. The CLI parses `COOKIE`, `CONNECT_URL`, `FINGERPRINT`, `RESOLVE` and
+   sends `login {profile, cookie, connect_url, fingerprint, resolve}`. It
+   keeps the cookie only in memory and prints nothing of it.
+5. The daemon checks: `fingerprint` is one of the profile's pins;
+   `connect_url` is `https` with the gateway's host and port; `resolve` is
+   `<gateway host>:<IP literal>`; the cookie is printable ASCII without
+   spaces or newlines, at most 4 KiB. It keeps the cookie in memory only
+   (in the redacting secret type of §13), forgets it on `down`, on exit 2
+   and on `remove`, and starts the unit, which fetches it (4.5.3).
+6. The profile is `up` when the hook reports `connected`; the CLI waits
+   like `vpncell up`.
+
+- **SSO port 29786:** openconnect listens on this fixed local port for the
+  browser's callback (4.5.1). Only one SSO login can run at a time on the
+  host; a second one, or another local user who holds the port, makes it
+  fail with `Failed to listen on local port 29786`. Whether openconnect
+  listens on IPv4 only, and so whether another user could listen on
+  `[::1]:29786` and receive the redirect, is checked in OC6 before SSO
+  ships.
+- Without a terminal (Firefox brings up an `on-use` profile), nothing can
+  prompt: the profile stays `login-needed` and the popup shows
+  `vpncell login <profile>` (OC7). A login button in the popup is a
+  separate design question.
+
+#### 4.5.9 Where the code lives
+
+Portable packages (#68) stay portable; CI's `cross-compile` list gets the
+new portable package.
+
+| Package | What | Platform |
+|---|---|---|
+| `internal/profile` | `[openconnect]` section and its validation | portable |
+| `internal/importer` | `openconnect.go`: URL, pin, user group and file checks; report (pure functions, fuzzed) | portable |
+| `internal/control` | `login` request and reply, `tunnel_secret` (types only), `login-needed` state | portable |
+| `internal/backend` | `StateLoginNeeded`, `Status.LoginExpires` | portable |
+| `internal/ocauth` (new) | runs `openconnect --authenticate` as the user and parses its stdout; used by the CLI | portable (openconnect exists for macOS and Windows too; #69 decides whether it is used there) |
+| `internal/client`, `cmd/vpncell` | `vpncell login`, `up` on `login-needed` | portable |
+| `internal/backend/openconnect` (new) | backend, `oc-exec`, `oc-hook`, status, stderr classification | Linux only (netns, netlink, systemd D-Bus) |
+| `internal/daemon` | cookie store, `login` and `tunnel_secret` handling, events | Linux only |
+| `packaging/systemd/vpncell-openconnect@.service` | the unit | Linux only |
+| `internal/brand` | `OpenConnectUnit`, `OcIfPrefix = "vpnoc"` | portable |
+
+#### 4.5.10 Layers
+
+| Layer | Ships | Tests |
+|---|---|---|
+| OC1 #82 | ocserv 1.3 lab server in a lab namespace (password file, IPv4, full tunnel, pushed DNS), certificate and pin generated at runtime | harness self-test: `--authenticate` succeeds with the test password and fails with a wrong one |
+| OC2 #83 | `backend = "openconnect"`, `protocol = "anyconnect"`, `login = "password-file"`; import; the unit, `oc-exec`, `oc-hook` (`connect`, `disconnect`, failure SIGHUP); IPv4 address, default route, MTU, pushed DNS; status up/connecting/failed; `down` | shell and SOCKS reach the lab responder; DNS from the pushed server; fail closed when the tun is deleted; leak capture: only TCP/UDP 443 to the gateway; host routes, rules, nftables unchanged before, during, after; the password never in `ps`, the journal or `/run/vpncell` |
+| OC3 #84 | IPv6 (`INTERNAL_IP6_*`), split include/exclude in `status`, search domains, `login = "certificate"` (PEM, PKCS#12; encrypted keys rejected), failure reasons of 4.5.6 with exit codes 3/4, byte counts | one lab variant per feature; each failure shows its reason; the stderr lines of 4.5.6 pinned |
+| OC4 #85 | `reconnect` and `attempt-reconnect`, DTLS and TLS-only fallback, `Adopt`, `SIGUSR2`, restart after a crash; second ocserv; ocserv on `free-vm` | overlap with WireGuard and OpenVPN on `10.99.0.0/24`; `kill -9` of openconnect and of `vpncelld` during traffic; UDP 443 blocked; real IPv6 path to `free-vm`; leak capture on `ens18` |
+| OC5 #86 | `login = "interactive"`, `vpncell login`, the `login` request, `tunnel_secret`, state `login-needed` and its event, `login_expires`; ocserv with password + TOTP | TOTP from `oathtool`; cookie never in `ps`, the journal or `/run/vpncell` (grep for it); short ocserv `session-timeout` and a refused cookie lead to `login-needed`; a user not allowed for the profile cannot log in; `down` logs the session off |
+| OC6 #87 | `login = "sso"` with `--external-browser`; ocserv ≥ 1.6 from a pinned tarball, Dex | a scripted browser fills in Dex's form; an expired session gives `login-needed`; the port-29786 check of 4.5.8 |
+| OC7 #88 | popup and badge for `login-needed` with the command; `import --from-nm` for NetworkManager-openconnect | extension unit tests; golden test with a sanitized `vpn.data` |
+| OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` | login phase against OpenConnect's fake servers; README says which vendors are tested end to end |
+| OC9 #90 | interop checks (Keycloak, ASAv if obtainable, a volunteer's real ASA/FTD), release notes | manual checklist |
+
+Until OC7, clients that do not know `login-needed` show it like a failure:
+the popup's state pill is red and the badge shows `!` (fail closed).
+
+#### 4.5.11 Open questions (for the user, #81)
+
+1. **Server certificate trust.** Pins only (trust on first use at import,
+   as proposed), or also "trust the system CAs" for gateways with public
+   certificates? A pin breaks when the gateway gets a new key; system
+   trust accepts any certificate a public CA issues for the name.
+2. **`down` logs the session off** (`SIGTERM`), so `interactive`/`sso`
+   profiles need a new login after every `down`. Alternative: a `pause`
+   that uses `SIGHUP` and keeps the gateway session until its timeout.
+3. **Cookie across daemon restarts.** Memory only (proposed: after a
+   daemon restart a running tunnel keeps working, but a later openconnect
+   restart needs a new login), or a sealed `memfd` in the daemon's fd
+   store (memory, never on disk; survives daemon restarts, not reboots).
+4. **`vpncell up` and `vpncell shell` prompt for a login** when the
+   profile needs one and stdin is a terminal (proposed), or only
+   `vpncell login` does.
+5. **vhost-net:** allowed in the unit (proposed; verified to work after
+   the move) or not (less kernel surface, less throughput).
+6. **Hook failure** stops the tunnel and is not retried (proposed), or
+   systemd retries it.
 
 ## 5. DNS per profile
 
@@ -524,6 +889,19 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # config    = "/etc/vpncell/secrets/lab/client.ovpn"
 # auth_file = "/etc/vpncell/secrets/lab/auth.txt" # optional, user/pass only
 
+# [openconnect]                 # planned (§4.5), backend = "openconnect"
+# gateway       = "https://vpn.example.com/engineering"
+# protocol      = "anyconnect"  # OC8: gp, pulse, nc, f5, fortinet, array
+# server_cert   = ["pin-sha256:…"]
+# login         = "password-file"  # "certificate" | "interactive" | "sso"
+# user          = "alice"
+# usergroup     = ""
+# password_file = "/etc/vpncell/secrets/corp/password"
+# cert          = ""            # client certificate (PEM or PKCS#12), any login
+# key           = ""
+# dtls          = true
+# reconnect_timeout = 300
+
 [dns]
 servers    = ["10.99.0.53"]    # from wg DNS= or set by hand
 search     = ["corp.example"]
@@ -604,6 +982,45 @@ directives are rejected instead of slipping through:
 - Nothing from an imported config is ever executed. The only commands
   `openvpn` runs are vpncell's own hook, set after the imported options.
 
+**OpenConnect** (planned, §4.5; OC2 first, the rest by layer) — there is
+no vendor file to import: Cisco's AnyConnect XML profiles configure Cisco's
+client, not a connection. The import takes flags, and every field has a
+fixed meaning; there is no command-line passthrough:
+
+```
+sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
+     [--servercert pin-sha256:…]... [--usergroup G] [--user U]
+     [--password-file F | --cert F [--key F] | --login interactive | --login sso]
+     [--no-dtls] [--reconnect-timeout S]
+```
+
+- `URL`: `https://host[:port][/path]` only; the path stays (some ASAs pick
+  the group from it). No user info, query or fragment.
+- **Server certificate pin.** Without `--servercert`, the CLI (as root, in
+  the host namespace) opens a TLS connection to the gateway, shows the
+  certificate (subject, issuer, validity, SANs) and its `pin-sha256:`, and
+  asks for confirmation (trust on first use). Non-interactive imports must
+  pass `--servercert`. Pins must be complete (openconnect also accepts a
+  4-character prefix; vpncell does not). Whether to also allow "trust the
+  system CAs" (no pin) is an open question of #81.
+- `--password-file`: the file's first line, stored as
+  `secrets/<name>/password` (0600 root). With `--user`.
+- `--cert`/`--key`: PEM or PKCS#12, copied to `secrets/<name>/`.
+  Encrypted keys and PKCS#12 with a passphrase are rejected (nothing could
+  type the passphrase), as for OpenVPN. PKCS#11 and TPM keys: later.
+- `--login interactive|sso` stores no secret at all.
+- **Never accepted** (no flag exists for them; `--from-nm` in OC7 rejects
+  them with the reason): `--script`, `--script-tun`, `--csd-wrapper` and
+  `--csd-user` (Cisco Secure Desktop / HostScan would run code downloaded
+  from the gateway; gateways that require it are not supported),
+  `--setuid`, `--pid-file`, `--background`, `--syslog`, `--interface`,
+  `--proxy`, `--resolve`, `--sni`, `--no-system-trust`/`--cafile` mixes,
+  `--allow-insecure-crypto`, `--http-auth Basic`, `--token-mode` and
+  `--token-secret` (an OTP seed stored on disk would turn MFA into a
+  password), `--printcookie`, `--cookieonly`, `-v` and
+  `--dump-http-traffic` (they can print the cookie), `--external-browser`
+  (vpncell chooses it).
+
 ## 11. Control socket protocol
 
 - `/run/vpncell/control.sock`, `SOCK_STREAM`, mode `0660 root:vpncell`.
@@ -623,10 +1040,31 @@ directives are rejected instead of slipping through:
 | `import {name, files, options}` | root | report of kept/stripped/rejected items |
 | `remove {profile, force, kill}` | root | take the profile down, delete its profile file and `secrets/<name>/`, free its index and SOCKS port (#17); without flags, error while it is up or has sessions |
 | `reload` | root | re-read profile files |
+| `login {profile}` (planned, §4.5.8) | allowed users | OpenConnect `interactive`/`sso` profiles: the login parameters from the profile (gateway URL, protocol, server pins, user group, user name, method), so the CLI can run `openconnect --authenticate` as the user |
+| `login {profile, cookie, connect_url, fingerprint, resolve}` (planned) | allowed users | checks them against the profile (pin, gateway host, `resolve` host), keeps the cookie in memory only, brings the profile up; reply as for `up` |
+| `tunnel_secret {profile}` (planned, internal) | root, only from the cgroup of `vpncell-openconnect@<profile>.service` (checked like `current`) | the cookie, `connect_url` and `resolve` for `oc-exec`; `not_found` when none is held (the unit then exits 2: login needed) |
+
+**Login needed (planned, §4.5).** A new state `login-needed` (in
+`list`, `status` and `profile_changed {profile, state: "login-needed"}`
+on `subscribe`) means the profile cannot come up until a user logs in: no
+cookie, the gateway refused it, or the login expired. The profile stays
+fail-closed (no tun, so no route). `status` adds `login_expires` (unix
+seconds) while a login is held and `login_command` (`vpncell login
+<profile>`) while one is needed; the event carries `reason`
+(`no-login`, `cookie-rejected`, `expired`). Clients that do not know the
+state treat it as a failure (the extension already does).
+
+**The cookie** is a secret like the SOCKS password: it travels only in
+`login` (client → daemon) and `tunnel_secret` (daemon → `oc-exec`, root),
+never in a reply to any other request, an event, a log line, argv, the
+environment or a file. `oc-exec` hands it to openconnect on a pipe as
+stdin (`--cookie-on-stdin`).
 
 `vpncell status --json` prints the `status` reply. Errors are
 `{error: {code, message}}`. Limits: request size, per-uid exec rate,
-idle timeouts. The SOCKS credentials are the only secret ever sent to a client.
+idle timeouts. The SOCKS credentials are the only secret ever sent to a client
+(the planned OpenConnect cookie goes the other way: from the client to the
+daemon, and from the daemon only to its own unit).
 
 ## 12. Changes to and interpretations of the prompt
 
@@ -889,7 +1327,8 @@ idle timeouts. The SOCKS credentials are the only secret ever sent to a client.
   CAP_NET_BIND_SERVICE CAP_KILL`.
 - **Start:** if `/run/vpncell/booted` is missing (first start since boot),
   remove leftovers: `/run/netns/vpncell-*` without a profile, host-namespace
-  `vpnwg*`/`vpntun*` links, `vpncell-openvpn@*` units, then create the marker
+  `vpnwg*`/`vpntun*` links, `vpncell-openvpn@*` units (planned: also
+  `vpnoc*` links and `vpncell-openconnect@*` units, §4.5.7), then create the marker
   and start `autostart = "boot"` profiles. Otherwise **adopt**: for each
   `vpncell-*` namespace with a valid profile, find its tunnel (wgctrl inside
   the namespace, or the OpenVPN unit and management socket), take back the
