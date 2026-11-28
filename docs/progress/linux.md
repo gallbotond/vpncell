@@ -96,7 +96,7 @@ before installing them: see #81's row (PR #100).
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | (this PR) | waiting for approval |
+| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | waiting for approval |
 
 ### #91 IK0 (spike and docs)
 
