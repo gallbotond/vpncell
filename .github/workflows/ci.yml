@@ -40,25 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
-      # Packages that must build on Windows and macOS. The portability
-      # refactor (#68) adds to these lists. BUILD is built for each target;
-      # VET is also vetted, which compiles the tests too, so a package is in
-      # VET only once its tests build on every target.
-      BUILD: >-
-        ./cmd/vpncell
-        ./cmd/vpncell-native
-        ./internal/backend
-        ./internal/brand
-        ./internal/client
-        ./internal/conflict
-        ./internal/control
-        ./internal/dnsfiles
-        ./internal/importer
-        ./internal/nmimport
-        ./internal/profile
-        ./internal/reach
-        ./internal/socks
-      VET: >-
+      # Packages that must build on Windows and macOS. Each one is built
+      # and vetted for every target; vet compiles the tests too, so a
+      # package joins the list only once its tests build everywhere. Grow
+      # this list as packages become portable; never shrink it (AGENTS.md).
+      PKGS: >-
         ./cmd/vpncell
         ./cmd/vpncell-native
         ./internal/backend
@@ -83,7 +69,7 @@ jobs:
           set -eu
           for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
             echo "::group::$target"
-            GOOS=${target%/*} GOARCH=${target#*/} go build $BUILD
-            GOOS=${target%/*} GOARCH=${target#*/} go vet $VET
+            GOOS=${target%/*} GOARCH=${target#*/} go build $PKGS
+            GOOS=${target%/*} GOARCH=${target#*/} go vet $PKGS
             echo "::endgroup::"
           done

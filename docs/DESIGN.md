@@ -77,7 +77,7 @@ says what replaces them. Linux behaviour does not change.
 
 | Package | Linux-only part (other platforms) |
 |---|---|
-| `profile` | file owner in `stat_linux.go` (owner unknown, so the root-owner check is skipped; the mode check still runs) |
+| `profile` | none on Unix: the file owner comes from `stat_unix.go`, so macOS runs the root-owner check too. Windows has no Unix owner (`stat_other.go`: owner unknown, so the root-owner check is skipped; the mode check still runs) |
 | `control` | descriptor passing and peer credentials: the SCM_RIGHTS `Transport` and `Peer` (SO_PEERCRED, SO_PEERGROUPS) in `transport_linux.go` (frames only, no descriptors; `Peer` unsupported). The protocol and the framing are portable and run over any `Transport`. |
 | `client` | `Exec` (sessions: pty, descriptor passing) in `exec_linux.go` (unsupported) |
 | `socks` | the `Dialer` is injected through `Backend.Get` and `Resolver`; on Linux it is the profile namespace's `netns.Factory`, and the `netns.ErrClosed` check is in `socks_linux.go` (no namespaces) |

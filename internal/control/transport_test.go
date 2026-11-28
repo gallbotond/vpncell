@@ -112,10 +112,12 @@ func TestFakeTransportFraming(t *testing.T) {
 	tb.maxRead = 3  // Recv must put frames together from short reads
 	a, b := NewConnTransport(ta), NewConnTransport(tb)
 	defer a.Close()
+	// tempFiles may call t.Fatal, which must run on the test goroutine.
+	one, three := tempFiles(t, 2), tempFiles(t, 1)
 	go func() {
-		a.Send(Request{Type: "one"}, tempFiles(t, 2)...)
+		a.Send(Request{Type: "one"}, one...)
 		a.Send(Request{Type: "two"})
-		a.Send(Request{Type: "three", Profile: strings.Repeat("x", 100000)}, tempFiles(t, 1)...)
+		a.Send(Request{Type: "three", Profile: strings.Repeat("x", 100000)}, three...)
 	}()
 	for i, want := range []struct {
 		typ string

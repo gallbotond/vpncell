@@ -144,7 +144,12 @@ func TestNamedTargetResolvesThroughDialer(t *testing.T) {
 		}
 		w.WriteMsg(m)
 	})}
+	// Wait until the server runs: Shutdown before that fails and would leave
+	// the server goroutine running.
+	started := make(chan struct{})
+	srv.NotifyStartedFunc = func() { close(started) }
 	go srv.ActivateAndServe()
+	<-started
 	defer srv.Shutdown()
 
 	dnsServer := netip.MustParseAddr("10.53.0.1")
