@@ -18,6 +18,7 @@ DNS on `10.99.0.53`) that runs on its own userspace stack.
 | `TestOverlapIsolation` | each profile reaches its own server by name, short name (search domain) and address; the same name gets a different answer per profile; the host's interface list is unchanged |
 | `TestConcurrentNoCrossTalk` | 400 concurrent requests across both profiles; every answer comes from the profile the request was sent to |
 | `TestFailClosed` | outside `AllowedIPs`, IPv6 without a tunnel address, an unknown name, a tunnel closed under a profile still marked up, and a profile marked down all fail; the other profile keeps working |
+| `TestNoHostAccess` | a listener on the host's `127.0.0.1` cannot be reached through a profile |
 | `TestPeerGone` | the server goes away: requests time out inside the tunnel, never direct |
 | `TestDefaultBindLoopback` | the same with real UDP sockets on `127.0.0.1` (`conn.NewDefaultBind`: RIO on Windows), as a real profile would use |
 
