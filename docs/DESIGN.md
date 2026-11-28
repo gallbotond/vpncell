@@ -245,15 +245,15 @@ after: unchanged). Two profile namespaces connect at the same time.
 | Inside the profile namespace | `ip xfrm state` and `ip xfrm policy` are empty; no key material is visible. |
 | Host stand-in XFRM tables | 4 SAs and 12 SPD policies (in, out, fwd × IPv4, IPv6 × 2 profiles), **every one with its profile's `if_id`**, plus 8 per-socket policies (`socket in/out`, no `if_id`) that charon attaches to its own 4 IKE sockets, so that IKE bypasses IPsec; they apply only to those sockets. |
 | Host stand-in's own traffic | with a plain route to the same services, the stand-in's own request left **in plaintext from its own address**: the `if_id` policies do not match traffic that does not go through the XFRM interface. |
-| Routes, rules, addresses | none added in the stand-in with `install_routes = no`, `install_virtual_ip = no` and `routing_table = 0` (charon logs "installing new virtual IP", but installs nothing). **With only `install_routes = no`, charon still adds `ip rule 220: from all lookup 220` (IPv4 and IPv6) at start**; `routing_table = 0` is needed (`TestRoutingTableRule`). |
+| Routes, rules, addresses | none added in the stand-in with `install_routes = no`, `install_virtual_ip = no` and `routing_table = 0` (charon logs "installing new virtual IP", but installs nothing). **With only `install_routes = no`, charon still adds `ip rule 220: from all lookup 220` (IPv4 and IPv6) at start**; with `routing_table = 0` it adds neither (`TestRoutingTableRule`, each family checked on its own, each case in a new namespace). |
 | IKE ports | with `port = 0` and `port_nat_t = 0` charon binds random UDP ports (none on 500/4500) and connects to a responder on 500. |
 | Configuration payload | virtual IPs reach the `updown` script (`PLUTO_MY_SOURCEIP4_1`, `PLUTO_MY_SOURCEIP6_1`). DNS servers reach it (`PLUTO_DNS4_1`, `PLUTO_DNS6_1`) **only with `charon.plugins.updown.dns_handler = yes`**; without it charon logs `handling INTERNAL_IP4_DNS attribute failed` and drops them. |
 | `updown` environment | `PLUTO_VERB` `up-client` / `up-client-v6` (one call per traffic-selector pair) and `down-client(-v6)`, `PLUTO_CONNECTION`, `PLUTO_IF_ID_IN`/`_OUT`, `PLUTO_MY_CLIENT`, `PLUTO_PEER_CLIENT` (remote selector), `PLUTO_PEER`, `PLUTO_ME`, `PLUTO_UNIQUEID`, `PLUTO_REQID`. The script string may carry arguments (it runs through `/bin/sh`). |
 | vici `list-sas` | IKE state, `local-vips`, per CHILD_SA state, `if-id-in`, `bytes-in`, `bytes-out`: enough for `status`. |
 | Rekey | CHILD_SA and IKE_SA rekeys keep the `if_id` on every policy and the traffic flowing. |
-| Terminate | the profile's policies go away; requests from its namespace fail and nothing from it reaches the wire; the other profile keeps working. The interface stays in the namespace (fail closed). |
+| Terminate | the profile's policies go away; IPv4 and IPv6 requests from its namespace fail and nothing from it reaches the wire; the other profile keeps working. The interface, its addresses and default routes stay in the namespace (fail closed). |
 | charon killed (`SIGKILL`) | its SAs and SPD policies **stay in the kernel**, and the remaining profile still reaches the responder, without IKE (no DPD, no rekey) until the SAs expire. A newly started charon neither knows nor removes them. |
-| Plugins | an explicit `load` list (`load_modular = no`) loads exactly those plugins. `resolve` must never load: `/sbin/resolvconf` is `resolvectl` on Ubuntu 26.04, so it would change the host's DNS through systemd-resolved over D-Bus, even from a test namespace. |
+| Plugins | an explicit `load` list (`load_modular = no`) loads exactly those plugins. Both charons ran with exactly the §4.6.3 list (the responder's pools come over vici, so it needs no `attr`); the spike's conf differs from §4.6.3 only in logging (a file instead of the journal) and the vici socket path. `resolve` must never load: `/sbin/resolvconf` is `resolvectl` on Ubuntu 26.04, so it would change the host's DNS through systemd-resolved over D-Bus, even from a test namespace. |
 | AppArmor | Ubuntu's `/usr/sbin/charon-systemd` profile is in **complain** mode; charon's own config, log and vici socket outside `/etc` were logged as ALLOWED. `/usr/sbin/swanctl` is **enforced** (only `/etc/swanctl`, `/run/charon.vici`), so vpncell drives charon over vici from Go (`govici`, MIT) instead of `swanctl`. |
 | Two charons | the responder's and the client's, in different namespaces, ran side by side. |
 
@@ -348,7 +348,7 @@ charon {
 Never loaded: `resolve` (host DNS through resolvectl), `bypass-lan`
 (installs pass-through policies for the host's networks), `connmark`,
 `forecast` (firewall marks), `farp`, `dhcp`, `ha`, `kernel-libipsec`,
-`unity`, `attr` (server side only), and the HTTP fetchers (`curl`): CRLs
+`unity`, `attr`, and the HTTP fetchers (`curl`): CRLs
 and OCSP are not fetched by charon in the host namespace. A unit test
 keeps this list.
 
@@ -385,12 +385,30 @@ UMask=0077
   restarts.
 - **AppArmor:** the `charon-systemd` profile attaches by path, so it
   confines vpncell's charon too. Today it is in complain mode. So that an
-  enforcing profile does not break vpncell later, the package adds
-  `/etc/apparmor.d/local/usr.sbin.charon-systemd` with read access to
-  `/usr/lib/vpncell/strongswan.conf` and read/write access to
-  `/run/vpncell/charon.vici`. The hook already runs through `/bin/sh`,
-  which the profile allows (`rmPUx`). This adds rules for vpncell's paths
-  only; it never weakens the profile.
+  enforcing profile does not break vpncell later, vpncell adds rules for
+  its own paths: read access to `/usr/lib/vpncell/strongswan.conf` and
+  read/write access to `/run/vpncell/charon.vici`. The hook already runs
+  through `/bin/sh`, which the profile allows (`rmPUx`). This never
+  weakens the profile.
+  - The rules ship in vpncell's own file,
+    `/usr/share/vpncell/apparmor/charon-systemd`. vpncell does **not** ship
+    `/etc/apparmor.d/local/usr.sbin.charon-systemd`: no package owns that
+    file, charon-systemd's postinst creates it empty for the admin, and its
+    postrm deletes it on purge (checked on this host). Shipping it would
+    overwrite the admin's rules or raise a conffile prompt.
+  - vpncell's postinst appends one line,
+    `#include "/usr/share/vpncell/apparmor/charon-systemd"`, to that local
+    file if the line is not there yet, then reloads the profile
+    (`apparmor_parser -r`) if AppArmor is enabled. postrm `remove` and
+    `purge` delete only that line and reload. Other lines in the file stay
+    as the admin wrote them.
+  - vpncell depends on `charon-systemd`, so strongSwan cannot be purged
+    while vpncell is installed; the include cannot go missing that way.
+    An upgrade of either package keeps the line (postinst checks it on
+    every configure).
+  - Checked on this host: a copy of the profile whose local file includes
+    an absolute-path snippet compiles (`apparmor_parser -QK -S`, nothing
+    loaded).
 - Hardening: to be checked in IK2 the same way as for openconnect
   (§4.5.1). The spike ran charon without systemd.
 

@@ -82,11 +82,13 @@ var profiles = []struct {
 	{"p2", nsProf2, "xfrm-ik2", "client2.vcspike.test", 43},
 }
 
-// Plugins both charons load. Explicit, so that nothing that changes host
-// state can load: no resolve (calls resolvconf, which is resolvectl on
-// Ubuntu 26.04, i.e. the host's systemd-resolved over D-Bus, even from a
-// test namespace), no bypass-lan, connmark, farp, dhcp.
-const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown attr"
+// Plugins both charons load: exactly the list in DESIGN.md §4.6.3.
+// Explicit, so that nothing that changes host state can load: no resolve
+// (calls resolvconf, which is resolvectl on Ubuntu 26.04, i.e. the host's
+// systemd-resolved over D-Bus, even from a test namespace), no bypass-lan,
+// connmark, farp, dhcp. The responder's pools come over vici, so it needs
+// no attr plugin either.
+const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown"
 
 // The main goroutine keeps Go's main thread, so a goroutine that enters a
 // namespace (inNS) never runs on it: Go destroys locked threads when their
@@ -291,9 +293,10 @@ type charon struct {
 func (c *charon) socket() string  { return filepath.Join(c.dir, c.name+".vici") }
 func (c *charon) logPath() string { return filepath.Join(c.dir, c.name+".log") }
 
-// conf is the strongswan.conf vpncell would use (DESIGN.md §4.6): its own
-// vici socket, random IKE ports, no routes, no virtual IPs, no routing
-// table or ip rule, an explicit plugin list.
+// conf is the strongswan.conf of DESIGN.md §4.6.3: its own vici socket,
+// random IKE ports, no routes, no virtual IPs, no routing table or ip rule,
+// the same explicit plugin list. It differs only in logging (a file the
+// test reads instead of the journal) and in the vici socket path.
 func (c *charon) conf(port, portNATT int) string {
 	return c.confTable(port, portNATT, "routing_table = 0")
 }
@@ -321,7 +324,6 @@ charon {
   install_routes = no
   install_virtual_ip = no
   %[6]s
-  retransmit_tries = 3
   plugins {
     vici {
       socket = unix://%[5]s
@@ -500,10 +502,27 @@ func startCapture(t *testing.T) *capture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// close does not wake a blocked recvfrom, and a closed fd number can be
+	// reused by another file. So the loop wakes every 200 ms to check done,
+	// and the fd is closed only after the loop has returned.
+	if err := unix.SetsockoptTimeval(c.fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Usec: 200000}); err != nil {
+		unix.Close(c.fd)
+		t.Fatal(err)
+	}
+	done, exited := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(exited)
 		buf := make([]byte, 65536)
 		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
 			n, from, err := unix.Recvfrom(c.fd, buf, 0)
+			if err == unix.EAGAIN || err == unix.EINTR {
+				continue
+			}
 			if err != nil {
 				return
 			}
@@ -516,7 +535,11 @@ func startCapture(t *testing.T) *capture {
 			}
 		}
 	}()
-	t.Cleanup(func() { unix.Close(c.fd) })
+	t.Cleanup(func() {
+		close(done)
+		<-exited
+		unix.Close(c.fd)
+	})
 	return c
 }
 
@@ -544,11 +567,33 @@ func parseIP(b []byte) (packet, bool) {
 		}
 		p.proto, p.src, p.dst = b[6], net.IP(b[8:24]), net.IP(b[24:40])
 		l4 = b[40:]
+		// Walk the extension headers to the upper-layer protocol: MLD
+		// reports come after a Hop-by-Hop header.
+		for ext := true; ext; {
+			switch p.proto {
+			case unix.IPPROTO_HOPOPTS, unix.IPPROTO_ROUTING, unix.IPPROTO_DSTOPTS:
+				if len(l4) < 2 || len(l4) < (int(l4[1])+1)*8 {
+					p.plaintext = true // malformed: counted as a leak
+					return p, true
+				}
+				p.proto, l4 = l4[0], l4[(int(l4[1])+1)*8:]
+			case unix.IPPROTO_FRAGMENT:
+				if len(l4) < 8 {
+					p.plaintext = true
+					return p, true
+				}
+				p.proto, l4 = l4[0], l4[8:]
+			default:
+				ext = false
+			}
+		}
 	default:
 		return p, false
 	}
 	switch p.proto {
 	case unix.IPPROTO_ESP:
+	case unix.IPPROTO_IGMP:
+		// multicast group reports on the veth are expected
 	case unix.IPPROTO_UDP:
 		if len(l4) >= 4 {
 			p.dport = binary.BigEndian.Uint16(l4[2:4])
@@ -558,8 +603,12 @@ func parseIP(b []byte) (packet, bool) {
 			p.plaintext = !(p.dport == 500 || p.dport == 4500 || sport == 500 || sport == 4500)
 		}
 	case unix.IPPROTO_ICMPV6:
-		// neighbour discovery on the veth is expected
-		p.plaintext = len(l4) > 0 && (l4[0] < 133 || l4[0] > 137)
+		// neighbour discovery (133-137) and MLD (130-132, 143) on the veth
+		// are expected
+		if len(l4) > 0 {
+			ty := l4[0]
+			p.plaintext = !(ty >= 130 && ty <= 137 || ty == 143)
+		}
 	default:
 		p.plaintext = true
 	}
@@ -758,10 +807,16 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 	for _, p := range profiles {
 		cli.call(t, "initiate", msg(t, "child", p.name, "ike", p.name, "timeout", "20000"))
 	}
-	// the updown hook runs asynchronously
-	waitFor(t, 10*time.Second, "addresses in the profile namespaces", func() bool {
+	// The updown hook runs asynchronously, once per address family, and
+	// adds the IPv6 default route last.
+	waitFor(t, 10*time.Second, "IPv4 and IPv6 addresses and default routes in the profile namespaces", func() bool {
 		for _, p := range profiles {
-			if !strings.Contains(nsRun(t, p.ns, "ip", "-br", "addr", "show", "dev", p.ifname), "10.97.0.") {
+			addr := nsRun(t, p.ns, "ip", "-br", "addr", "show", "dev", p.ifname)
+			if !strings.Contains(addr, "10.97.0.") || !strings.Contains(addr, "fd97::") {
+				return false
+			}
+			if !strings.Contains(nsRun(t, p.ns, "ip", "route", "show", "default"), "dev "+p.ifname) ||
+				!strings.Contains(nsRun(t, p.ns, "ip", "-6", "route", "show", "default"), "dev "+p.ifname) {
 				return false
 			}
 		}
@@ -905,18 +960,20 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 		}
 	}
 	m2 := cap.mark()
-	if out, err := fetch(nsProf1, "http://10.99.0.10/"); err == nil {
-		t.Errorf("p1 still reaches the responder after terminate: %s", out)
+	for _, url := range []string{"http://10.99.0.10/", "http://[fd99::10]/"} {
+		if out, err := fetch(nsProf1, url); err == nil {
+			t.Errorf("p1 still reaches %s after terminate: %s", url, out)
+		}
 	}
 	for _, pk := range cap.since(m2) {
-		if pk.plaintext || strings.HasPrefix(pk.src.String(), "10.97.0.") {
+		if pk.plaintext || strings.HasPrefix(pk.src.String(), "10.97.0.") || strings.HasPrefix(pk.src.String(), "fd97::") {
 			t.Errorf("p1 leaked after terminate: proto %d %s -> %s", pk.proto, pk.src, pk.dst)
 		}
 	}
 	if out, err := fetch(nsProf2, "http://10.99.0.10/"); err != nil {
 		t.Errorf("p2 broke when p1 went down: %v %s", err, out)
 	}
-	t.Logf("p1 terminated: no policy with if_id %d, requests fail, no packets on the wire; p2 still works", profiles[0].ifID)
+	t.Logf("p1 terminated: no policy with if_id %d, IPv4 and IPv6 requests fail, no packets on the wire; p2 still works", profiles[0].ifID)
 
 	// 9. Observation for the design (not a pass/fail check): what a
 	//    SIGKILLed charon leaves in the host stand-in's XFRM tables.
@@ -946,8 +1003,9 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 
 // TestRoutingTableRule shows why vpncell's strongswan.conf needs
 // "routing_table = 0": with only "install_routes = no", charon still adds
-// "ip rule 220: from all lookup 220" (IPv4 and IPv6) when it starts. In a
-// scratch namespace; the real host namespace is checked as above.
+// "ip rule 220: from all lookup 220" (IPv4 and IPv6) when it starts. Each
+// case in its own scratch namespace, checked to have no such rule before
+// charon starts; the real host namespace is checked as above.
 func TestRoutingTableRule(t *testing.T) {
 	before := hostState(t)
 	t.Cleanup(func() {
@@ -955,28 +1013,35 @@ func TestRoutingTableRule(t *testing.T) {
 			t.Errorf("the real host namespace changed:\n%s", strings.Join(d, "\n"))
 		}
 	})
-	const ns = "vcspike-iktable"
-	exec.Command("ip", "netns", "del", ns).Run()
-	sh(t, "ip", "netns", "add", ns)
-	t.Cleanup(func() { exec.Command("ip", "netns", "del", ns).Run() })
 	dir := t.TempDir()
 	os.Chmod(dir, 0o711)
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		table    string
 		wantRule bool
 	}{
 		{"# routing_table not set (default 220)", true},
 		{"routing_table = 0", false},
 	} {
-		c := startCharonTable(t, "table", ns, dir, 0, 0, tc.table)
-		time.Sleep(500 * time.Millisecond)
-		r4, r6 := nsRun(t, ns, "ip", "rule"), nsRun(t, ns, "ip", "-6", "rule")
-		c.stop()
-		got := strings.Contains(r4, "lookup 220") && strings.Contains(r6, "lookup 220")
-		if got != tc.wantRule {
-			t.Errorf("install_routes = no, %s: table 220 rule present = %v, want %v\n%s%s", tc.table, got, tc.wantRule, r4, r6)
+		ns := fmt.Sprintf("vcspike-iktable%d", i)
+		exec.Command("ip", "netns", "del", ns).Run()
+		sh(t, "ip", "netns", "add", ns)
+		t.Cleanup(func() { exec.Command("ip", "netns", "del", ns).Run() })
+		for _, fam := range []string{"-4", "-6"} {
+			if r := nsRun(t, ns, "ip", fam, "rule"); strings.Contains(r, "lookup 220") {
+				t.Fatalf("%s: ip %s rule has a table 220 rule before charon started:\n%s", ns, fam, r)
+			}
 		}
-		t.Logf("install_routes = no, %s: ip rule for table 220: %v", tc.table, got)
+		c := startCharonTable(t, fmt.Sprintf("table%d", i), ns, dir, 0, 0, tc.table)
+		time.Sleep(500 * time.Millisecond)
+		r4, r6 := nsRun(t, ns, "ip", "-4", "rule"), nsRun(t, ns, "ip", "-6", "rule")
+		c.stop()
+		// Each family on its own: the rule in both for the default, in
+		// neither with routing_table = 0.
+		got4, got6 := strings.Contains(r4, "lookup 220"), strings.Contains(r6, "lookup 220")
+		if got4 != tc.wantRule || got6 != tc.wantRule {
+			t.Errorf("install_routes = no, %s: table 220 rule present IPv4 = %v, IPv6 = %v, want %v in both\n%s%s", tc.table, got4, got6, tc.wantRule, r4, r6)
+		}
+		t.Logf("install_routes = no, %s: ip rule for table 220: IPv4 %v, IPv6 %v", tc.table, got4, got6)
 	}
 }
 
