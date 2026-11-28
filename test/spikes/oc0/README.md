@@ -27,7 +27,7 @@ sudo test/spikes/oc0/auth.sh $W $W/auth.out # --authenticate as uid 1000; prints
 sudo test/spikes/oc0/connect.sh $W $W/auth.out   # tunnel phase, cookie on stdin, hook.sh
 sudo cat $W/oc.log $W/hook.log              # openconnect's output; the hook's reason and environment
 sudo ip netns exec vcspike-ocprof curl http://10.99.0.10:8080/
-sudo pkill -USR2 -x openconnect             # or -HUP, -TERM, -KILL; exit code in $W/oc.rc
+sudo test/spikes/oc0/signal.sh USR2          # or HUP, TERM, KILL; only the spike's openconnect; exit code in $W/oc.rc
 sudo test/spikes/oc0/lab.sh down $W && sudo rm -rf $W
 ```
 

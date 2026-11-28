@@ -131,6 +131,17 @@ was needed (the spikes drive charon over vici, not with swanctl).
   carries IPv6 servers; ocserv with `persistent-cookies = true` keeps a
   cookie even after a logoff; one SSO login at a time (fixed port).
 - Open questions for the user: DESIGN.md §4.5.11.
+- Review of #100 (2026-11-29), fixed on the same branch: `disconnect`
+  keeps a `failed` hook phase; unknown login failures exit 3 (not
+  retried), only positively classified transport errors retry, and
+  `RestartSteps` backs retries off to 5 min; `oc-exec` keeps openconnect
+  as a child so a pin mismatch on reconnect exits 4; an active tunnel is
+  never `login-needed` and automatic logins never enter it; a login in
+  use is never replaced (`already_up`); redirected logins need
+  `allowed_hosts` (new open question 7). Spike: `signal.sh` signals only
+  the spike's openconnect, `connect.sh` parses instead of `eval`,
+  `lab.sh` fails if ocserv does not start. Spike re-run: auth, tunnel,
+  `SIGUSR2`, `SIGHUP` pass.
 
 ## Issue run (2026-11-28)
 

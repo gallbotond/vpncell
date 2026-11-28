@@ -107,6 +107,7 @@ occtl-socket-file = $dir/occtl.sock
 C
 ip netns exec $S ocserv -c "$dir/ocserv.conf" -f -d 1 > "$dir/ocserv.log" 2>&1 &
 for i in $(seq 50); do [ -S "$dir/occtl.sock" ] && break; sleep 0.1; done
+[ -S "$dir/occtl.sock" ] || { echo "ocserv did not start" >&2; cat "$dir/ocserv.log" >&2; exit 1; }
 # HTTP responder behind the gateway
 ip netns exec $S python3 -I -m http.server --bind 10.99.0.10 8080 --directory /usr/share/doc/openconnect >/dev/null 2>&1 &
 # the pin openconnect wants for --servercert

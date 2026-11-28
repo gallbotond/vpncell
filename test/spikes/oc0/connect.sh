@@ -4,7 +4,11 @@
 # Usage: sudo connect.sh DIR AUTHFILE [extra openconnect args]
 set -u
 dir=$1 auth=$2; shift 2
-eval "$(grep -E '^(CONNECT_URL|FINGERPRINT|RESOLVE)=' "$auth")"
+# Parse, never eval: the values come from the server. openconnect prints
+# NAME='value'; anything else gives an empty value.
+val() { sed -n "s/^$1='\([^']*\)'\$/\1/p" "$auth"; }
+CONNECT_URL=$(val CONNECT_URL) FINGERPRINT=$(val FINGERPRINT) RESOLVE=$(val RESOLVE)
+[ -n "$CONNECT_URL" ] && [ -n "$FINGERPRINT" ] && [ -n "$RESOLVE" ] || { echo "no CONNECT_URL/FINGERPRINT/RESOLVE in $auth" >&2; exit 1; }
 rm -f "$dir/hook.log" "$dir/oc.log" "$dir/oc.rc"
 cp "$(dirname "$0")/hook.sh" "$dir/hook.sh"
 export OC_SPIKE_LOG=$dir/hook.log
