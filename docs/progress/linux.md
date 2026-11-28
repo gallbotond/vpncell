@@ -95,7 +95,7 @@ without it** (same gate as #69).
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | (this PR) | waiting for approval |
+| #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | [#100](https://github.com/gallbotond/vpncell/pull/100) | waiting for approval |
 
 **Host packages (2026-11-28).** Installed for layer 0 with
 `--no-install-recommends` (ocserv recommends `dnsmasq`, which runs a DNS
