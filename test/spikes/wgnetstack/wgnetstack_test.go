@@ -422,3 +422,39 @@ func newLabB(b *testing.B) *lab {
 	waitUp(b, l)
 	return l
 }
+
+// No host access (DESIGN.md §15.4 "No host or LAN access"): a listener on
+// the host's 127.0.0.1 is not reachable through a profile. Inside the
+// profile's stack, 127.0.0.1 is not the host, and the only way out of the
+// stack is the tunnel (AllowedIPs here: 10.99.0.0/24, so it is dropped).
+func TestNoHostAccess(t *testing.T) {
+	host, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	var reached sync.WaitGroup
+	hit := make(chan struct{}, 1)
+	reached.Add(1)
+	go func() {
+		defer reached.Done()
+		if c, err := host.Accept(); err == nil {
+			hit <- struct{}{}
+			c.Close()
+		}
+	}()
+	a := newLab(t, "a", false)
+	waitUp(t, a)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := a.dialOnly(ctx, host.Addr().String()); err == nil {
+		t.Fatal("profile reached a host listener on 127.0.0.1")
+	}
+	host.Close()
+	reached.Wait()
+	select {
+	case <-hit:
+		t.Fatal("host listener accepted a connection from the profile")
+	default:
+	}
+}
