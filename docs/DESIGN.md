@@ -1148,14 +1148,17 @@ Cisco ASA or FTD gateway of a volunteer user.
 this section is a decision yet. Until the user approves it, DECISIONS.md
 "Supported platform" (Ubuntu only) applies and no Windows or macOS platform
 code is written. §1–§16 are the Linux design and are not changed by this
-section. Targets: Windows 11 (x64 and arm64) and macOS 15 Sequoia or later
-(Apple silicon and Intel). Facts were checked on 2026-11-28; links are to
-vendor documentation or project source.
+section. Targets: Windows 11 (x64 and arm64), primarily through WSL2
+(§17.4), and macOS 15 Sequoia or later (Apple silicon and Intel). Facts
+were checked on 2026-11-28 and 2026-11-29; links are to vendor
+documentation or project source.
 
 ### 17.1 What the Linux design relies on, and what is missing
 
 The Linux guarantees come from three kernel features. Neither Windows nor
-macOS has an equivalent:
+macOS has an equivalent of its own. On Windows, WSL2 provides them by
+running a real Linux kernel (§17.4); the Windows column below is about
+Windows itself:
 
 | Linux mechanism | Gives | Windows 11 | macOS |
 |---|---|---|---|
@@ -1194,9 +1197,9 @@ wireproxy.
 - Privileges: none for the data path (UDP sockets and loopback
   listeners). On macOS, SOCKS ports below 1024 on 127.0.0.1 need root, so
   keeping §7's protection needs a root daemon. Windows has no such
-  protection (§17.7).
+  protection (§17.8).
 - Host changes: none. No adapter, route, firewall rule or DNS setting.
-- Signing: ordinary code signing only (§17.10).
+- Signing: ordinary code signing only (§17.11).
 - Covers: Firefox containers and other SOCKS clients. Not terminals:
   ordinary programs do not use the stack.
 - Effort: medium. The control protocol, `socks`, `profile`, `importer`,
@@ -1211,7 +1214,7 @@ wireproxy.
   loopback measured 18.5 MB/s on the Windows runner (4 vCPU), 93 MB/s on
   the macOS runner (3 vCPU, M1), 121 MB/s on the Linux runner and
   207 MB/s on the dev host. Windows is the slow one; this must be
-  measured again against a real server (open item, §17.12).
+  measured again against a real server (open item, §17.13).
 
 **(b) Windows Filtering Platform.**
 
@@ -1227,7 +1230,7 @@ wireproxy.
   `LocalGroups` (needs `SeTcbPrivilege`)
   ([LsaLogonUser](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/nf-ntsecapi-lsalogonuser)).
   Filters for that SID would block everything except the profile's SOCKS
-  port. This gives *enforced proxy* terminals (§17.6), but not routing
+  port. This gives *enforced proxy* terminals (§17.7), but not routing
   into a profile. Not confirmed: that WFP matches such a group SID (very
   likely, since it is an ordinary access check). The new logon session
   also needs its own window-station grants and profile loading
@@ -1315,7 +1318,7 @@ applies to a process and all its children
 A profile that allows outbound network only to the profile's SOCKS port on
 localhost and to Unix sockets, and denies the `mDNSResponder` socket, makes
 a terminal fail closed. Programs that honour the proxy variables work, and
-the others fail instead of leaking (§17.6). Limits:
+the others fail instead of leaking (§17.7). Limits:
 
 - `sandbox-exec` is marked DEPRECATED
   ([man page](https://keith.github.io/xcode-man-pages/sandbox-exec.1.html)).
@@ -1341,76 +1344,327 @@ signed driver may be redistributed only with software that uses its API
 ([licence](https://git.zx2c4.com/wintun/tree/prebuilt-binaries-license.txt)).
 Rejected: (a) does the same for SOCKS clients without touching the host.
 
-**(f) The Linux vpncell inside a VM** (WSL2 on Windows, a Linux VM on
-macOS), with SOCKS ports forwarded to the host. This gives full Linux
-guarantees, but only for Linux shells inside the VM. It needs Hyper-V or a
-hypervisor, and WSL2's networking modes add adapters on the host
+**(f) The Linux vpncell inside a Linux VM: WSL2 on Windows.** WSL2 runs
+a real Linux kernel in a utility VM that Windows manages itself. The
+Ubuntu package inside it gives the full Linux guarantees (namespaces,
+confined terminals, WireGuard and OpenVPN) for everything that runs in
+the distro. Windows Firefox reaches the profiles through WSL's localhost
+forwarding. Windows programs outside the distro are not confined. WSL2 is
+a Windows feature many developers already use. It needs virtualization
+support, and it is the VM's virtual adapter, not vpncell, that appears on
+the host
 ([WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking)).
-Not proposed as the product. Users who need confined Linux shells on
-Windows can already run the Ubuntu package in WSL2, though this is
-untested.
+**Proposed as the primary Windows approach: §17.4.** On macOS there is no
+built-in equivalent. A third-party Linux VM (Lima, UTM) would work the
+same way but is a separate install with its own networking, so it is not
+proposed.
 
 **Comparison**
 
-| | (a) userspace stack + SOCKS | (b1) WFP user mode | (b2) WFP driver | (c) NE transparent proxy | (d) Seatbelt | (e) adapter per profile |
-|---|---|---|---|---|---|---|
-| Firefox containers | yes, same model as Linux | – | – | – | – | yes |
-| Overlapping subnets | yes | – (no routing) | with (a) | with (a) | – (no routing) | bound sockets only |
-| Confined terminals | no | enforced proxy only | yes | yes | enforced proxy only | no |
-| DNS per profile | SOCKS requests: yes | names leak to host DNS | names leak to host DNS | names leak unless a DNS proxy attributes them (unconfirmed) | lookups blocked (fail closed) | bound sockets only |
-| Privileges | none (root on macOS for ports < 1024) | LocalSystem, `SeTcbPrivilege` | kernel driver | root system extension, user approval | none | admin/root |
-| Host changes | none | WFP filters | driver + WFP | system extension, proxy configuration | none | adapters |
-| Signing | normal code signing | normal | EV + WHCP/attestation | Developer ID + NE entitlement + notarization | normal | normal; wintun licence terms |
-| Effort | medium | high (unproven chain) | very high | high | low | medium |
+| | (a) userspace stack + SOCKS | (b1) WFP user mode | (b2) WFP driver | (c) NE transparent proxy | (d) Seatbelt | (e) adapter per profile | (f) WSL2 (Windows) |
+|---|---|---|---|---|---|---|---|
+| Firefox containers | yes, same model as Linux | – | – | – | – | yes | yes, through localhost forwarding |
+| Overlapping subnets | yes | – (no routing) | with (a) | with (a) | – (no routing) | bound sockets only | yes |
+| Confined terminals | no | enforced proxy only | yes | yes | enforced proxy only | no | yes, for WSL shells; Windows programs no |
+| DNS per profile | SOCKS requests: yes | names leak to host DNS | names leak to host DNS | names leak unless a DNS proxy attributes them (unconfirmed) | lookups blocked (fail closed) | bound sockets only | yes, as on Linux (§5) |
+| OpenVPN | no (macOS: `unix:` later) | – | – | – | – | adapter | yes |
+| Privileges | none (root on macOS for ports < 1024) | LocalSystem, `SeTcbPrivilege` | kernel driver | root system extension, user approval | none | admin/root | root inside the distro; none on Windows for the companion |
+| Host changes | none | WFP filters | driver + WFP | system extension, proxy configuration | none | adapters | WSL itself (user-installed); a registry key and a Firefox policy |
+| Signing | normal code signing | normal | EV + WHCP/attestation | Developer ID + NE entitlement + notarization | normal | normal; wintun licence terms | the companion `.exe` only |
+| Effort | medium | high (unproven chain) | very high | high | low | medium | low to medium (WSL adaptations, companion) |
 
 ### 17.3 Recommendation
 
-1. **Both OSes, first version: (a).** Each profile is a userspace
-   WireGuard stack, reached only through its SOCKS proxy. Firefox
-   containers keep the Linux model unchanged (§9). No host changes, no
-   driver, no entitlement.
-2. **One worker process per active profile**, started by the daemon:
-   `vpncelld profile-worker <name>`. The worker owns the WireGuard device,
-   the stack and the SOCKS listener. The daemon is the control plane and
-   adopts workers again after a restart, over a private pipe or socket.
-   This keeps the Linux promise that a daemon restart or upgrade drops no
-   tunnel (§13), which an in-process design would break. It also puts each
-   profile in its own address space.
-3. **Terminals: not confined.** `vpncell shell` and `vpncell run` refuse
-   on these platforms with a message that says why. `vpncell env
-   <profile>` prints proxy variables, labelled as best effort (§17.6).
-4. **OpenVPN: not in the first version** (§17.5). Next on macOS: real
-   `openvpn` 2.7 feeding the worker's stack through `--dev-node unix:`,
-   after a spike. Windows has no such path; there it stays unsupported
-   unless OpenVPN 3 Core is taken on.
-5. **Later, each as a separate decision with a spike first:** enforced
-   terminals with (d) on macOS and (b1) on Windows; then, if needed, (c)
-   on macOS for per-session routing. (b2), a kernel driver, is not
-   proposed.
+1. **Windows: (f), the Linux package inside WSL2** (§17.4). WSL shells
+   get confined terminals, WireGuard and OpenVPN, exactly as on Linux.
+   Windows Firefox containers use the same profiles through WSL's
+   localhost forwarding and a small Windows relay for native messaging.
+   Windows programs outside WSL are not confined (T1 only, §17.7).
+2. **macOS: (a), a userspace network stack per profile.** Each profile is
+   a userspace WireGuard stack, reached only through its SOCKS proxy.
+   Firefox containers keep the Linux model unchanged (§9). No host
+   changes, no driver, no entitlement.
+   - **One worker process per active profile**, started by the daemon:
+     `vpncelld profile-worker <name>`. The worker owns the WireGuard
+     device, the stack and the SOCKS listener. The daemon is the control
+     plane and adopts workers again after a restart, over a private
+     socket. This keeps the Linux promise that a daemon restart or
+     upgrade drops no tunnel (§13), which an in-process design would
+     break. It also puts each profile in its own address space.
+   - **Terminals: not confined.** `vpncell shell` and `vpncell run`
+     refuse, with a message that says why. `vpncell env <profile>` prints
+     proxy variables, labelled as best effort (§17.7).
+   - **OpenVPN: not in the first version** (§17.6). Next: real `openvpn`
+     2.7 feeding the worker's stack through `--dev-node unix:`, after a
+     spike.
+3. **Windows without WSL2: (a) as a fallback, later and optional.** The
+   same worker design as macOS, as a native Windows service (§17.8). It
+   covers Firefox containers with WireGuard only: no terminals, no
+   OpenVPN (no adapter-free path on Windows, §17.6). It is for machines
+   where WSL2 is not allowed or virtualization is off. It is built only
+   if users ask for it.
+4. **Later, each as a separate decision with a spike first:** enforced
+   terminals with (d) on macOS; then, if needed, (c) on macOS for
+   per-session routing. On Windows, WSL2 makes (b1) and (b2) unnecessary;
+   they are not proposed.
 
 **Support matrix (proposed)**
 
-| Feature | Linux (approved, §1–§16) | Windows 11 (proposed) | macOS (proposed) |
-|---|---|---|---|
-| WireGuard | kernel WireGuard in a namespace | userspace (wireguard-go + gVisor) in a worker process; no adapter | same as Windows |
-| OpenVPN | `openvpn` 2.7 + tun moved into the namespace | **not supported** (only O3 would work, later decision) | **not in the first version**; O2 (`openvpn` 2.7 over `unix:` into the worker's stack) after a spike |
-| Overlapping subnets | yes | yes | yes |
-| Firefox containers | SOCKS per profile, fail closed | same model and extension; no grace period; port squatting possible while vpncell is not running on a multi-user machine (§17.7) | same model and extension; ports below 1024 on 127.0.0.1 are root-only, as on Linux |
-| Terminals | confined: all traffic and DNS in the namespace, fail closed | **not confined.** `shell`/`run` refuse; `vpncell env` is best effort: programs that ignore proxy variables go direct and use host DNS | same as Windows (T2 with Seatbelt is the planned next step) |
-| DNS | per profile for every program in a profile (§5) and for SOCKS | per profile for SOCKS requests only; never through the host resolver for them | same as Windows |
-| No host or LAN access | yes (namespace, nftables) | yes for SOCKS traffic (the stack has no path to the host) | same as Windows |
-| Daemon restart / upgrade | tunnels and sessions survive | tunnels survive (workers); SOCKS listeners held by workers | same as Windows |
-| IPv6 fails closed | yes | yes (no IPv6 route without a tunnel address) | yes |
-| Host changes | namespaces, moved tun devices; host routes and DNS untouched | none | none |
+| Feature | Linux (approved, §1–§16) | Windows 11 with WSL2 (proposed primary) | macOS (proposed) | Windows without WSL2 (fallback, later) |
+|---|---|---|---|---|
+| WireGuard | kernel WireGuard in a namespace | as Linux, in the distro | userspace (wireguard-go + gVisor) in a worker process; no adapter | as macOS |
+| OpenVPN | `openvpn` 2.7 + tun moved into the namespace | as Linux, in the distro | **not in the first version**; O2 (`openvpn` 2.7 over `unix:` into the worker's stack) after a spike | **not supported** (only O3 would work) |
+| Overlapping subnets | yes | yes | yes | yes |
+| Firefox containers | SOCKS per profile, fail closed | Windows Firefox, same model and extension, through localhost forwarding; no grace period; port squatting possible on a multi-user machine (§17.8) | same model and extension; ports below 1024 on 127.0.0.1 are root-only, as on Linux | as Windows with WSL2 |
+| Terminals | confined: all traffic and DNS in the namespace, fail closed | **WSL shells: confined, as Linux.** Windows programs (PowerShell, cmd, Windows apps): not confined, `vpncell env` best effort only | **not confined.** `shell`/`run` refuse; `vpncell env` is best effort: programs that ignore proxy variables go direct and use host DNS (T2 with Seatbelt is the planned next step) | not confined, as macOS |
+| DNS | per profile for every program in a profile (§5) and for SOCKS | as Linux for WSL programs and SOCKS | per profile for SOCKS requests only; never through the host resolver for them | as macOS |
+| No host or LAN access | yes (namespace, nftables) | as Linux; the profile cannot reach the distro or Windows | yes for SOCKS traffic (the stack has no path to the host) | as macOS |
+| Daemon restart / upgrade | tunnels and sessions survive | as Linux while the distro runs; stopping the distro or WSL stops all profiles (§17.4) | tunnels survive (workers); SOCKS listeners held by workers | as macOS |
+| IPv6 fails closed | yes | yes | yes (no IPv6 route without a tunnel address) | yes |
+| Host changes | namespaces, moved tun devices; host routes and DNS untouched | inside the distro as Linux; on Windows a registry key and a Firefox policy | none | none |
 
-Why: (a) is the only option that keeps the two properties the product
-exists for, overlap and no leaks, on both systems without changing the
-host. It also reuses most of the existing code. Every option that confines
-terminals either cannot route (b1, d), needs signing and approvals that
-CI cannot automate (b2, c), or still leaks names through the system
-resolver (b1, b2, c).
+Why: on Windows, WSL2 is the only option that gives confined terminals
+and OpenVPN without a kernel driver, and it reuses the Linux code and
+tests almost unchanged. On macOS, (a) is the only option that keeps the
+two properties the product exists for, overlap and no leaks, without
+changing the host. Every macOS option that confines terminals either
+cannot route (d), needs signing and approvals that CI cannot automate
+(c), or still leaks names through the system resolver (c).
 
-### 17.4 Backends: WireGuard
+### 17.4 Windows: vpncell in WSL2 (primary approach, proposed)
+
+Native Windows has no namespaces. So §17.3's native design gives Firefox
+containers but no confined terminals, and no OpenVPN. Windows 11 already
+ships a real Linux kernel, though: WSL2 runs Linux distributions in a
+lightweight utility VM. The proposal for Windows is to run **the Ubuntu
+package itself inside an Ubuntu 26.04 WSL2 distribution**. Every profile,
+tunnel and terminal session then has the full Linux design (§1–§16), and
+Windows Firefox uses the same profiles through their SOCKS ports. For
+developers, whose tools (shells, git, ssh, compilers, VS Code's WSL
+terminals) usually live in WSL anyway, this covers what native Windows
+cannot.
+
+**Components**
+
+| Where | Component | Role |
+|---|---|---|
+| WSL2 distro (Ubuntu 26.04, systemd on) | `vpncelld`, `vpncell`, `vpncell-native`, `vpncell-openvpn@.service` | the unchanged `.deb`: namespaces, kernel WireGuard, OpenVPN, nftables, SOCKS listeners on `127.0.0.1:700–799`, confined `vpncell shell` |
+| Windows | `vpncell-native-wsl.exe` (Go, `GOOS=windows`, small) | Firefox's native messaging host on Windows. It starts `wsl.exe -d <distro> --exec /usr/lib/vpncell/vpncell-native` and copies stdin/stdout both ways, so the extension talks to the Linux native host, and through it to the control socket, exactly as on Linux |
+| Windows | registry key `…\Mozilla\NativeMessagingHosts\vpncell` | points Firefox at the companion's manifest |
+| Windows | Firefox policy (registry) | locks `network.dns.native_https_query` (§17.10) |
+| Windows | Firefox + extension | unchanged code; Windows settings for the grace period and fail-closed target (§17.8) |
+| Windows ↔ WSL | WSL localhost forwarding (NAT mode) or shared localhost (mirrored mode) | makes the distro's `127.0.0.1:<port>` SOCKS listeners reachable from Windows `127.0.0.1:<port>` |
+
+**What happens on a request:** a Windows Firefox tab in a container mapped
+to `work` gets `socks 127.0.0.1:<port>` from the extension, as on Linux.
+WSL forwards the connection into the distro. There `vpncelld`'s SOCKS
+server resolves the name with `work`'s DNS and connects from inside the
+`vpncell-work` namespace (§6, §7). The tunnel's encrypted packets leave
+the distro through WSL's own network and then through Windows. Like on
+Linux, the host side only ever sees encrypted packets to the VPN
+endpoint.
+
+**What the user gets:**
+
+- `vpncell shell work` in a WSL terminal is confined: all traffic and DNS
+  go through the profile, it fails closed, and nftables is the second
+  layer.
+- WireGuard and OpenVPN, overlapping subnets, per-profile DNS, daemon
+  restarts without dropping anything: all as on Linux.
+- Windows Firefox containers, as with the native design.
+- **Not confined:** Windows programs (PowerShell, cmd, Windows-native git,
+  Windows apps). For them only T1 applies (`vpncell env`, §17.7), printed
+  in PowerShell syntax. The same holds for Windows programs started *from*
+  a profile shell; see item 1 below.
+
+**How it fits WSL2** (checked against WSL 3.0.5, kernel 6.18):
+
+- **Kernel features.** Microsoft's WSL kernel builds network and user
+  namespaces, veth and nftables (inet, IPv4, IPv6, NAT) in. WireGuard and
+  tun are modules
+  ([config-wsl](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.y/arch/x86/configs/config-wsl),
+  [arm64](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.y/arch/arm64/configs/config-wsl-arm64)).
+  Modules ship with WSL since 2.5.1, are mounted into each distro, and
+  `tun` is loaded by default
+  ([2.5.1](https://github.com/microsoft/WSL/releases/tag/2.5.1),
+  [wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
+  vpncell's in-namespace ruleset (§14) uses only built-in expressions.
+- **Distro and systemd.** `wsl --install` installs Ubuntu 26.04 by
+  default, and `Ubuntu-26.04` is listed too
+  ([DistributionInfo.json](https://github.com/microsoft/WSL/blob/master/distributions/DistributionInfo.json)).
+  Ubuntu turns systemd on in WSL by default
+  ([Ubuntu](https://documentation.ubuntu.com/release-notes/24.04/)). With
+  it, systemd is PID 1 of the distro
+  ([WSL systemd](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/systemd.md)),
+  so the units, transient scopes and fd store of §13 should work. That
+  is inferred; no WSL document covers scopes or the fd store.
+- **One network namespace for all distros.** Each distro has its own
+  mount, PID and UTS namespaces but shares the VM's network namespace
+  ([init](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/init.md)).
+  vpncell's SOCKS listeners are in that namespace, as they are in the host
+  namespace on Linux. Profile namespaces are separate from it, as on
+  Linux.
+- **Localhost from Windows.**
+  - NAT mode (the default): WSL scans the distro's listening TCP sockets
+    every second. `wslrelay.exe` on Windows binds the same port on
+    `127.0.0.1` (for IPv4 listeners) and relays connections. There is no
+    port-number filter, so `700–799` are forwarded too
+    ([localhost](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/localhost.md),
+    [localhost.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/wslrelay/localhost.cpp)).
+  - Mirrored mode: Windows and the distro share localhost.
+    `localhostForwarding` does not apply, and binds in other network
+    namespaces (vpncell's profiles) are ignored by WSL's port tracker
+    ([networking](https://learn.microsoft.com/en-us/windows/wsl/networking),
+    [GnsPortTracker.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/GnsPortTracker.cpp)).
+- **IPv6: NAT mode has none.** "NAT is only IPv4"
+  ([NatNetworking.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/common/NatNetworking.cpp),
+  [issue 4518](https://github.com/microsoft/WSL/issues/4518)). Mirrored
+  mode supports IPv6 when the host has it. A VPN endpoint reachable only
+  over IPv6 therefore needs mirrored mode; `free-vm` is one (§15.1).
+- **DNS.** WSL makes `/etc/resolv.conf` a symlink to
+  `/mnt/wsl/resolv.conf`, which all distros share
+  ([config.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/config.cpp)).
+  With DNS tunnelling (the default) it points at `10.255.255.254`
+  ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
+- **Lifetime.** A distro stays up only while a Windows process holds it
+  (a `wsl.exe` or a terminal). A systemd service alone does not. Then
+  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it)
+  and the VM after `vmIdleTimeout` (60 s)
+  ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config),
+  [FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
+  [LxssUserSession.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/service/exe/LxssUserSession.cpp)).
+  `wsl.exe -d <distro> <cmd>` starts a stopped distro.
+- **Interop.** Windows programs start from WSL through a VM-wide
+  `binfmt_misc` entry that runs `/init`. `/init` reaches Windows through
+  a Unix socket `/run/WSL/<pid>_interop`, found through `$WSL_INTEROP` or
+  the parent processes' PIDs
+  ([interop](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/interop.md),
+  [util.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/util.cpp)).
+  WSL says interop settings are not a containment boundary
+  ([security](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md)).
+- **Sleep and network changes.**
+  - The VM is paused, not suspended by Linux, so there is no logind
+    `PrepareForSleep` (not confirmed). WSL syncs the clock on resume,
+    which means a wall-clock jump
+    ([helpers.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/common/helpers.cpp),
+    [Ubuntu time sync](https://ubuntu.com/wsl/docs/stable/explanation/time-sync/)).
+  - In NAT mode the distro's address stays the same when Windows changes
+    network. In mirrored mode host interface and address changes are
+    mirrored into Linux as netlink events (inferred from WSL's source).
+  - Open WSL issues report lost networking after sleep
+    ([issue 12747](https://github.com/microsoft/WSL/issues/12747)).
+- **Firefox native messaging.** Firefox starts the host without a console
+  window and kills it with its job object
+  ([subprocess_win.worker.js](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/modules/subprocess/subprocess_win.worker.js)).
+  `wsl.exe` relays stdin and stdout over hvsockets
+  ([relay](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/relay.md)).
+  Whether that relay is binary-safe for native messaging's length-prefixed
+  frames is not confirmed; it needs a test.
+- **Isolation between users.** A distro "is not a security boundary from
+  the Windows host or from other distributions running for the same
+  user". `wsl --user` works for any distro user without a password
+  ([security](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md),
+  [basic commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)).
+
+**Changes the Linux package needs for WSL2.** All are small and live in
+`internal/platform` behind a "running on WSL" check, so plain Ubuntu does
+not change:
+
+1. **Block interop inside profile sessions.** A Windows program started
+   from a profile shell (`code .`, `explorer.exe`, `curl.exe`,
+   `/mnt/c/...`) runs on Windows, outside the profile. That is the same
+   kind of escape as `firefox <url>` on Linux (§8.2), but much easier to
+   trigger. The session helper already builds a private mount namespace
+   (§8.1). On WSL it also mounts an empty read-only tmpfs over
+   `/run/WSL` and drops `WSL_INTEROP`, so starting a `.exe` fails instead
+   of escaping. This is inferred from the socket lookup above; a test must
+   show it. The shell banner says so. Files under `/mnt/c` stay
+   accessible (that is not networking).
+2. **DNS files.** `/etc/resolv.conf` is a symlink into the shared
+   `/mnt/wsl`. The session helper bind-mounts the profile's file over the
+   symlink's target, inside its namespace. The mount namespace is already
+   recursive slave (§8.1 step 4), so the mount cannot propagate to `/mnt/wsl`
+   or other distros. A test must show this too. §5's `nsswitch.conf` and
+   socket masks apply unchanged (whether systemd-resolved runs on Ubuntu's
+   WSL image is not confirmed; the masks handle both cases).
+3. **Kernel modules.** `vpncelld` checks at start that `wireguard` and
+   `tun` load (netlink autoload, or a `modules-load.d` file in the
+   package). If they don't, it fails with a message naming WSL's
+   `kernelModules` setting.
+4. **No NetworkManager, no portal, no snap Firefox in the distro.** The
+   NetworkManager drop-in, `import --from-nm`, the identity-conflict check
+   and the portal notes detect this and do nothing, as they already do on
+   a host without NetworkManager.
+5. **Network changes and sleep.** The host network watcher (§4.3 item 6)
+   gets events in mirrored mode. In NAT mode it gets none, and recovery
+   relies on WireGuard's keepalive (§12 item 15) and OpenVPN's
+   ping-restart. After a resume there is no `PrepareForSleep`, so the
+   daemon also treats a wall-clock jump as "resumed" and re-resolves
+   endpoints.
+6. **Networking mode.** Both modes work for IPv4 endpoints. Mirrored mode
+   is needed for IPv6-only endpoints and for prompt reconnects, so the
+   docs recommend it, and `vpncell status` shows the mode and warns when
+   a profile's endpoint is IPv6-only in NAT mode.
+7. **Lifetime.** While Firefox runs, its native messaging relay holds the
+   distro. A WSL terminal holds it too. Once neither is running, the
+   distro stops and every profile goes down (fail closed: nothing listens
+   and nothing is forwarded). For profiles that must stay up without
+   either, the companion can add a logon task that keeps one hidden
+   `wsl.exe` running, or the user sets `instanceIdleTimeout=-1`. The user
+   chooses; the docs explain both.
+8. **The Windows companion.** One Go program, `vpncell-native-wsl.exe`,
+   plus its manifest. It runs `wsl.exe -d <distro> --exec
+   /usr/lib/vpncell/vpncell-native` (distro name from its settings,
+   default `Ubuntu`) and copies the two pipes. If `wsl.exe`'s relay turns
+   out not to be binary-safe, the fallback is `wslg.exe` or a
+   length-preserving framing between the two halves.
+   - Per-user setup needs no admin: `vpncell windows-setup`, run inside
+     the distro, copies the companion to `%LOCALAPPDATA%\vpncell\` and
+     registers it under `HKCU` through interop (outside a profile session).
+   - The Firefox policy (§17.10) needs `HKLM`, so it comes from a small
+     MSI or one elevated command that the setup prints.
+
+**What is weaker than on Linux:**
+
+- **The forwarded port on Windows.** In NAT mode `wslrelay.exe` binds
+  `127.0.0.1:<port>` with `SO_REUSEADDR`, not exclusively. A Windows
+  process that binds the port first takes it, and one that binds with
+  `SO_REUSEADDR` too may share it, with "non-deterministic" delivery
+  ([Winsock](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
+  - Such a process would receive a container's requests and the SOCKS
+    credentials. This is the Windows port-squatting risk of §17.8, and it
+    exists here even while vpncell runs.
+  - On a one-person machine it needs software already running as that
+    user, which can read the user's browser anyway. On a shared machine
+    it is a real limitation and is documented.
+  - Whether mirrored mode reserves the port exclusively on Windows is not
+    known (open item).
+  - The extension's Windows settings (no grace period, a fail-closed
+    target nobody can bind) apply as in §17.8.
+- **Access control inside the distro** (`[access]`, the `vpncell` group)
+  works as on Linux between the distro's users. But anyone who can run
+  `wsl.exe` as the owning Windows user is root in the distro. Other
+  distros of the same user share the network namespace, so they can reach
+  the SOCKS ports, though not the credentials. In practice vpncell on
+  WSL is a single-user tool.
+- **Profiles live only while the distro runs** (item 7). On Linux they
+  live from boot.
+- **Firefox inside WSL (WSLg)** also works. It is the Linux setup with
+  the Linux native host and no relay. But most users run Windows Firefox,
+  which is the case designed for here.
+
+**Why WSL2 first:** it gives Windows developers the property the product
+exists for, confined terminals, plus OpenVPN, without new isolation code.
+The daemon, backends and tests are the Linux ones; the Windows-specific
+code is one small relay program and its registration. The native design
+(§17.3 item 3) remains the fallback for Windows machines without WSL2
+(policy, no virtualization). It covers Firefox only and comes later, if
+at all.
+
+### 17.5 Backends: WireGuard
+
+On Windows with WSL2 the Linux backend (§4.3) applies unchanged. This
+section is about macOS and the native Windows fallback.
 
 - wireguard-go with `tun/netstack` in the worker: the spike's code path.
   The profile file and the wg-quick importer are unchanged. `Address`,
@@ -1440,7 +1694,12 @@ resolver (b1, b2, c).
 - ICMP: the stack supports ping sockets, but a SOCKS client cannot use
   them. Not needed for Firefox.
 
-### 17.5 Backends: OpenVPN
+### 17.6 Backends: OpenVPN
+
+On Windows with WSL2 the Linux backend (§4.4) applies unchanged:
+`openvpn` 2.7 from the Ubuntu archive runs in the distro, and its tun is
+moved into the profile namespace. This section is about macOS and the
+native Windows fallback.
 
 OpenVPN 2.x has no data path except a tun/tap device:
 
@@ -1481,7 +1740,7 @@ utun and no routes. On Windows it cannot.
 | O4 `ooni/minivpn` (pure Go) | the OpenVPN protocol in Go, exposing tunnel packets as a `net.Conn` ([pkg](https://pkg.go.dev/github.com/ooni/minivpn/pkg/tunnel)) | rejected. tls-auth, tls-crypt and tls-crypt-v2 are TODO, it is IPv4 only, has no re-keying, says "Intended for research purposes only", and its last commit was 2024-10 ([README](https://github.com/ooni/minivpn)). |
 | O5 `openvpn` with an adapter and no routes (e) | real OpenVPN, bound sockets only; 2.7 on Windows uses `ovpn-dco-win` | rejected: host changes, no overlap for unbound programs |
 
-### 17.6 Terminal sessions: the guarantee
+### 17.7 Terminal sessions: the guarantee
 
 Without namespaces, a shell cannot be put into a profile. These are the
 options, each with the exact guarantee it gives:
@@ -1517,15 +1776,25 @@ How much T1 covers, with `socks5h://` in `ALL_PROXY`, `HTTPS_PROXY` and
   its own sockets or resolves names itself. These go **directly over the
   host network, outside the VPN**.
 
-**Proposal:** T0 for `shell` and `run`, plus T1 as a separately named
-command. It must not look like the Linux `shell`. It prints a warning on
-every use, and `VPNCELL_PROFILE` is not set, so prompts do not suggest
-confinement. T2 is the next step, after a spike on each OS. The user
-decides which guarantee the product offers.
+**Proposal:**
 
-### 17.7 Daemon, control channel and authentication
+- **Windows: WSL shells are confined, as on Linux** (§17.4). This table
+  only matters for Windows programs outside WSL; they get T1, printed in
+  PowerShell syntax (`vpncell env --powershell`).
+- **macOS:** T0 for `shell` and `run`, plus T1 as a separately named
+  command. It must not look like the Linux `shell`. It prints a warning
+  on every use, and `VPNCELL_PROFILE` is not set, so prompts do not
+  suggest confinement. T2 with Seatbelt is the next step, after a spike.
+- The user decides which guarantee the product offers.
 
-| | Windows 11 | macOS |
+### 17.8 Daemon, control channel and authentication
+
+On Windows with WSL2 (§17.4) the daemon is the Linux `vpncelld` inside
+the distro, with the Linux control socket and `SO_PEERCRED` (§11)
+unchanged. The Windows column below is the native fallback for machines
+without WSL2 (§17.3 item 3).
+
+| | Windows without WSL2 (fallback) | macOS |
 |---|---|---|
 | Daemon | `vpncelld.exe` as a Windows service ([x/sys/windows/svc](https://pkg.go.dev/golang.org/x/sys/windows/svc)), automatic start, restart on failure. Runs as a virtual service account (`NT SERVICE\vpncelld`), not LocalSystem: (a) needs no privileges. (b1) would need LocalSystem. | `vpncelld` as a LaunchDaemon (`/Library/LaunchDaemons/io.github.gallbotond.vpncell.plist`, `KeepAlive`), as root: only root can bind 127.0.0.1 below 1024. Workers get their listener from the daemon and drop to `nobody`. |
 | Workers | child processes; a service restart must leave them running (the SCM stops the service process, not its children; to be verified on Windows); listening sockets handed over with `WSADuplicateSocket` ([doc](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaduplicatesocketw)) | child processes; listeners passed with `SCM_RIGHTS` |
@@ -1535,7 +1804,9 @@ decides which guarantee the product offers.
 | Protocol | §11 unchanged except `exec` (no sessions) and descriptor passing; the `control.Transport` split from #68 is the seam | same |
 | Profiles and secrets | `%ProgramData%\vpncell\` with a DACL for SYSTEM, Administrators and the service SID only (the root-owner check of `profile` cannot run on Windows, §3; it is replaced by a DACL check) | `/Library/Application Support/vpncell/` (`0700 root`) |
 
-**SOCKS port squatting on Windows.** Windows has no privileged ports.
+**SOCKS port squatting on Windows.** This applies to both Windows
+variants: with WSL2 the ports Firefox connects to are Windows-side
+forwards of the distro's listeners (§17.4). Windows has no privileged ports.
 `SO_EXCLUSIVEADDRUSE` and "enhanced socket security" stop another user
 from taking a port the daemon holds, but nothing stops a user from binding
 it first while the daemon or a worker is not running
@@ -1552,7 +1823,7 @@ the SOCKS credentials. Counter-measures:
 - The fail-closed proxy (§9.2, `127.0.0.1:1`) is itself squattable on
   Windows. It needs a target no user can bind, for example the unspecified
   address. Which target fails at once on each OS without sending a packet
-  must be checked with captures (open item, §17.12).
+  must be checked with captures (open item, §17.13).
 - Remaining risk, documented: on a machine with several local users,
   another user can take a port while vpncell is stopped or not yet
   started. A later option is an HTTPS proxy (Firefox supports TLS to the
@@ -1564,7 +1835,11 @@ launchd can also hold a listening socket across daemon restarts, but its
 `Sockets` are static in the plist. Workers holding their own listeners are
 simpler.
 
-### 17.8 DNS per profile
+### 17.9 DNS per profile
+
+On Windows with WSL2, §5 applies inside the distro, with the
+`resolv.conf` change of §17.4 item 2. The rest of this section is about
+macOS and the native fallback.
 
 - **SOCKS requests (Firefox): as on Linux.** `socks.Resolver` queries the
   profile's servers (from `DNS =` in the wg-quick file, or set by hand)
@@ -1581,8 +1856,8 @@ simpler.
   [PlatformDNSWin.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/dns/PlatformDNSWin.cpp),
   [PlatformDNSMac.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/dns/PlatformDNSMac.cpp)).
   This is inferred from the shared code and must be confirmed with a
-  capture. The same locked pref fixes it (§17.9).
-- Terminals: see §17.6. Only T2 on macOS blocks host lookups. Nothing
+  capture. The same locked pref fixes it (§17.10).
+- Terminals: see §17.7. Only T2 on macOS blocks host lookups. Nothing
   makes host lookups per profile on either OS. NRPT on Windows and
   `/etc/resolver` on macOS are host-wide per domain
   ([NRPT](https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule),
@@ -1590,7 +1865,7 @@ simpler.
   so they would send *every* program's lookups for a domain to one
   profile's server. Not used.
 
-### 17.9 Firefox containers
+### 17.10 Firefox containers
 
 The per-profile SOCKS model of §7 and §9 carries over unchanged. The
 extension and `vpncell-native` are the same code:
@@ -1635,15 +1910,21 @@ extension and `vpncell-native` are the same code:
 
 Changes for these platforms:
 
-1. The native messaging manifest is registered per OS (§17.10).
+1. The native messaging manifest is registered per OS (§17.11). On
+   Windows with WSL2 it points to the relay `vpncell-native-wsl.exe`
+   (§17.4 item 8).
 2. The extension reads `runtime.getPlatformInfo().os` and uses a
-   different grace period and fail-closed target on Windows (§17.7).
+   different grace period and fail-closed target on Windows (§17.8).
 3. The "no host or LAN access" property (§15.4) holds by construction.
    Inside a profile's stack, `127.0.0.1` is not the host, and the spike's
    `TestNoHostAccess` checks this. LAN addresses go into the tunnel or are
    dropped.
 
-### 17.10 Packaging, services and signing (#70; plan only)
+### 17.11 Packaging, services and signing (#70; plan only)
+
+**Windows with WSL2 (primary)**: the Ubuntu `.deb` inside the distro,
+plus a small Windows companion. See §17.4 for both. The MSI below is for
+the companion's machine-wide parts and, later, the native fallback.
 
 **Windows: MSI**, built with WiX on the `windows-latest` runner. WiX v7.0.1
 is current; organisations with more than $10,000 annual revenue must pay
@@ -1665,7 +1946,7 @@ on Linux but implements only part of WiX
   default value = path to the manifest
   ([MDN](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests)).
   Firefox checks the 32-bit registry view first and then the 64-bit one.
-- Firefox policy (if needed, §17.9): registry values under
+- Firefox policy (if needed, §17.10): registry values under
   `HKLM\SOFTWARE\Policies\Mozilla\Firefox`, removed on uninstall.
 - Uninstall removes only the MSI's components, the service, the group,
   the registry values and runtime files. `%ProgramData%\vpncell\`
@@ -1765,13 +2046,28 @@ build ≤ 65535
 V2 needs no change to the Linux scheme now. V3 fits a joint 1.0 release
 later. This section does not change the Linux scheme.
 
-### 17.11 Tests and where they run
+### 17.12 Tests and where they run
 
-The Linux tests (§15.4) map like this. "Lab" means in-process WireGuard
-server peers on their own userspace stacks, as in the spike, which need no
-host networking:
+**Windows with WSL2.** The Linux integration suite (§15.4) runs inside the
+distro almost unchanged: namespaces, the local lab, captures with
+`AF_PACKET` and the Firefox tests with Linux Firefox. On top of it, a
+WSL-specific set:
 
-| Linux test | Windows and macOS |
+| Test | How |
+|---|---|
+| Interop blocked | from a profile shell, running `cmd.exe /c echo` and a `.exe` under `/mnt/c` fails; from a normal WSL shell it works |
+| `resolv.conf` stays private | during a profile session, `/mnt/wsl/resolv.conf` and another distro's `/etc/resolv.conf` are unchanged |
+| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`) |
+| Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
+| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays |
+| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
+| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk |
+
+**macOS and the native Windows fallback.** The Linux tests map like this.
+"Lab" means in-process WireGuard server peers on their own userspace
+stacks, as in the spike, which need no host networking:
+
+| Linux test | macOS and native Windows |
 |---|---|
 | Isolation / overlap | two and four profiles against lab peers with the same `10.99.0.0/24` and names; real server: `free-vm` from a VM with IPv6 |
 | Fail closed | profile down, worker killed, tunnel closed, peer gone, destination outside `AllowedIPs`, IPv6 without an address: SOCKS requests and container loads fail. A capture on the physical interface (Windows: `pktmon`; macOS: `tcpdump`) shows only UDP to the endpoint, and no test marker. |
@@ -1797,14 +2093,25 @@ Where they run:
   [runner-images#668](https://github.com/actions/runner-images/issues/668)). No secrets and no `.env`.
   The runner is disposable, so the tests may install, uninstall and
   create users. This needs no hard limits beyond "no secrets".
+- **WSL2 on the runners:** `windows-latest` (Windows Server 2025) has
+  WSL 3.0.5 with WSL2 preinstalled
+  ([runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md)),
+  so the WSL suite in NAT mode can run in CI. About 1 % of WSL2 jobs
+  freeze there
+  ([runner-images#14938](https://github.com/actions/runner-images/issues/14938)),
+  and Server 2025 is not Windows 11, so mirrored mode may differ.
 - **A Windows 11 VM** on the user's Proxmox (90-day Enterprise evaluation
   ISO, OVMF with Secure Boot, vTPM;
   [evaluation](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise),
-  [Proxmox](https://pve.proxmox.com/wiki/Windows_11_guest_best_practices)):
-  real-server tests against `free-vm` over IPv6, a desktop Firefox and the
-  later T2 spike. Microsoft's free developer VMs are no longer offered.
-  This VM would be a shared resource, like `free-vm` (one agent at a
-  time).
+  [Proxmox](https://pve.proxmox.com/wiki/Windows_11_guest_best_practices)).
+  It needs nested virtualization for WSL2: CPU type `host` and nested
+  KVM on the Proxmox host
+  ([WSL FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
+  [Proxmox](https://pve.proxmox.com/wiki/Nested_Virtualization)).
+  It runs the WSL suite in mirrored mode against `free-vm` over IPv6,
+  with a desktop Windows Firefox. Microsoft's free developer VMs are no
+  longer offered. This VM would be a shared resource, like `free-vm` (one
+  agent at a time).
 - **macOS:** the licence allows macOS VMs only on Apple hardware ("up to
   two (2) additional copies… on each Apple-branded computer",
   [macOS Tahoe SLA](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf)).
@@ -1819,38 +2126,49 @@ Where they run:
 - AGENTS.md gets each platform's test host, commands and shared resources
   once the user approves this design and the hosts exist.
 
-### 17.12 Decisions for the user, and open items
+### 17.13 Decisions for the user, and open items
 
 Decisions:
 
-1. **Isolation approach per OS:** (a) userspace stack + SOCKS on both
-   (proposed), or something else from §17.2.
-2. **Terminal guarantee:** T0 + T1 (proposed), T0 only, or plan T2/T3 now
-   (§17.6).
-3. **OpenVPN on Windows and macOS:** O1, not supported in the first
-   version (proposed); then a spike of O2 on macOS (`openvpn` 2.7 over
+1. **Isolation approach per OS:** Windows: the Linux package in WSL2
+   (proposed, §17.4); macOS: (a) userspace stack + SOCKS (proposed); or
+   something else from §17.2.
+2. **Windows without WSL2:** build the native fallback later if asked
+   (proposed), never, or as part of the first Windows version.
+3. **Terminal guarantee outside WSL and on macOS:** T0 + T1 (proposed),
+   T0 only, or plan T2/T3 now (§17.7).
+4. **OpenVPN:** on Windows it comes with WSL2. On macOS: O1, not in the
+   first version (proposed); then a spike of O2 (`openvpn` 2.7 over
    `unix:`; shipping an `openvpn` binary in the `.pkg` or depending on
-   Homebrew); for Windows, whether O3 (OpenVPN 3 Core, MPL-2.0, cgo and
-   C++) is worth it at all (§17.5).
-4. **Signing accounts and costs:** Apple Developer Program (99 USD a
+   Homebrew) (§17.6).
+5. **Ubuntu on WSL2 as a supported Linux variant:** the same 26.04
+   package, with the WSL changes of §17.4 (proposed); and which WSL
+   networking mode to support first (§17.4).
+6. **Signing accounts and costs:** Apple Developer Program (99 USD a
    year; individual or organisation); a Windows certificate: Certum Open
    Source €49, OV about $129–€209 a year, or Artifact Signing $9.99 a
    month through a company. Unsigned builds only, for now, are also
    possible.
-5. **Version scheme:** V1, V2 (proposed) or V3 (§17.10).
-6. **Test hosts:** a Windows 11 VM on the homelab; a Mac or cloud Mac for
-   macOS.
+7. **Version scheme:** V1, V2 (proposed) or V3 (§17.11). With WSL2 the
+   Windows profiles run the Linux `.deb` and its `0.9.N`; only the Windows
+   companion (and a later native fallback) needs a Windows number.
+8. **Test hosts:** a Windows 11 VM on the homelab with nested
+   virtualization, for WSL2; a Mac or cloud Mac for macOS.
 
 Open items (to settle during implementation, not decisions):
 
-- Windows throughput: 18.5 MB/s on the runner over loopback. Measure
-  against a real server; check the RIO bind and the UDP buffer sizes.
+- Native Windows throughput (fallback only): 18.5 MB/s on the runner
+  over loopback. Measure against a real server; check the RIO bind and
+  the UDP buffer sizes.
 - The fail-closed proxy target on Windows (and macOS), checked with
   captures; and whether a non-admin can bind `127.0.0.1:700` on Windows
-  (no privileged range is documented) (§17.7).
-- System proxy fallback when the vpncell proxy fails (§17.9), on all
+  (no privileged range is documented) (§17.8).
+- System proxy fallback when the vpncell proxy fails (§17.10), on all
   three platforms.
-- `socks.errCode` maps Linux errnos; on Windows and with gVisor errors it
-  needs its own mapping (deferred from #80).
+- WSL2: binary safety of the `wsl.exe` relay; interop blocking by hiding
+  `/run/WSL`; whether mirrored mode reserves forwarded ports exclusively
+  on Windows; scopes and the fd store under WSL's systemd (§17.4).
+- `socks.errCode` maps Linux errnos; with gVisor errors (macOS, native
+  Windows) it needs its own mapping (deferred from #80).
 - README: a per-OS support matrix, written when a platform ships, not
   before.
