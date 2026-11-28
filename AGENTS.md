@@ -19,8 +19,9 @@ as separate platform tracks.
 ## Order of work
 
 1. #67: CI (unit tests, Windows/macOS cross-compile check). Done.
+   #71 (progress files per platform, this file's layout) is done too.
 2. #68: make the shared Go packages portable. Refactor only; Linux
-   behaviour does not change.
+   behaviour does not change. Done.
 3. #69: design for profile isolation on Windows and macOS. Needs the
    user's approval.
 4. Then the platform tracks, in parallel: Linux issues, Windows, macOS.

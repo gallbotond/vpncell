@@ -1,3 +1,5 @@
+//go:build unix
+
 package profile
 
 import (
@@ -6,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestStatUIDLinux(t *testing.T) {
+func TestStatUIDUnix(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "p.toml")
 	if err := os.WriteFile(f, nil, 0o600); err != nil {
 		t.Fatal(err)
