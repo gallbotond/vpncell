@@ -42,7 +42,12 @@ merged to `main`, no Windows or macOS platform code is written.
   native messaging relay. Windows programs outside WSL are not confined:
   `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
   get. Mirrored networking mode is supported and tested first; NAT mode
-  follows.
+  follows. Mirrored mode first depends on a spike: kernel WireGuard
+  handshake replies must reach the distro in that mode (§17.4 item 6).
+- **OpenConnect and IKEv2 off Linux** (§17.6.1): in WSL2, OpenConnect
+  should work as on Linux (tun device; not tested). IKEv2 needs
+  `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does not
+  build; to be checked on the Windows 11 VM. Neither on macOS for now.
 - **macOS 15 or later (Apple silicon and Intel): Firefox containers
   with WireGuard profiles.** Each profile is a userspace WireGuard +
   network stack in its own worker process, reached only through its
@@ -66,9 +71,14 @@ merged to `main`, no Windows or macOS platform code is written.
   would still not give overlapping subnets (§17.2).
 - **Signing: unsigned builds only, for now** (§17.11). Paid accounts
   (Apple Developer Program, a Windows certificate) are a later decision.
+  Limitation until then: with Smart App Control on, Windows blocks the
+  unsigned relay `.exe`, so Windows Firefox containers do not work on
+  those machines. On macOS, Gatekeeper warns about the unsigned `.pkg`
+  and the user must allow it in System Settings.
 - **Version numbers: one counter per platform (V2, §17.11).** Linux
-  keeps `0.9.N`. The Windows companion and macOS start at `0.1.N`, each
-  with its own counter, tagged `windows/v0.1.N` and `macos/v0.1.N`.
+  keeps `0.9.N`. The WSL2 relay `.exe` ships in the `.deb` with the same
+  version. The native Windows fallback (MSI) and macOS start at `0.1.N`,
+  each with its own counter, tagged `windows/v0.1.N` and `macos/v0.1.N`.
 - **Test hosts:** a Windows 11 VM on the homelab for WSL2. No Mac for
   now; macOS is tested on the GitHub runners only (§17.12).
 

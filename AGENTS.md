@@ -137,8 +137,10 @@ packages building (CI `cross-compile`).
 - Progress: [docs/progress/windows.md](docs/progress/windows.md).
 - Test host, commands, shared resources and hard limits: to be defined with
   #69 and #70. The test host is a Windows 11 VM on the homelab
-  (DESIGN.md §17.12), one agent at a time. Until its details are written
-  here, do not use a Windows host.
+  (DESIGN.md §17.12), one agent at a time. Its tests use `free-vm`, so
+  the one-at-a-time lock on `free-vm` ("Parallel work") applies to the
+  Windows track too. Until its details are written here, do not use a
+  Windows host.
 - Branches: `feat/win-…`, `fix/win-…`. Label: `windows`.
 
 ## macOS
