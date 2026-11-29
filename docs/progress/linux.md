@@ -5,11 +5,13 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
-**Backend layers 1 (2026-11-29).** OC1 (#82): the ocserv lab server
-(`AddOcserv`) and its self-test `TestLabOcserv` are merged (PR
-#104). Next: IK1 (#92), the strongSwan lab responder. After that, OC2
-(#83) is next on the critical path; IK2 (#93) waits for OC5 (#86). See
-"New backends, layer 1".
+**Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
+lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
+#105): the strongSwan lab responder (`AddStrongSwan`, self-test
+`TestLabStrongSwan`). Both merged. Next: OC2 (#83) on the critical path;
+IK2 (#93) waits for OC5 (#86). During IK1 a stray charon ran in the host
+namespace for 10 minutes (my mistake, repaired; open item 11). See "New
+backends, layer 1".
 
 **Cross-platform groundwork of 2026-11-28 done** (#67, #71, #68; PRs
 #74–#79, see "Cross-platform groundwork"). CI runs `make build`, `make
@@ -217,6 +219,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#104](https://github.com/gallbotond/vpncell/pull/104) | merged |
+| #92 IK1: strongSwan lab responder (`AddStrongSwan`, `StartCharon`), self-test `TestLabStrongSwan` | `chore/ik1-strongswan-lab` | [#105](https://github.com/gallbotond/vpncell/pull/105) | merged |
 
 ### #82 OC1 (test lab only)
 
@@ -250,6 +253,53 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
   `make itest RUN='^TestLabOcserv$'`: pass. `make test`: pass.
 - Not exercised in OC1: DTLS through the forwarder's UDP path (no tunnel
   yet); OC2 and OC4 test it.
+
+### #92 IK1 (test lab only)
+
+- `(*Lab).AddStrongSwan(name, index)` (`test/lab/strongswan.go`), from the
+  IK0 spike's responder: charon-systemd 6.0.4 in `vclab-<name>` with its
+  own `strongswan.conf` (DESIGN.md §4.6.3 settings, `routing_table = 0`,
+  no `resolve`), vici socket, log and pid file in `servers/<name>/`; no
+  journal, nothing under `/run`. A veth pair to a second lab namespace,
+  `vclab-<name>-h` (the "host side", where a client's charon runs). CA,
+  gateway and client certificates generated at runtime (client files in
+  `clients/<name>/`), pool `10.203.<index>.0/24`, DNS `10.99.0.53` in the
+  configuration payload, full tunnel. `lab.StartCharon` refuses a
+  namespace that is not a lab namespace.
+- Self-test `TestLabStrongSwan`: a client charon in the host side with an
+  XFRM interface moved into a profile stand-in connects with the client
+  certificate (CA pinned), gets `10.203.31.1` and `PLUTO_DNS4_1=10.99.0.53`,
+  reaches `http://10.99.0.10/` (answered by `lab-server ik1`) and resolves
+  `web.lab.test` through the tunnel; SAs only in the two lab namespaces,
+  host-side policies all with the `if_id` (3) plus 8 socket policies,
+  nothing in the profile namespace, no `ip rule … 220`; system strongSwan
+  units masked before and after; host state unchanged during and after.
+  `make itest RUN='^TestLab(StrongSwan|Ocserv)$'`: pass, 3 runs; `make
+  test`: pass; `lab-setup.sh --check` afterwards: pass.
+- **Incident (my mistake, repaired).** The first version of the self-test
+  logged the version with `charon-systemd --version`. charon-systemd has
+  no such option: it ignored it and ran a charon **in the host namespace**
+  with `/etc/strongswan.conf` from 13:31:36 to 13:41:42, until I stopped it
+  (SIGTERM, a clean shutdown). It loaded the system plugin set (`resolve`,
+  `forecast`, `connmark`, `farp`, `dhcp` …; no connections, so no DNS or
+  firewall change), bound UDP 500/4500, probably added `ip rule … lookup
+  220` for its lifetime (the system config's default; removed at
+  shutdown), joined multicast groups on `ens18`, set
+  `/proc/sys/net/core/xfrm_acq_expires` from 30 to 165 and left
+  `/run/charon.{vici,lkp,enfy}`. The self-test's host-state check caught
+  it. I set `xfrm_acq_expires` back to 30 and removed the three sockets;
+  `ip rule`, routes, nftables, XFRM state and policies were the same as
+  before. vpncelld logged `host network changed` 2 s after that charon
+  started and reconnected your OpenVPN profiles `demo-openvpn` and
+  `sonrisa` once (both up again). Fixes: the version comes from
+  `dpkg-query`; `CharonBin`'s comment and the README warn; `StartCharon`
+  only starts charon in a lab namespace.
+- Open for IK2 (#93): the responder is reached only from its host-side
+  lab namespace. IK2 runs vpncell's charon in the real host namespace, so
+  it needs a path to the responder without host routes, e.g. a
+  host-loopback UDP forwarder on 500/4500 like ocserv's, where the
+  address change makes charon use NAT-T (ESP in UDP). Not designed or
+  tested here.
 
 ## Issue run (2026-11-28)
 
@@ -723,6 +773,16 @@ have the ping fix; new ones do.
     and sources are in the shopping list. Create them when convenient and
     keep their addresses and test accounts outside the repository. The
     gcloud vendor checks in #64 cost money; decide case by case.
+11. **Stray charon on the host during IK1 (2026-11-29, my mistake,
+    repaired).** `charon-systemd --version` started a charon with the
+    system configuration in the host namespace for 10 minutes. I restored
+    `xfrm_acq_expires` (30) and removed `/run/charon.*`; your OpenVPN
+    profiles `demo-openvpn` and `sonrisa` reconnected once. Details:
+    "#92 IK1". Nothing for you to do unless you saw a problem with
+    `sonrisa` around 13:31.
+12. **IK2 needs the strongSwan lab responder reachable from the host
+    namespace** (vpncell's charon runs there). Proposed: a host-loopback
+    UDP forwarder (NAT-T), like ocserv's in OC1. To decide in IK2 (#93).
 
 ## Final report
 
