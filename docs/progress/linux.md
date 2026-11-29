@@ -91,13 +91,69 @@ that order, before the Windows and macOS design (#69).
 
 Layer plan: #58 (OpenConnect OC0–OC9), #60 (IKEv2 IK0–IK6). Layer 0 is
 design only. The user approved #100 and #101 and answered their open
-questions on 2026-11-29 (DESIGN.md §4.5.11, §4.6.10). **They stay unmerged
-until the user says to merge them.** Host packages and the services masked
-before installing them: see #81's row (PR #100).
+questions on 2026-11-29 (DESIGN.md §4.5.11, §4.6.10), and said to merge
+them on 2026-11-29: #100 first, then #101.
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | approved 2026-11-29, not merged |
+| #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | [#100](https://github.com/gallbotond/vpncell/pull/100) | merged |
+| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | merged |
+
+**Host packages (2026-11-28).** Installed for layer 0 with
+`--no-install-recommends` (ocserv recommends `dnsmasq`, which runs a DNS
+service): `openconnect` 9.12-3.3, `ocserv` 1.3.0-3, `charon-systemd`,
+`strongswan-swanctl`, `libcharon-extra-plugins`,
+`libcharon-extauth-plugins`, `libstrongswan-standard-plugins` 6.0.4,
+`oathtool` 2.6.14, `gnutls-bin`. **Before installing**,
+`strongswan.service`, `strongswan-starter.service`, `ipsec.service`,
+`strongswan-swanctl.service`, `ocserv.service` and `ocserv.socket` were
+masked (`systemctl mask`), so no system charon (it adds an `ip rule` for
+table 220) and no system ocserv (port 443) ever started; after the
+install none of them was active. Keep them masked. `ip rule`, `ip -6
+rule`, `ip route`/`ip -6 route show table all`, `nft list ruleset`, `ip
+xfrm state` and `ip xfrm policy` were recorded before the install and
+compared after it and after every experiment: unchanged each time.
+AppArmor: Ubuntu ships profiles for `/usr/sbin/charon-systemd`
+(complain mode) and `/usr/sbin/swanctl` (enforce, only `/etc/swanctl` and
+`/run/charon.vici`); none for openconnect or ocserv. No local override
+was needed (the spikes drive charon over vici, not with swanctl).
+
+### #81 OC0 (docs and a test-only spike)
+
+- Verified on this host (DESIGN.md §4.5.1): `--authenticate` output and
+  exit codes, `--cookie-on-stdin` (cookie not in argv or the hook's
+  environment), `--script` through `/bin/sh -c`, the hook's `reason`
+  values and variables, `SIGUSR2`/`SIGHUP`/`SIGTERM`/`SIGKILL`, exit 2 on
+  a refused cookie (at start and on reconnect), DTLS fallback, vhost-net
+  after the move, a hardened transient unit, password + TOTP through a
+  pty, `X-CSTP-Session-Timeout-Remaining`, the external-browser port
+  29786.
+- Surprises: openconnect ignores a failing `connect` hook and keeps the
+  session (the hook must `SIGHUP` `VPNPID`); `INTERNAL_IP4_DNS` also
+  carries IPv6 servers; ocserv with `persistent-cookies = true` keeps a
+  cookie even after a logoff; one SSO login at a time (fixed port).
+- Decisions (decided 2026-11-29): DESIGN.md §4.5.11.
+- Review of #100 (2026-11-29), fixed on the same branch: `disconnect`
+  keeps a `failed` hook phase; unknown login failures exit 3 (not
+  retried), only positively classified transport errors retry, and
+  `RestartSteps` backs retries off to 5 min; `oc-exec` keeps openconnect
+  as a child so a pin mismatch on reconnect exits 4; an active tunnel is
+  never `login-needed` and automatic logins never enter it; a login in
+  use is never replaced (`already_up`); redirected logins need
+  `allowed_hosts` (decision 7). Spike: `signal.sh` signals only
+  the spike's openconnect, `connect.sh` parses instead of `eval`,
+  `lab.sh` fails if ocserv does not start. Spike re-run: auth, tunnel,
+  `SIGUSR2`, `SIGHUP` pass.
+- Second review (2026-11-29), fixed on the same branch: status order in
+  §4.5.5 (exit 2 gives `login-needed`, auto-restart is `activating`);
+  oc-exec reads openconnect's stdout and stderr (info lines go to
+  stdout outside `--authenticate`); oc-hook input checks; `allowed_hosts`
+  checked for automatic logins too; `--servercert` after a redirect
+  marked unverified, OC5 tests it with an HTTP 302; §15.6 says split
+  routes are reported, not applied; `vpncell run` prompts like `shell`.
+  Spike: `lab.sh` no longer kills the PID from a stale pid file and sets
+  `use-utmp = false`; `connect.sh` uses `umask 077`. Not re-run (docs and
+  small script changes only). #100 merges before #101.
 
 ### #91 IK0 (spike and docs)
 
