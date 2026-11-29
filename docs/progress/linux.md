@@ -91,12 +91,12 @@ that order, before the Windows and macOS design (#69).
 
 Layer plan: #58 (OpenConnect OC0–OC9), #60 (IKEv2 IK0–IK6). Layer 0 is
 design only. The user approved #100 and #101 and answered their open
-questions on 2026-11-29 (DESIGN.md §4.5.11, §4.6.10). **They stay unmerged
-until the user says to merge them.**
+questions on 2026-11-29 (DESIGN.md §4.5.11, §4.6.10), and said to merge
+them on 2026-11-29: #100 first, then #101.
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | [#100](https://github.com/gallbotond/vpncell/pull/100) | approved 2026-11-29, not merged |
+| #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | [#100](https://github.com/gallbotond/vpncell/pull/100) | merged |
 
 **Host packages (2026-11-28).** Installed for layer 0 with
 `--no-install-recommends` (ocserv recommends `dnsmasq`, which runs a DNS
