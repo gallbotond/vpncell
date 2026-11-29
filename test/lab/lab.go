@@ -8,8 +8,8 @@
 //	10.99.0.(100+i) server-specific address, also served by the HTTP responder
 //	fd99::10        the HTTP responder over IPv6
 //
-// The tunnel's encrypted side uses the host loopback (127.0.0.1), so the lab
-// never adds addresses or routes to the host namespace.
+// The tunnel's encrypted side uses the host loopback (127.0.0.0/8), so the
+// lab never adds addresses or routes to the host namespace.
 package lab
 
 import (
@@ -21,8 +21,10 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,7 +41,7 @@ const NetnsPrefix = "vclab-"
 // Server is one lab VPN server.
 type Server struct {
 	Name     string
-	Kind     string // "wireguard" | "openvpn"
+	Kind     string // "wireguard" | "openvpn" | "ocserv"
 	Index    int
 	Port     int
 	SvcIP    netip.Addr // server-specific service address 10.99.0.(100+i)
@@ -51,11 +53,51 @@ type Server struct {
 	// the server's CRL revokes.
 	RevokedClientConfig string
 
+	// OpenConnect (ocserv) servers: the gateway on the host loopback,
+	// its URL, the server key's pin for openconnect --servercert, and the
+	// test login, generated at runtime. PasswordFile holds the password
+	// (0600, root).
+	Gateway      string
+	URL          string
+	Pin          string
+	User         string
+	Password     string
+	PasswordFile string
+
 	lab       *Lab
 	listeners []net.Listener
 	udp       []net.PacketConn
 	stop      []func()
 	ovpn      *os.Process
+	procs     []*proc
+	fwd       []*forwarder
+}
+
+// proc is a server process the lab started and stops in Close.
+type proc struct {
+	cmd  *exec.Cmd
+	done chan struct{} // closed when the process has exited
+}
+
+func startProc(cmd *exec.Cmd) (*proc, error) {
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &proc{cmd: cmd, done: make(chan struct{})}
+	go func() { cmd.Wait(); close(p.done) }()
+	return p, nil
+}
+
+// stop sends SIGTERM and, if the process has not exited after 5 s,
+// SIGKILL.
+func (p *proc) stop() {
+	p.cmd.Process.Signal(unix.SIGTERM)
+	select {
+	case <-p.done:
+	case <-time.After(5 * time.Second):
+		p.cmd.Process.Kill()
+		<-p.done
+	}
 }
 
 // Lab holds all lab servers.
@@ -344,23 +386,59 @@ Endpoint = 127.0.0.1:%d
 	return s, nil
 }
 
+// close stops one server's processes and responders and deletes its
+// namespace.
+func (s *Server) close() {
+	for _, f := range s.fwd {
+		f.Close()
+	}
+	for _, p := range s.procs {
+		p.stop()
+	}
+	for _, f := range s.stop {
+		f()
+	}
+	for _, ln := range s.listeners {
+		ln.Close()
+	}
+	for _, u := range s.udp {
+		u.Close()
+	}
+	if s.ovpn != nil {
+		s.ovpn.Kill()
+		s.ovpn.Wait()
+	}
+	killNS(s.Name)
+	deleteNS(s.Name)
+}
+
+// Remove stops one server and deletes its namespace.
+func (l *Lab) Remove(name string) {
+	if s := l.Servers[name]; s != nil {
+		s.close()
+		delete(l.Servers, name)
+	}
+}
+
+// killNS kills what is left running in a lab namespace (ocserv's sec-mod
+// and workers if its main process died first, leftovers of an aborted run).
+// Never this process.
+func killNS(name string) {
+	out, err := exec.Command("ip", "netns", "pids", NetnsPrefix+name).Output()
+	if err != nil {
+		return
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil && pid != os.Getpid() && pid > 1 {
+			unix.Kill(pid, unix.SIGKILL)
+		}
+	}
+}
+
 // Close tears the lab down.
 func (l *Lab) Close() {
-	for name, s := range l.Servers {
-		for _, f := range s.stop {
-			f()
-		}
-		for _, ln := range s.listeners {
-			ln.Close()
-		}
-		for _, u := range s.udp {
-			u.Close()
-		}
-		if s.ovpn != nil {
-			s.ovpn.Kill()
-			s.ovpn.Wait()
-		}
-		deleteNS(name)
+	for name := range l.Servers {
+		l.Remove(name)
 	}
 	// Host-side leftovers (none expected: links move into the lab netns).
 	links, _ := netlink.LinkList()
@@ -376,6 +454,7 @@ func Cleanup() {
 	ents, _ := os.ReadDir("/run/netns")
 	for _, e := range ents {
 		if strings.HasPrefix(e.Name(), NetnsPrefix) {
+			killNS(strings.TrimPrefix(e.Name(), NetnsPrefix))
 			deleteNS(strings.TrimPrefix(e.Name(), NetnsPrefix))
 		}
 	}

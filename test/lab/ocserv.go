@@ -1,0 +1,224 @@
+package lab
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// OcservBin is the system ocserv 1.3.0 (Ubuntu universe). ocserv.service
+// and ocserv.socket stay masked; the lab runs ocserv as its own child.
+const OcservBin = "/usr/sbin/ocserv"
+
+// OcservPort is the gateway's TCP (TLS) and UDP (DTLS) port.
+const OcservPort = 443
+
+// AddOcserv creates an AnyConnect-compatible lab server (ocserv, DESIGN.md
+// §4.5.10 OC1): password-file login with a test user and password
+// generated at runtime, IPv4 only, full tunnel, the lab DNS responder
+// pushed as the DNS server.
+//
+// ocserv runs in the foreground (-f) inside the lab namespace, with its own
+// config, pid, socket and log files in the lab directory. Its tun devices
+// live in the lab namespace, next to the services. Clients reach it on the
+// host loopback, at s.Gateway TCP and UDP 443: a forwarder in the test
+// process relays each connection into the lab namespace, so the host
+// namespace gets no addresses or routes.
+func (l *Lab) AddOcserv(name string, index int) (*Server, error) {
+	s := &Server{Name: name, Kind: "ocserv", Index: index, Port: OcservPort, lab: l,
+		SvcIP:    netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
+		TunAddr4: netip.MustParsePrefix(fmt.Sprintf("10.202.%d.1/24", index)),
+		Gateway:  fmt.Sprintf("127.0.99.%d", index),
+	}
+	s.URL = "https://" + s.Gateway + "/"
+	if err := createNS(name); err != nil {
+		return nil, err
+	}
+	l.Servers[name] = s
+	if err := s.setupServices(); err != nil {
+		return nil, err
+	}
+	p, err := newPKI(name)
+	if err != nil {
+		return nil, err
+	}
+	if s.Pin, err = pinSHA256(p.srvCert); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(l.Dir, "servers", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// ocserv's workers run as nobody and connect to sec-mod's socket in
+	// dir: they need to traverse the path (not to list it). The files stay
+	// 0600 root.
+	for _, d := range []string{l.Dir, filepath.Join(l.Dir, "servers"), dir} {
+		if err := os.Chmod(d, 0o711); err != nil {
+			return nil, err
+		}
+	}
+	for f, b := range map[string][]byte{"ca.pem": p.caCert, "server.pem": p.srvCert, "server.key": p.srvKey} {
+		if err := os.WriteFile(filepath.Join(dir, f), b, 0o600); err != nil {
+			return nil, err
+		}
+	}
+
+	// Test user and password, generated now; never in the repository.
+	s.User = "vclab-" + randHex(4)
+	s.Password = randPassword()
+	s.PasswordFile = filepath.Join(dir, "password")
+	if err := os.WriteFile(s.PasswordFile, []byte(s.Password+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	passwd := filepath.Join(dir, "ocpasswd")
+	cmd := exec.Command("ocpasswd", "-c", passwd, "-g", "users", s.User)
+	// ocpasswd asks twice; the password goes through stdin, not argv.
+	cmd.Stdin = strings.NewReader(s.Password + "\n" + s.Password + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("ocpasswd: %v: %s", err, out)
+	}
+	os.Chmod(passwd, 0o600)
+
+	conf := fmt.Sprintf(`# vpncell test lab server %[1]s (ocserv 1.3, DESIGN.md §4.5.10 OC1)
+auth = "plain[passwd=%[2]s/ocpasswd]"
+listen-host = 127.0.0.1
+tcp-port = %[3]d
+udp-port = %[3]d
+run-as-user = nobody
+run-as-group = nogroup
+socket-file = %[2]s/ocserv.sock
+occtl-socket-file = %[2]s/occtl.sock
+use-occtl = true
+pid-file = %[2]s/ocserv.pid
+use-utmp = false
+server-cert = %[2]s/server.pem
+server-key = %[2]s/server.key
+isolate-workers = false
+max-clients = 16
+max-same-clients = 4
+keepalive = 30
+dpd = 20
+mobile-dpd = 60
+try-mtu-discovery = false
+cookie-timeout = 300
+persistent-cookies = false
+deny-roaming = false
+rekey-time = 172800
+rekey-method = ssl
+device = vclaboc
+predictable-ips = true
+ipv4-network = 10.202.%[4]d.0/24
+# IPv4 only (no ipv6-network), full tunnel (no route lines: default route)
+dns = 10.99.0.53
+default-domain = lab.test
+tunnel-all-dns = true
+ping-leases = false
+cisco-client-compat = true
+dtls-legacy = true
+`, name, dir, OcservPort, index)
+	confPath := filepath.Join(dir, "ocserv.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		return nil, err
+	}
+
+	logf, err := os.Create(filepath.Join(dir, "ocserv.log"))
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close()
+	// ip netns exec execs ocserv (no fork), so the process is ocserv's main
+	// process. Only what ocserv needs from the environment.
+	oc := exec.Command("ip", "netns", "exec", NetnsPrefix+name, OcservBin, "-f", "--log-stderr", "-c", confPath)
+	oc.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	oc.Stdout, oc.Stderr = logf, logf
+	pr, err := startProc(oc)
+	if err != nil {
+		return nil, err
+	}
+	s.procs = append(s.procs, pr)
+	exited := pr.done
+
+	// Ready when ocserv accepts TCP on 127.0.0.1:443 inside the namespace.
+	nsAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(OcservPort))
+	ready := false
+	for i := 0; i < 100 && !ready; i++ {
+		select {
+		case <-exited:
+			i = 100
+			continue
+		default:
+		}
+		inNS(name, func() error {
+			c, err := net.DialTimeout("tcp", nsAddr, time.Second)
+			if err == nil {
+				c.Close()
+				ready = true
+			}
+			return nil
+		})
+		if !ready {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if !ready {
+		log, _ := os.ReadFile(filepath.Join(dir, "ocserv.log"))
+		return nil, fmt.Errorf("ocserv lab server %s did not come up:\n%s", name, log)
+	}
+	f, err := newForwarder(name, net.JoinHostPort(s.Gateway, fmt.Sprint(OcservPort)), nsAddr, true, true)
+	if err != nil {
+		return nil, err
+	}
+	s.fwd = append(s.fwd, f)
+	return s, nil
+}
+
+// OcservPID returns the pid of the server's ocserv main process.
+func (s *Server) OcservPID() int {
+	if s.Kind != "ocserv" || len(s.procs) == 0 {
+		return 0
+	}
+	return s.procs[0].cmd.Process.Pid
+}
+
+// Dir is the server's directory (config, logs, generated files).
+func (s *Server) Dir() string { return filepath.Join(s.lab.Dir, "servers", s.Name) }
+
+// pinSHA256 returns the openconnect --servercert pin of a PEM certificate:
+// "pin-sha256:" and the base64 SHA-256 of its SubjectPublicKeyInfo.
+func pinSHA256(certPEM []byte) (string, error) {
+	b, _ := pem.Decode(certPEM)
+	if b == nil {
+		return "", fmt.Errorf("no PEM certificate")
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return "pin-sha256:" + base64.StdEncoding.EncodeToString(sum[:]), nil
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// randPassword returns a random test password (no shell or config
+// metacharacters).
+func randPassword() string {
+	b := make([]byte, 18)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
