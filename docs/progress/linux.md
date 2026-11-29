@@ -5,6 +5,10 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
+PR #122): the walking skeleton (password file, IPv4, full tunnel). See
+"New backends, layer 2". Next: OC3 (#84).
+
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
 #105): the strongSwan lab responder (`AddStrongSwan`, self-test
@@ -341,6 +345,61 @@ Post-merge review notes on #104 and #105 (2026-11-29). Branch
 Results: `TestLabOcserv`, `TestLabStrongSwan`, `TestLabCheckNetns` pass;
 `make spike-ikev2` and `make test` pass; host unchanged under the larger
 `HostState`.
+
+## New backends, layer 2 and up: OpenConnect (2026-11-30)
+
+Layers OC2–OC6 (#83–#87) of DESIGN.md §4.5.10, one PR each. Lab: the
+ocserv lab gateways of OC1 on the host loopback; `lab-setup.sh --check`
+passed before each run. Tests run against the installed package
+(`ITEST_ENV='VPNCELL_TEST_INSTALLED=1'`).
+
+| Issue(s) / PR | Branch | PR | State |
+|---|---|---|---|
+| #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
+
+### #83 OC2 (package 0.9.26)
+
+- Backend `openconnect` (`internal/backend/openconnect`), unit
+  `vpncell-openconnect@.service` (hardening of DESIGN.md §4.5.3),
+  `vpncelld oc-exec` and `vpncelld oc-hook`, import with `--openconnect
+  URL --servercert pin --login-user U --password-file F` (trust on first
+  use with a terminal), new portable package `internal/ocauth` (in the
+  cross-compile list). Package: `Recommends: openconnect`, the unit,
+  NetworkManager ignores `vpnoc*`, prerm stops the units.
+- Two design questions answered by the user (2026-11-30): the gateway
+  user flag is `--login-user` (§10.2 said `--user`, which is `[access]`);
+  a cookie may contain spaces (ocserv's do; §4.5.8 refused them).
+- Found while building: openconnect keeps running when its tun is
+  deleted (`Failed to write incoming packet: File descriptor in bad
+  state`), so the daemon restarts the unit when the hook reported
+  `connected` and the tun is gone (no adopt). A dropped connection shows
+  `SSL negotiation with` without a TLS session, so that line does not
+  mean "the server answered" (retried as `unreachable`).
+- Review (fresh subagent), fixed on the branch: a refused login could be
+  retried after `systemctl reset-failed` or a D-Bus error at adopt; now
+  oc-exec records each run's reason and exit code in `oc-state.json`
+  (phase `failed` for exit 2–5) and `Adopt` never restarts on an error;
+  `server-cert` is sticky; auto-restart is not "tun deleted"; unknown
+  tunnel exit codes are retried; signals during the login; long lines; the
+  hook checks `TUNDEV`. DESIGN.md §4.5.7 records it.
+- Tests: unit tests and fuzz targets (gateway URL, importer, `ocauth`
+  parse/check, hook environment, classification, argv). Integration
+  (`make itest RUN=OpenConnect`, 0.9.26): `TestOpenConnectSkeleton`
+  (shell, SOCKS, pushed DNS, leak captures on the physical interface and
+  on lo with only TCP/UDP 443 to the gateway, host state unchanged
+  before/during/after, password not in argv/env of the login process
+  (watched), the journal or `/run/vpncell`, down), `FailClosed` (the
+  supervisor restores a deleted tun), `HookFailure` (`failed: hook: …`,
+  not retried, also not by a daemon restart), `LoginRefused` (exit 3,
+  one login at the gateway, not retried after 12 s, `reset-failed` or a
+  daemon restart), `Unreachable` (retried), `ImportSafetyOpenConnect`.
+  Full suite against 0.9.26 (with `free-vm`): 66 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`, run only through `package-test.sh`), 0
+  failed. (A first full run against 0.9.25, before the review fixes, also
+  passed: 64 passed, 1 skipped.)
+- GitGuardian flagged a made-up test password in the first push
+  (incident 42434253, open item 13); the branch was rewritten before the
+  merge, so it is not in `main`.
 
 ## Issue run (2026-11-28)
 
@@ -827,6 +886,11 @@ have the ping fix; new ones do.
     approved** (DESIGN.md 4.6.10 item 6). It must relay both 500 and
     4500, and the test asserts `encap espinudp` on the SAs (review of
     #105).
+13. **GitGuardian incident 42434253** (PR #122,
+    `internal/daemon/openconnect_test.go`): a made-up test password for
+    the OpenConnect import test, never a real secret. The branch was
+    rewritten before the merge (the test now generates it at runtime), so
+    it is not in `main`; please mark the incident as a false positive.
 
 ## Final report
 
