@@ -260,15 +260,54 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	if data, err := os.ReadFile(PushedPath(p.Name)); err == nil && tun {
 		var pu openvpn.Pushed
 		if json.Unmarshal(data, &pu) == nil {
-			for _, d := range pu.DNS {
-				if a, err := netip.ParseAddr(d); err == nil {
-					st.PushedDNS = append(st.PushedDNS, a)
-				}
-			}
-			st.PushedSearch = pu.Search
+			pushedStatus(&st, pu)
 		}
 	}
 	return st
+}
+
+// pushedStatus fills in what the hook recorded: pushed DNS and search
+// domains, and the gateway's split routes (DESIGN.md §4.5.4; advisory,
+// like OpenVPN's pushed routes: vpncell routes the profile's own routes
+// into the tunnel).
+func pushedStatus(st *backend.Status, pu openvpn.Pushed) {
+	for _, d := range pu.DNS {
+		if a, err := netip.ParseAddr(d); err == nil {
+			st.PushedDNS = append(st.PushedDNS, a)
+		}
+	}
+	st.PushedSearch = pu.Search
+	st.SplitDNS = pu.SplitDNS
+	if !pu.RoutesKnown {
+		return
+	}
+	st.RoutesSource = "pushed"
+	st.RedirectGateway = pu.RedirectGateway
+	has6 := false
+	for _, a := range pu.Addresses {
+		if pf, err := netip.ParsePrefix(a); err == nil {
+			st.Routes = append(st.Routes, pf.Masked())
+			has6 = has6 || pf.Addr().Is6()
+		}
+	}
+	for _, r := range pu.Routes {
+		if pf, err := netip.ParsePrefix(r); err == nil {
+			st.Routes = append(st.Routes, pf)
+		}
+	}
+	if pu.RedirectGateway {
+		// No split include routes: everything, IPv6 too if the tunnel
+		// has an IPv6 address.
+		st.Routes = append(st.Routes, netip.MustParsePrefix("0.0.0.0/0"))
+		if has6 {
+			st.Routes = append(st.Routes, netip.MustParsePrefix("::/0"))
+		}
+	}
+	for _, r := range pu.Excluded {
+		if pf, err := netip.ParsePrefix(r); err == nil {
+			st.ExcludedRoutes = append(st.ExcludedRoutes, pf)
+		}
+	}
 }
 
 // inspectTun fills in addresses and byte counts from the tun in the

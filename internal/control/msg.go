@@ -66,6 +66,9 @@ type OpenConnectImport struct {
 	Login            string   `json:"login,omitempty"`
 	Password         string   `json:"password,omitempty"`
 	HasPassword      bool     `json:"has_password,omitempty"`
+	// Cert and Key: contents of --cert (PEM or PKCS#12) and --key.
+	Cert []byte `json:"cert,omitempty"`
+	Key  []byte `json:"key,omitempty"`
 	NoDTLS           bool     `json:"no_dtls,omitempty"`
 	ReconnectTimeout int      `json:"reconnect_timeout,omitempty"`
 }
@@ -154,6 +157,10 @@ type ProfileStatus struct {
 	RoutesSource    string   `json:"routes_source,omitempty"`
 	RedirectGateway bool     `json:"redirect_gateway,omitempty"`
 	SplitTunnel     bool     `json:"split_tunnel,omitempty"` // not every IPv4 address is reachable
+	// OpenConnect: routes the gateway excludes from the tunnel, and its
+	// split DNS domains (reported only).
+	ExcludedRoutes []string `json:"excluded_routes,omitempty"`
+	SplitDNS       []string `json:"split_dns,omitempty"`
 	NoDNS           bool     `json:"no_dns,omitempty"`       // no DNS servers: hostnames fail
 	// DNS servers outside the reachable networks (lookups to them fail).
 	DNSUnreachable []string      `json:"dns_unreachable,omitempty"`

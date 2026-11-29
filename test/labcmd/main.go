@@ -16,6 +16,7 @@ func main() {
 	nwg := flag.Int("wg", 2, "number of WireGuard servers")
 	novpn := flag.Int("ovpn", 0, "number of OpenVPN servers")
 	noc := flag.Int("oc", 0, "number of ocserv (OpenConnect) servers")
+	ocotp := flag.Bool("ocotp", false, "the ocserv servers ask for password and TOTP")
 	cleanup := flag.Bool("cleanup", false, "only remove leftovers")
 	flag.Parse()
 	lab.Cleanup()
@@ -43,7 +44,7 @@ func main() {
 		fmt.Println("openvpn", s.Name, s.ClientConfig)
 	}
 	for i := 1; i <= *noc; i++ {
-		s, err := l.AddOcserv(fmt.Sprintf("oc%d", i), 20+i)
+		s, err := l.AddOcservWith(fmt.Sprintf("oc%d", i), 20+i, lab.OcservOptions{OTP: *ocotp})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lab:", err)
 			l.Close()

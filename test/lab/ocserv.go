@@ -40,6 +40,35 @@ const OcservPort = 443
 // connection into the lab namespace, so the host namespace gets no
 // addresses or routes.
 func (l *Lab) AddOcserv(name string, index int) (*Server, error) {
+	return l.AddOcservWith(name, index, OcservOptions{})
+}
+
+// OcservOptions are the variants of the ocserv lab server (OC3, DESIGN.md
+// §4.5.10). The zero value is OC1's server.
+type OcservOptions struct {
+	// IPv6 adds an IPv6 pool fd00:202:<index>::/112 (one address per
+	// client) next to the IPv4 one.
+	IPv6 bool
+	// Routes are split include routes ("route ="; empty: full tunnel),
+	// NoRoutes split exclude routes ("no-route ="), CIDR.
+	Routes, NoRoutes []string
+	// Domains replaces the default search domain "lab.test"; SplitDNS
+	// adds split-dns domains.
+	Domains, SplitDNS []string
+	// CertAuth: client certificate login instead of the password
+	// (auth = "certificate", the certificate's CN is the user name).
+	// ClientCert, ClientKey and ClientP12 (PKCS#12 without a passphrase)
+	// are written to the server directory.
+	CertAuth bool
+	// OTP: password and a TOTP code (a second form after the password).
+	// The TOTP secret (hex) is in Server.OTPSecret.
+	OTP bool
+	// SessionTimeout: ocserv's session-timeout in seconds (0: none).
+	SessionTimeout int
+}
+
+// AddOcservWith is AddOcserv with a variant.
+func (l *Lab) AddOcservWith(name string, index int, opt OcservOptions) (*Server, error) {
 	if err := checkIndex("ocserv", index); err != nil {
 		return nil, err
 	}
@@ -104,8 +133,62 @@ func (l *Lab) AddOcserv(name string, index int) (*Server, error) {
 	}
 	os.Chmod(passwd, 0o600)
 
-	conf := fmt.Sprintf(`# vpncell test lab server %[1]s (ocserv 1.3, DESIGN.md §4.5.10 OC1)
-auth = "plain[passwd=%[2]s/ocpasswd]"
+	auth := fmt.Sprintf(`auth = "plain[passwd=%s/ocpasswd]"`, dir)
+	if opt.OTP {
+		// TOTP (RFC 6238, 30 s) through ocserv's HOTP/TOTP users file
+		// (liboath format); generated at runtime.
+		s.OTPSecret = randHex(20)
+		otp := filepath.Join(dir, "otp")
+		if err := os.WriteFile(otp, []byte(fmt.Sprintf("HOTP/T30 %s - %s\n", s.User, s.OTPSecret)), 0o600); err != nil {
+			return nil, err
+		}
+		auth = fmt.Sprintf(`auth = "plain[passwd=%s/ocpasswd,otp=%s]"`, dir, otp)
+	}
+	if opt.CertAuth {
+		// The client certificate's CN is the user name.
+		cert, key, err := p.clientFor(s.User)
+		if err != nil {
+			return nil, err
+		}
+		s.ClientCert, s.ClientKey, s.ClientP12 = filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key"), filepath.Join(dir, "client.p12")
+		if err := os.WriteFile(s.ClientCert, cert, 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(s.ClientKey, key, 0o600); err != nil {
+			return nil, err
+		}
+		// PKCS#12 without a passphrase (OpenSSL 3 defaults: AES-256-CBC,
+		// PBKDF2, empty password).
+		if out, err := exec.Command("openssl", "pkcs12", "-export", "-in", s.ClientCert, "-inkey", s.ClientKey,
+			"-out", s.ClientP12, "-passout", "pass:").CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("openssl pkcs12: %v: %s", err, out)
+		}
+		os.Chmod(s.ClientP12, 0o600)
+		auth = fmt.Sprintf("auth = \"certificate\"\nca-cert = %s/ca.pem\ncert-user-oid = 2.5.4.3", dir)
+	}
+	var extra strings.Builder
+	if opt.IPv6 {
+		fmt.Fprintf(&extra, "ipv6-network = fd00:202:%d::/112\nipv6-subnet-prefix = 128\n", index)
+	}
+	for _, r := range opt.Routes {
+		fmt.Fprintf(&extra, "route = %s\n", r)
+	}
+	for _, r := range opt.NoRoutes {
+		fmt.Fprintf(&extra, "no-route = %s\n", r)
+	}
+	for _, d := range opt.SplitDNS {
+		fmt.Fprintf(&extra, "split-dns = %s\n", d)
+	}
+	if opt.SessionTimeout > 0 {
+		fmt.Fprintf(&extra, "session-timeout = %d\n", opt.SessionTimeout)
+	}
+	domains := "lab.test"
+	if len(opt.Domains) > 0 {
+		domains = strings.Join(opt.Domains, " ")
+	}
+
+	conf := fmt.Sprintf(`# vpncell test lab server %[1]s (ocserv 1.3, DESIGN.md §4.5.10 OC1, OC3)
+%[5]s
 listen-host = 127.0.0.1
 tcp-port = %[3]d
 udp-port = %[3]d
@@ -133,14 +216,15 @@ rekey-method = ssl
 device = vclaboc
 predictable-ips = true
 ipv4-network = 10.202.%[4]d.0/24
-# IPv4 only (no ipv6-network), full tunnel (no route lines: default route)
 dns = 10.99.0.53
-default-domain = lab.test
+default-domain = %[6]s
 tunnel-all-dns = true
 ping-leases = false
 cisco-client-compat = true
 dtls-legacy = true
-`, name, dir, s.Port, index)
+# variant (IPv6, split routes, split DNS, session timeout; none: IPv4 only,
+# full tunnel)
+%[7]s`, name, dir, s.Port, index, auth, domains, extra.String())
 	confPath := filepath.Join(dir, "ocserv.conf")
 	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
 		return nil, err

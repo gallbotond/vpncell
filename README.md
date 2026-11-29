@@ -613,6 +613,7 @@ sudo vpncell import corp --openconnect https://vpn.example.com/eng \
 | `--servercert pin-sha256:…` | the gateway's public key pin (repeatable). Without it, and with a terminal, `import` shows the gateway's certificate and asks whether to trust it. vpncell trusts pins only, never the system CAs |
 | `--login-user U` | the user name for the gateway (`--user` stays the local user allowed to use the profile) |
 | `--password-file F` | the password is the file's first line; stored root-only in `/etc/vpncell/secrets/NAME/password` |
+| `--cert F [--key F]` | a client certificate: PEM (the key in the same file or in `--key`) or PKCS#12 without a passphrase (converted to PEM). Encrypted keys are rejected: nothing could type the passphrase. Alone it is the login (`login = "certificate"`); with `--password-file` the gateway gets both |
 | `--usergroup G` | the gateway's user group (authgroup) |
 | `--allow-host H` | a host the login may be redirected to (load balancing); its certificate must match a pin too |
 | `--no-dtls` | TLS only |
@@ -625,13 +626,20 @@ a pipe, never on a command line), then starts openconnect with the session
 cookie on stdin. openconnect runs vpncell's own hook, which moves the tun
 device into the profile's namespace and configures it there; vpncell never
 runs vpnc-script, so the host's routes and DNS stay as they are. DNS
-servers the gateway pushes are used (`[dns] use_pushed = true`). IPv6 fails
-closed for now.
+servers and search domains the gateway pushes are used (`[dns] use_pushed
+= true`). IPv6 works when the gateway assigns an IPv6 address; otherwise
+it fails closed. The gateway's split routes are shown in `vpncell status`
+(`gateway routes`, `gateway excludes`) but not applied: the profile sends
+its own `[routing] routes` (by default everything) into the tunnel, and
+what the gateway does not carry fails instead of going direct.
 
-A refused login, a certificate that matches no pin and a broken profile
-are **not retried** (`vpncell status` says why; a retried password could
-lock the account): fix the cause and run `vpncell up` again. Lost
-connections are retried, with waits growing to 5 minutes. `vpncell down`
+A refused login (`auth-failure`), a login form vpncell did not expect
+(`login-failed`, for example a one-time code), a gateway certificate that
+matches no pin (`server-cert`) and a broken profile are **not retried**:
+`vpncell status` says why, and a retried password could lock the account.
+Fix the cause and run `vpncell up` again. A gateway that cannot be reached
+(`unreachable`) and a lost connection (`lost`) are retried, with waits
+growing to 5 minutes. `vpncell down`
 logs the session off at the gateway. Logins that need a one-time code or a
 browser (SSO) come in later versions.
 
