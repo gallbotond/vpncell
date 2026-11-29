@@ -90,13 +90,14 @@ that order, before the Windows and macOS design (#69).
 ## New backends, layer 0 (2026-11-28)
 
 Layer plan: #58 (OpenConnect OC0–OC9), #60 (IKEv2 IK0–IK6). Layer 0 is
-design only and waits for the user's approval; **do not merge these PRs
-without it** (same gate as #69). Host packages and the services masked
+design only. The user approved #100 and #101 and answered their open
+questions on 2026-11-29 (DESIGN.md §4.5.11, §4.6.10). **They stay unmerged
+until the user says to merge them.** Host packages and the services masked
 before installing them: see #81's row (PR #100).
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | waiting for approval |
+| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | approved 2026-11-29, not merged |
 
 ### #91 IK0 (spike and docs)
 

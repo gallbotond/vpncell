@@ -215,8 +215,8 @@ management /run/vpncell/<profile>/mgmt.sock unix
 
 ### 4.6 IPsec IKEv2 (design for #60 and #91, not built yet)
 
-Status: **proposed** (IK0, #91), waiting for the user's approval,
-including the decision in 4.6.5. Layers IK1–IK6 (#92–#97) build it; the
+Status: **approved** by the user on 2026-11-29 (IK0, #91), including
+the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
 table in 4.6.9 says what each one ships. Background: #60, #72.
 
 strongSwan's IKE daemon `charon` (6.0.4, `charon-systemd` from Ubuntu
@@ -412,7 +412,7 @@ UMask=0077
 - Hardening: to be checked in IK2 the same way as for openconnect
   (§4.5.1). The spike ran charon without systemd.
 
-#### 4.6.5 Decision for the user: host XFRM state
+#### 4.6.5 Host XFRM state (decided: accept)
 
 charon's SAs and `if_id` policies live in the **host namespace's XFRM
 tables**. The spike shows that:
@@ -444,7 +444,7 @@ But they are host state:
 
 Options:
 
-1. **Accept** (proposed): kernel IPsec as verified, with the cleanup above
+1. **Accept** (chosen, 2026-11-29): kernel IPsec as verified, with the cleanup above
    and the coexistence test in IK4.
 2. **Userspace ESP** (`kernel-libipsec`): the SAs stay in charon's memory,
    not in the kernel. But it forces UDP encapsulation, is slower, creates
@@ -516,21 +516,17 @@ in charon's and the daemon's memory only (IK6, after OC5).
 | IK5 #96 | libreswan responder; Windows RRAS (manual) | libreswan in `make itest`; Windows checklist |
 | IK6 #97 | interactive EAP through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
 
-#### 4.6.10 Open questions (for the user, #91)
+#### 4.6.10 Decisions (approved by the user, 2026-11-29)
 
-1. **Host XFRM state** (4.6.5): accept (proposed), userspace ESP, or no
-   IKEv2.
-2. **One vpncell charon** for all profiles (proposed, verified) or one
-   per profile (independent restarts, but one unit, vici socket and set of
-   random ports each).
-3. **AppArmor local override** for `charon-systemd` shipped by the
-   package (proposed), or none until Ubuntu enforces the profile.
-4. **Import format:** a small TOML file (proposed, §10.2) or command-line
-   flags as for OpenConnect.
-5. **Server certificate:** a CA file per profile (proposed), or also the
-   system CAs (needed for gateways with public certificates, e.g. some
-   commercial VPNs; charon would then trust every public CA for the
-   gateway's identity).
+1. **Host XFRM state** (4.6.5): accepted. Kernel IPsec with XFRM
+   interfaces, the filtered cleanup of vpncell's own `if_id` range, and
+   the coexistence test in IK4.
+2. **One vpncell charon** for all profiles (as verified in the spike).
+3. **The package ships the AppArmor local override** for
+   `charon-systemd` now (4.6.4).
+4. **Import format:** a small TOML file (§10.2).
+5. **Server certificate:** a CA file per profile only. The system CAs
+   are never trusted for a gateway.
 
 ## 5. DNS per profile
 
