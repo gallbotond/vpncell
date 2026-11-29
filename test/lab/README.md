@@ -380,9 +380,13 @@ reason (Windows PowerShell 5.1 and arguments to native programs). Set
   machine". That is about VMs inside WSL, not WSL2 itself, and does not
   matter here.
 
-Not checked yet: kernel WireGuard handshake replies in mirrored mode (the
-first Windows spike, DESIGN.md §17.4 item 6), reaching `free-vm` over
-IPv6, Windows Firefox.
+Later checks: the first Windows spike (`test/spikes/wslwg`, 2026-11-29)
+showed that kernel WireGuard handshake replies reach the distro in
+mirrored mode and that `free-vm` is reachable over IPv6. Not checked
+yet: Windows Firefox.
+
+Packages added in the distro after `clean-setup`: `wireguard-tools` and
+`tcpdump` (by the spike).
 
 ### Change or rebuild
 
