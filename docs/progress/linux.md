@@ -5,6 +5,12 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**Backend layers 1 (2026-11-29).** OC1 (#82): the ocserv lab server
+(`AddOcserv`) and its self-test `TestLabOcserv` are merged (PR
+#OC1PR). Next: IK1 (#92), the strongSwan lab responder. After that, OC2
+(#83) is next on the critical path; IK2 (#93) waits for OC5 (#86). See
+"New backends, layer 1".
+
 **Cross-platform groundwork of 2026-11-28 done** (#67, #71, #68; PRs
 #74–#79, see "Cross-platform groundwork"). CI runs `make build`, `make
 test` and a Windows/macOS cross-compile check on every PR; `main` requires
@@ -200,6 +206,50 @@ was needed (the spikes drive charon over vici, not with swanctl).
   against charon's `xfrm_acq_expires` write. The spike checks the CA pin
   and the host's `xfrm_acq_expires`; it passed again. `make test` vets
   `test/ikspike` with `-tags integration`.
+
+## New backends, layer 1 (2026-11-29)
+
+Lab servers for the walking skeletons (DESIGN.md §4.5.10, §4.6.9, §15.5).
+Test code and docs only: no product code, no `.deb`. `make itest` runs
+them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
+`free-vm`). `lab-setup.sh --check` passed before the run.
+
+| Issue(s) / PR | Branch | PR | State |
+|---|---|---|---|
+| #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#OC1PR](https://github.com/gallbotond/vpncell/pull/OC1PR) | merged |
+
+### #82 OC1 (test lab only)
+
+- `(*Lab).AddOcserv(name, index)` (`test/lab/ocserv.go`): the system
+  ocserv 1.3.0 as a foreground child (`ip netns exec vclab-<name> ocserv
+  -f --log-stderr`), config, pid, sec-mod/occtl sockets and log in
+  `servers/<name>/`. Password file (`ocpasswd`, user and password
+  generated at runtime), IPv4 only, full tunnel, DNS `10.99.0.53`, TCP and
+  UDP 443, server certificate and `pin-sha256:` pin generated at runtime.
+  `ocserv.service`/`ocserv.socket` stay masked.
+- Reachability: ocserv listens on `127.0.0.1:443` inside its namespace; a
+  forwarder in the test process listens on `127.0.99.<index>:443` (TCP and
+  UDP) on the host loopback and connects from inside the namespace. No
+  host addresses or routes, like the other lab servers (host loopback).
+  Socket activation (a host-namespace socket handed to ocserv) was
+  rejected: ocserv binds and connects its own UDP socket per DTLS client,
+  which would land in the lab namespace.
+- Without `--log-stderr`, ocserv logs to syslog even with `-f` (seen in
+  the host journal on the first run); now it logs only to its file.
+- `lab.Remove(name)` stops one server; `Close` and `Cleanup` also kill
+  what is left running in a lab namespace (ocserv's sec-mod and workers).
+  The integration package locks the main thread in `init`.
+- `lab.HostState`/`DiffState` (`test/lab/hoststate.go`): moved from the IK0
+  spike and extended with `nft -s`, DNS (`resolv.conf` files,
+  `resolvectl dns`/`domain`). `make spike-ikev2` uses it and passed again.
+- Self-test `TestLabOcserv`: `openconnect --authenticate` as `vctest1`
+  succeeds with the password and pin (the five assignments,
+  `FINGERPRINT` = pin), fails with a wrong password (`Login failed.`, exit
+  1) and a wrong pin (exit 1); ocserv runs outside the host namespace;
+  the password is not in its log; host state unchanged during and after.
+  `make itest RUN='^TestLabOcserv$'`: pass. `make test`: pass.
+- Not exercised in OC1: DTLS through the forwarder's UDP path (no tunnel
+  yet); OC2 and OC4 test it.
 
 ## Issue run (2026-11-28)
 

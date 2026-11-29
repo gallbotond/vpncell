@@ -48,12 +48,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gallbotond/vpncell/test/lab"
 	"github.com/strongswan/govici/vici"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -114,46 +114,18 @@ func TestMain(m *testing.M) {
 
 // ---- host state ---------------------------------------------------------
 
-var volatile = regexp.MustCompile(`expires [0-9]+sec|packets [0-9]+ bytes [0-9]+`)
-
-// hostState reads the real host namespace's routing, rules, firewall and
-// XFRM tables. Read-only.
+// hostState reads the real host namespace's routes, rules, nftables, XFRM
+// tables, xfrm_acq_expires and DNS (lab.HostState). Read-only.
 func hostState(t *testing.T) map[string]string {
 	t.Helper()
-	cmds := map[string][]string{
-		"ip rule":                    {"ip", "rule"},
-		"ip -6 rule":                 {"ip", "-6", "rule"},
-		"ip route show table all":    {"ip", "route", "show", "table", "all"},
-		"ip -6 route show table all": {"ip", "-6", "route", "show", "table", "all"},
-		"nft list ruleset":           {"nft", "list", "ruleset"},
-		"ip xfrm state":              {"ip", "xfrm", "state"},
-		"ip xfrm policy":             {"ip", "xfrm", "policy"},
-		// charon's kernel-netlink writes it at start (per namespace)
-		"xfrm_acq_expires": {"cat", "/proc/sys/net/core/xfrm_acq_expires"},
-	}
-	st := map[string]string{}
-	for k, c := range cmds {
-		// Through PID 1's network namespace, the real host's, whichever
-		// thread forks the command.
-		out, err := exec.Command("nsenter", append([]string{"--net=/proc/1/ns/net", "--"}, c...)...).Output()
-		if err != nil {
-			t.Fatalf("%s: %v", k, err)
-		}
-		st[k] = volatile.ReplaceAllString(string(out), "")
+	st, err := lab.HostState()
+	if err != nil {
+		t.Fatal(err)
 	}
 	return st
 }
 
-func diffState(a, b map[string]string) []string {
-	var d []string
-	for k := range a {
-		if a[k] != b[k] {
-			d = append(d, fmt.Sprintf("%s changed:\n--- before\n%s--- after\n%s", k, a[k], b[k]))
-		}
-	}
-	sort.Strings(d)
-	return d
-}
+func diffState(a, b map[string]string) []string { return lab.DiffState(a, b) }
 
 // ---- namespaces ---------------------------------------------------------
 
@@ -734,7 +706,7 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 		if d := diffState(before, hostState(t)); len(d) > 0 {
 			t.Errorf("the real host namespace changed:\n%s", strings.Join(d, "\n"))
 		} else {
-			t.Log("real host namespace unchanged: ip rule, ip -6 rule, ip route/-6 route show table all, nft list ruleset, ip xfrm state/policy, xfrm_acq_expires")
+			t.Logf("real host namespace unchanged: %s", strings.Join(lab.HostStateKeys(), ", "))
 		}
 	})
 	hook := filepath.Join(dir, "hook.sh")

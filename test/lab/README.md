@@ -1,9 +1,76 @@
 # Test lab
 
 This directory holds the Go helpers for the integration tests' local lab
-(`lab.go`, `openvpn.go`). This file also records the homelab VMs that the
-interop tests use (DESIGN.md §15.5, #63). Nothing in `make itest` depends
-on them.
+(`lab.go`, `openvpn.go`, `ocserv.go`, `forward.go`, `hoststate.go`). This
+file also records the homelab VMs that the interop tests use (DESIGN.md
+§15.5, #63). Nothing in `make itest` depends on them.
+
+## Local lab servers
+
+Each lab server is a network namespace `vclab-<name>` with the same
+services behind `10.99.0.0/24` (HTTP at `10.99.0.10`, DNS at
+`10.99.0.53`, a server-specific address `10.99.0.(100+index)`). Clients
+reach the servers on the host loopback (`127.0.0.0/8`), so the lab adds
+no addresses or routes to the host namespace. Keys, certificates and
+passwords are generated at runtime into the lab directory
+(`/run/vpncell-lab` in the integration tests, root only) and are never in
+the repository.
+
+| Helper | Server | Reached at | Index in the tests |
+|---|---|---|---|
+| `AddWireGuard` | kernel WireGuard; the device is created in the host namespace and moved into the lab namespace | `127.0.0.1:51900+index` (UDP) | 1–6 |
+| `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
+| `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
+
+`Lab.Remove(name)` stops one server and deletes its namespace;
+`Lab.Close` stops all of them; `Cleanup` removes what an aborted run left
+(namespaces and the processes still running in them, `vclab*` links).
+`HostState` and `DiffState` read and compare the host namespace's routes
+(all tables, IPv4 and IPv6), `ip rule`s, `nft -s list ruleset`, `ip xfrm
+state` and `ip xfrm policy`, `xfrm_acq_expires` and DNS (`resolv.conf`
+files, `resolvectl dns` and `domain`); read-only, through PID 1's network
+namespace.
+
+### ocserv (`AddOcserv`)
+
+AnyConnect-compatible server for the OpenConnect backend (DESIGN.md §4.5,
+layer OC1):
+
+- The system `/usr/sbin/ocserv` 1.3.0 runs as a child of the test
+  (`ip netns exec vclab-<name> ocserv -f --log-stderr`) with its own
+  `ocserv.conf`, pid file, sec-mod and occtl sockets and log
+  (`ocserv.log`) in `servers/<name>/`. `ocserv.service` and
+  `ocserv.socket` stay masked and are never started. ocserv 1.6.0 under
+  `/opt/vpncell-lab` is for SSO (OC6), not used here.
+- Login: `plain` with an `ocpasswd` file; one test user (`vclab-<random>`)
+  with a random password, set through `ocpasswd`'s stdin. `Server.User`,
+  `Server.Password` and `Server.PasswordFile` (0600) hold them.
+- Tunnel: IPv4 only (`10.202.<index>.0/24`), full tunnel (no `route`
+  lines), DNS `10.99.0.53`, domain `lab.test`, DTLS on.
+- Certificate: a lab CA and a server certificate (ECDSA P-256) generated
+  at runtime. `Server.Pin` is the key's pin in the form
+  `openconnect --servercert` takes (`pin-sha256:<base64 SHA-256 of the
+  SubjectPublicKeyInfo>`).
+- Reached at `Server.URL` = `https://127.0.99.<index>/`: ocserv listens on
+  `127.0.0.1:443` (TCP and UDP) inside its namespace, and a forwarder in
+  the test process listens on `127.0.99.<index>:443` in the host namespace
+  and opens one connection per client (TCP) or per client address (UDP)
+  from inside the lab namespace. ocserv cannot use a socket from the host
+  namespace instead (socket activation): it binds and connects a new UDP
+  socket for each DTLS client itself, in its own namespace.
+- Its workers run as `nobody`, so the lab directory and `servers/` and
+  `servers/<name>/` are mode 0711 (traverse only); the files in them stay
+  0600 root.
+
+Self-test: `make itest RUN='^TestLabOcserv$' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
+VPNCELL_TEST_VM=0'` (`test/integration/lab_ocserv_test.go`).
+`openconnect --authenticate` runs as the test user `vctest1` (not root,
+like `vpncell login` in OC5) with the password on stdin, and must succeed
+with the test password and the pin (exactly the five assignments of
+DESIGN.md §4.5.1, `FINGERPRINT` = the pin), and fail with a wrong password
+(`Login failed.`) and with a wrong pin. ocserv must run outside the host
+namespace, the password must not be in its log, and `HostState` must be
+the same before, while the server runs, and after `Remove`.
 
 Addresses, accounts and secrets are never in the repository. Each VM has an
 env file on the dev host under `~/.config/vpncell-lab/` (folder mode 0700,
