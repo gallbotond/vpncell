@@ -24,4 +24,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #70 (test hosts) | `feat/win-test-vm` | PR_TBD | `lab-win11` test VM; AGENTS.md Windows rules; helpers `test/lab/win11/` |
+| #70 (test hosts) | `feat/win-test-vm` | [#107](https://github.com/gallbotond/vpncell/pull/107) | `lab-win11` test VM; AGENTS.md Windows rules; helpers `test/lab/win11/` |
