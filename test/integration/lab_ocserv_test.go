@@ -86,7 +86,7 @@ func TestLabOcserv(t *testing.T) {
 		}
 	}()
 	out, _ := exec.Command(lab.OcservBin, "--version").CombinedOutput() // prints to stderr
-	t.Logf("%s at %s (TCP and UDP %d), user %s, %s", strings.SplitN(string(out), "\n", 2)[0], s.URL, lab.OcservPort, s.User, s.Pin)
+	t.Logf("%s at %s (TCP and UDP %d), user %s, %s", strings.SplitN(string(out), "\n", 2)[0], s.URL, s.Port, s.User, s.Pin)
 
 	// ocserv runs in the lab namespace, not in the host's.
 	hostNS, _ := os.Readlink("/proc/1/ns/net")

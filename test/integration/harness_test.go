@@ -20,7 +20,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,11 +114,8 @@ const (
 	labWGServers = 4
 )
 
-// The main goroutine keeps Go's main thread, so a goroutine that enters a
-// lab namespace (setns on a locked thread) never runs on it: Go destroys
-// locked threads when their goroutine exits, except the main thread, which
-// would stay in the namespace.
-func init() { runtime.LockOSThread() }
+// Go's main thread never enters a lab namespace: package lab's init locks
+// it to the main goroutine.
 
 func TestMain(m *testing.M) {
 	if os.Geteuid() != 0 {

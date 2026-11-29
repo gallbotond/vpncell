@@ -2,9 +2,12 @@
 
 This directory holds the Go helpers for the integration tests' local lab
 (`lab.go`, `openvpn.go`, `ocserv.go`, `strongswan.go`, `forward.go`,
-`hoststate.go`). This
-file also records the homelab VMs that the interop tests use (DESIGN.md
-§15.5, #63). Nothing in `make itest` depends on them.
+`hoststate.go`). This file also records the homelab VMs that the interop
+tests use (DESIGN.md §15.5, #63). Nothing in `make itest` depends on them.
+
+Addresses, accounts and secrets are never in the repository. Each VM has an
+env file on the dev host under `~/.config/vpncell-lab/` (folder mode 0700,
+file mode 0600), and a root-only copy on the VM itself.
 
 ## Local lab servers
 
@@ -24,14 +27,38 @@ the repository.
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
 | `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500, from the lab namespace `vclab-<name>-h` only (not from the host yet) | 31 |
 
+Server indexes are 1–155 (`lab.MaxIndex`): `10.99.0.(100+index)` and the
+`10.20x.<index>.0/24` pools must stay valid addresses. The `Add…` helpers
+refuse others.
+
 `Lab.Remove(name)` stops one server and deletes its namespace;
 `Lab.Close` stops all of them; `Cleanup` removes what an aborted run left
 (namespaces and the processes still running in them, `vclab*` links).
-`HostState` and `DiffState` read and compare the host namespace's routes
-(all tables, IPv4 and IPv6), `ip rule`s, `nft -s list ruleset`, `ip xfrm
-state` and `ip xfrm policy`, `xfrm_acq_expires` and DNS (`resolv.conf`
-files, `resolvectl dns` and `domain`); read-only, through PID 1's network
-namespace.
+
+Package `lab`'s `init` locks Go's main thread to the main goroutine, so a
+goroutine that enters a lab namespace never runs on it (the main thread
+would stay in the namespace). Every binary that imports the package gets
+this; no test needs its own `init`.
+
+`CheckNetns(ns)` fails unless `/run/netns/<ns>` is a network namespace
+other than the host's (PID 1's, compared by device and inode).
+`StartCharon` and the IK0 spike's charon call it before `ip netns exec`.
+
+`HostState` and `DiffState` read and compare the host namespace's links
+(names and flags) and addresses, routes (all tables, IPv4 and IPv6),
+`ip rule`s, `nft -s list ruleset`, `ip xfrm state` and `ip xfrm policy`,
+`xfrm_acq_expires`, the forwarding sysctls, UDP listeners on 500 and 4500
+(a charon in the host namespace binds them) and DNS (`resolv.conf` files,
+`resolvectl dns` and `domain`); read-only, through PID 1's network
+namespace. Address and route lifetimes and XFRM counters are masked.
+
+When a self-test reports a host-state diff, read which key changed before
+you look for a leak. Some keys can change during a run for reasons that
+have nothing to do with the lab: Tailscale's routes (table 52), its
+`tailscale0` addresses and its `ts-*` nftables chains; `resolvectl dns`
+and `domain` (MagicDNS, a DHCP renewal on `ens18`); the DHCP address on
+`ens18`. The check still fails closed. Run the test again; if the same
+key changes again, treat it as a leak.
 
 ### ocserv (`AddOcserv`)
 
@@ -57,7 +84,11 @@ layer OC1):
   `127.0.0.1:443` (TCP and UDP) inside its namespace, and a forwarder in
   the test process listens on `127.0.99.<index>:443` in the host namespace
   and opens one connection per client (TCP) or per client address (UDP)
-  from inside the lab namespace. ocserv cannot use a socket from the host
+  from inside the lab namespace. If another service on the test host
+  listens on `*:443` (a web server, QUIC on UDP), the forwarder cannot bind
+  and `AddOcserv` says so: set `Lab.OcservHostPort` to a free port. ocserv
+  then uses that port inside its namespace too, because it announces its
+  DTLS port to the client, and `Server.URL` carries the port. ocserv cannot use a socket from the host
   namespace instead (socket activation): it binds and connects a new UDP
   socket for each DTLS client itself, in its own namespace.
 - Its workers run as `nobody`, so the lab directory and `servers/` and
@@ -73,10 +104,6 @@ DESIGN.md §4.5.1, `FINGERPRINT` = the pin), and fail with a wrong password
 (`Login failed.`) and with a wrong pin. ocserv must run outside the host
 namespace, the password must not be in its log, and `HostState` must be
 the same before, while the server runs, and after `Remove`.
-
-Addresses, accounts and secrets are never in the repository. Each VM has an
-env file on the dev host under `~/.config/vpncell-lab/` (folder mode 0700,
-file mode 0600), and a root-only copy on the VM itself.
 
 ### strongSwan (`AddStrongSwan`)
 
@@ -119,7 +146,16 @@ Self-test: `make itest RUN='^TestLabStrongSwan$' ITEST_ENV='VPNCELL_TEST_INSTALL
 VPNCELL_TEST_VM=0'` (`test/integration/lab_strongswan_test.go`). A client
 charon in the host side creates an XFRM interface with an `if_id`, moves it
 into a third lab namespace (the profile stand-in), loads the client
-certificate and the pinned CA over vici and initiates. The test checks: a
+certificate and the pinned CA over vici and initiates. First, the CA pin
+both ways, with a second CA generated at runtime (`NewIKEPKI`) that issues
+the same identities: a client that pins the other CA must refuse the
+gateway's certificate, and the responder must refuse a client certificate
+from the other CA. Each `initiate` must fail and leave no ESP SA in
+either namespace. The refusing side's log must show why, and no successful
+authentication of the other side: the client logs `no trusted ECDSA public
+key found for 'gw.<name>.lab.test'`; the responder logs `no issuer
+certificate found` for the client's certificate and answers with
+`AUTH_FAILED`. Then the real connection. The test checks: a
 virtual IP from the pool and the default route on the interface (set by
 the client's `updown` hook), `PLUTO_DNS4_1=10.99.0.53` in the hook,
 `http://10.99.0.10/` answered by this server from the virtual IP, DNS
@@ -133,7 +169,11 @@ Not covered yet: reaching the responder from the real host namespace,
 where vpncell's charon runs in IK2 (#93). The lab has no veth into the
 host namespace (it would add routes), and a host-loopback forwarder like
 ocserv's needs UDP encapsulation (NAT-T) for ESP. IK2 decides; see
-`docs/progress/linux.md`.
+`docs/progress/linux.md`. If IK2 reuses the forwarder: it changes the
+source address, so charon detects NAT and moves to port 4500 (ESP in
+UDP). The forwarder must then relay both 500 and 4500, and the test
+should check that the SAs have `encap espinudp`, so that IK2 really tests
+the NAT-T path.
 
 ## lab-idp (Keycloak)
 

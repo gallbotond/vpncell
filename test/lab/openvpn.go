@@ -85,6 +85,9 @@ func newPKI(name string) (*pki, error) {
 // namespace on 127.0.0.1:<port>; its up script moves the server's tun device
 // into the lab namespace, the same way vpncell's own hook works.
 func (l *Lab) AddOpenVPN(name string, index int) (*Server, error) {
+	if err := checkIndex("openvpn", index); err != nil {
+		return nil, err
+	}
 	s := &Server{Name: name, Kind: "openvpn", Index: index, Port: 51900 + index, lab: l,
 		SvcIP:    netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
 		TunAddr4: netip.MustParsePrefix(fmt.Sprintf("10.201.%d.1/24", index)),

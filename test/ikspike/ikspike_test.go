@@ -90,11 +90,8 @@ var profiles = []struct {
 // no attr plugin either.
 const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown"
 
-// The main goroutine keeps Go's main thread, so a goroutine that enters a
-// namespace (inNS) never runs on it: Go destroys locked threads when their
-// goroutine exits, except the main thread, which would stay in the
-// namespace.
-func init() { runtime.LockOSThread() }
+// Go's main thread never runs inNS: package lab's init locks it to the
+// main goroutine.
 
 func TestMain(m *testing.M) {
 	if os.Geteuid() != 0 {
@@ -332,6 +329,14 @@ func startCharon(t *testing.T, name, ns, dir string, port, portNATT int) *charon
 
 func startCharonTable(t *testing.T, name, ns, dir string, port, portNATT int, table string) *charon {
 	t.Helper()
+	// Never outside a spike namespace (lab.CharonBin: charon-systemd
+	// started in the host namespace changes its XFRM state and rules).
+	if !strings.HasPrefix(ns, "vcspike-") {
+		t.Fatalf("charon %s: %q is not a spike namespace", name, ns)
+	}
+	if err := lab.CheckNetns(ns); err != nil {
+		t.Fatalf("charon %s: %v", name, err)
+	}
 	c := &charon{name: name, ns: ns, dir: dir}
 	confPath := filepath.Join(dir, name+".conf")
 	if err := os.WriteFile(confPath, []byte(c.confTable(port, portNATT, table)), 0o600); err != nil {

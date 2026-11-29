@@ -11,7 +11,9 @@ lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
 `TestLabStrongSwan`). Both merged. Next: OC2 (#83) on the critical path;
 IK2 (#93) waits for OC5 (#86). During IK1 a stray charon ran in the host
 namespace for 10 minutes (my mistake, repaired; open item 11). See "New
-backends, layer 1".
+backends, layer 1". The post-merge review notes on #104 and #105 are
+fixed in PR PRNUM (CA pin negative tests, stronger charon guard, larger
+host-state check).
 
 **Cross-platform groundwork of 2026-11-28 done** (#67, #71, #68; PRs
 #74–#79, see "Cross-platform groundwork"). CI runs `make build`, `make
@@ -300,6 +302,43 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
   host-loopback UDP forwarder on 500/4500 like ocserv's, where the
   address change makes charon use NAT-T (ESP in UDP). Not designed or
   tested here.
+
+### Review follow-ups for #104 and #105 (test lab only)
+
+Post-merge review notes on #104 and #105 (2026-11-29). Branch
+`fix/lab-review-followups`, PR PRNUM.
+
+- `HostState` also compares links (names and flags), addresses (lifetimes
+  masked), the forwarding sysctls and UDP listeners on 500/4500, so a
+  charon in the host namespace is caught directly (the IK1 incident).
+  `test/lab/README.md` says which keys Tailscale or resolved can change
+  during a run.
+- Package `lab`'s `init` locks the main thread (every importer, including
+  `test/labcmd`); the `init`s in the integration harness and the spike
+  are gone.
+- `CheckNetns(ns)`: `/run/netns/<ns>` must not be the host's namespace
+  (device and inode against `/proc/1/ns/net`). `StartCharon` and the IK0
+  spike's own charon start call it; the spike also requires its
+  `vcspike-` prefix. `TestLabCheckNetns` checks it against a bind mount of
+  the host namespace (only the check runs, never charon).
+- `TestLabStrongSwan` tests the CA pin both ways first, with a second CA
+  generated at runtime (`lab.NewIKEPKI`): a client that pins the other CA
+  refuses the gateway (`no trusted ECDSA public key found`), and the
+  responder refuses a client certificate from the other CA (`no issuer
+  certificate found`, `AUTH_FAILED`). `initiate` fails and no ESP SA
+  stays. The lab charons' logs now start empty and are flushed per line.
+- ocserv: `Lab.OcservHostPort` for a host where `*:443` is taken (ocserv
+  uses the same port inside the namespace, because it announces its DTLS
+  port); the forwarder's bind error says so. The forwarder's connection
+  goroutines are in its WaitGroup.
+- `checkIndex`: server indexes 1–155 for every `Add…` helper.
+- README: the homelab paragraph that OC1 had moved into the ocserv
+  section is back in the intro; the IK2 note says the forwarder must relay
+  500 and 4500 and the test should assert `encap espinudp`.
+
+Results: `TestLabOcserv`, `TestLabStrongSwan`, `TestLabCheckNetns` pass;
+`make spike-ikev2` and `make test` pass; host unchanged under the larger
+`HostState`.
 
 ## Issue run (2026-11-28)
 
@@ -783,6 +822,8 @@ have the ping fix; new ones do.
 12. **IK2 needs the strongSwan lab responder reachable from the host
     namespace** (vpncell's charon runs there). Proposed: a host-loopback
     UDP forwarder (NAT-T), like ocserv's in OC1. To decide in IK2 (#93).
+    If so, it must relay both 500 and 4500, and the test should assert
+    `encap espinudp` on the SAs (review of #105).
 
 ## Final report
 

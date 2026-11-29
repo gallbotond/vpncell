@@ -119,16 +119,54 @@ func (p *proc) stop() {
 type Lab struct {
 	Dir     string
 	Servers map[string]*Server
-	mu      sync.Mutex
-	dnsLog  map[string][]string // server -> queried names
-	httpLog map[string][]string // server -> "remote host path"
+	// OcservHostPort is AddOcserv's port (forwarder on the host loopback
+	// and ocserv in the lab namespace); 0 means 443 (OcservPort).
+	OcservHostPort int
+	mu             sync.Mutex
+	dnsLog         map[string][]string // server -> queried names
+	httpLog        map[string][]string // server -> "remote host path"
 }
 
 func New(dir string) *Lab {
 	return &Lab{Dir: dir, Servers: map[string]*Server{}, dnsLog: map[string][]string{}, httpLog: map[string][]string{}}
 }
 
+// Go's main thread must never run an inNS goroutine: Go destroys a locked
+// thread when its goroutine exits, except the main thread, which would stay
+// in the lab namespace. Locking it to the main goroutine here, in init,
+// protects every binary that imports this package.
+func init() { runtime.LockOSThread() }
+
+// MaxIndex is the largest server index: 10.99.0.(100+index) and the
+// per-kind 10.20x.<index>.0/24 pools must stay valid IPv4 addresses.
+const MaxIndex = 155
+
+func checkIndex(kind string, index int) error {
+	if index < 1 || index > MaxIndex {
+		return fmt.Errorf("%s lab server: index %d out of range 1–%d", kind, index, MaxIndex)
+	}
+	return nil
+}
+
 func nsPath(name string) string { return "/run/netns/" + NetnsPrefix + name }
+
+// CheckNetns returns an error unless /run/netns/<ns> exists and is a
+// network namespace other than the host's (PID 1's). Call it before
+// running a daemon with ip netns exec: a bind mount of the host namespace
+// would put the daemon on the host.
+func CheckNetns(ns string) error {
+	var n, h unix.Stat_t
+	if err := unix.Stat("/run/netns/"+ns, &n); err != nil {
+		return fmt.Errorf("namespace %s: %w", ns, err)
+	}
+	if err := unix.Stat("/proc/1/ns/net", &h); err != nil {
+		return fmt.Errorf("host namespace: %w", err)
+	}
+	if n.Dev == h.Dev && n.Ino == h.Ino {
+		return fmt.Errorf("namespace %s is the host's network namespace", ns)
+	}
+	return nil
+}
 
 // inNS runs fn on a thread inside the lab namespace; the thread is never
 // returned to the scheduler.
@@ -324,6 +362,9 @@ func (l *Lab) HTTPRequests(server string) []string {
 
 // AddWireGuard creates a WireGuard lab server.
 func (l *Lab) AddWireGuard(name string, index int) (*Server, error) {
+	if err := checkIndex("wireguard", index); err != nil {
+		return nil, err
+	}
 	s := &Server{Name: name, Kind: "wireguard", Index: index, Port: 51900 + index, lab: l,
 		SvcIP:    netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
 		TunAddr4: netip.MustParsePrefix(fmt.Sprintf("10.200.%d.1/24", index)),

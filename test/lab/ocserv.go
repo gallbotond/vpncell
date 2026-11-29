@@ -21,7 +21,10 @@ import (
 // and ocserv.socket stay masked; the lab runs ocserv as its own child.
 const OcservBin = "/usr/sbin/ocserv"
 
-// OcservPort is the gateway's TCP (TLS) and UDP (DTLS) port.
+// OcservPort is the gateway's default TCP (TLS) and UDP (DTLS) port.
+// Lab.OcservHostPort sets another; ocserv then listens on that port inside
+// the lab namespace too, because it announces its UDP port to the client
+// (X-DTLS-Port) and the client sends DTLS to the gateway on that port.
 const OcservPort = 443
 
 // AddOcserv creates an AnyConnect-compatible lab server (ocserv, DESIGN.md
@@ -32,16 +35,27 @@ const OcservPort = 443
 // ocserv runs in the foreground (-f) inside the lab namespace, with its own
 // config, pid, socket and log files in the lab directory. Its tun devices
 // live in the lab namespace, next to the services. Clients reach it on the
-// host loopback, at s.Gateway TCP and UDP 443: a forwarder in the test
-// process relays each connection into the lab namespace, so the host
-// namespace gets no addresses or routes.
+// host loopback, at s.Gateway TCP and UDP s.Port (443 unless
+// l.OcservHostPort is set): a forwarder in the test process relays each
+// connection into the lab namespace, so the host namespace gets no
+// addresses or routes.
 func (l *Lab) AddOcserv(name string, index int) (*Server, error) {
-	s := &Server{Name: name, Kind: "ocserv", Index: index, Port: OcservPort, lab: l,
+	if err := checkIndex("ocserv", index); err != nil {
+		return nil, err
+	}
+	port := OcservPort
+	if l.OcservHostPort != 0 {
+		port = l.OcservHostPort
+	}
+	s := &Server{Name: name, Kind: "ocserv", Index: index, Port: port, lab: l,
 		SvcIP:    netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
 		TunAddr4: netip.MustParsePrefix(fmt.Sprintf("10.202.%d.1/24", index)),
 		Gateway:  fmt.Sprintf("127.0.99.%d", index),
 	}
 	s.URL = "https://" + s.Gateway + "/"
+	if port != 443 {
+		s.URL = "https://" + net.JoinHostPort(s.Gateway, fmt.Sprint(port)) + "/"
+	}
 	if err := createNS(name); err != nil {
 		return nil, err
 	}
@@ -126,7 +140,7 @@ tunnel-all-dns = true
 ping-leases = false
 cisco-client-compat = true
 dtls-legacy = true
-`, name, dir, OcservPort, index)
+`, name, dir, s.Port, index)
 	confPath := filepath.Join(dir, "ocserv.conf")
 	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
 		return nil, err
@@ -149,8 +163,8 @@ dtls-legacy = true
 	s.procs = append(s.procs, pr)
 	exited := pr.done
 
-	// Ready when ocserv accepts TCP on 127.0.0.1:443 inside the namespace.
-	nsAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(OcservPort))
+	// Ready when ocserv accepts TCP on 127.0.0.1:<port> inside the namespace.
+	nsAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(s.Port))
 	ready := false
 	for i := 0; i < 100 && !ready; i++ {
 		select {
@@ -175,9 +189,13 @@ dtls-legacy = true
 		log, _ := os.ReadFile(filepath.Join(dir, "ocserv.log"))
 		return nil, fmt.Errorf("ocserv lab server %s did not come up:\n%s", name, log)
 	}
-	f, err := newForwarder(name, net.JoinHostPort(s.Gateway, fmt.Sprint(OcservPort)), nsAddr, true, true)
+	hostAddr := net.JoinHostPort(s.Gateway, fmt.Sprint(s.Port))
+	f, err := newForwarder(name, hostAddr, nsAddr, true, true)
 	if err != nil {
-		return nil, err
+		// A wildcard listener on the same port in the host namespace
+		// (a web server on *:443, QUIC on UDP 443) takes 127.0.99.x too.
+		return nil, fmt.Errorf("ocserv lab server %s: forwarder on %s (TCP and UDP) in the host namespace: %w; "+
+			"if another service listens on port %d there, set Lab.OcservHostPort to a free port", name, hostAddr, err, s.Port)
 	}
 	s.fwd = append(s.fwd, f)
 	return s, nil
