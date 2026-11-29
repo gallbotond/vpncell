@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sdbus "github.com/coreos/go-systemd/v22/dbus"
+	"github.com/gallbotond/vpncell/internal/backend/openconnect"
 	"github.com/gallbotond/vpncell/internal/backend/openvpn"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/control"
@@ -20,8 +21,10 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// hookBinary is the vpncelld path openvpn runs as its hook: the packaged
-// binary if present, else this executable.
+// HookBinary is the vpncelld path openvpn and openconnect run as their
+// hook: this executable if it still exists, else the packaged binary.
+func HookBinary() string { return hookBinary() }
+
 func hookBinary() string {
 	if exe, err := os.Readlink("/proc/self/exe"); err == nil {
 		exe = strings.TrimSuffix(exe, " (deleted)")
@@ -108,7 +111,7 @@ func WriteProfileDNS(p *profile.Profile, pushed []netip.Addr, search []string) e
 
 // stopUnknownTunnel removes the tunnel of a namespace whose profile no
 // longer exists (its file was deleted while the daemon was stopped; issue
-// #17): it stops the profile's OpenVPN unit and deletes every link in the
+// #17): it stops the profile's OpenVPN or OpenConnect unit and deletes every link in the
 // namespace but lo. Sessions in the namespace keep running without network.
 func (d *Daemon) stopUnknownTunnel(name string) {
 	if c, err := sdbus.NewSystemConnectionContext(d.ctx); err == nil {
@@ -123,6 +126,9 @@ func (d *Daemon) stopUnknownTunnel(name string) {
 		cancel()
 		c.Close()
 	}
+	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
+	openconnect.StopProfileUnit(ctx, name)
+	cancel()
 	netns.Do(name, func() error {
 		links, _ := netlink.LinkList()
 		for _, l := range links {

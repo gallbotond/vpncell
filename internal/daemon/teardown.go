@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gallbotond/vpncell/internal/backend/openconnect"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/netns"
 	"github.com/vishvananda/netlink"
@@ -24,6 +25,7 @@ func Teardown(log *slog.Logger) error {
 	}
 	d := &Daemon{log: log, ctx: context.Background()}
 	d.cleanupOpenVPNUnits()
+	openconnect.CleanupUnits(log)
 	names, _ := netns.List()
 	for _, n := range names {
 		netns.Do(n, func() error {

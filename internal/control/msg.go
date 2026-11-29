@@ -38,7 +38,7 @@ type ExecRequest struct {
 // ImportRequest carries a config and the files it references.
 type ImportRequest struct {
 	Name      string            `json:"name"`
-	Kind      string            `json:"kind"` // "wireguard" | "openvpn"
+	Kind      string            `json:"kind"` // "wireguard" | "openvpn" | "openconnect"
 	Config    string            `json:"config"`
 	Files     map[string]string `json:"files,omitempty"`     // referenced path -> content
 	AuthFile  string            `json:"auth_file,omitempty"` // content of a user/pass file
@@ -49,6 +49,25 @@ type ImportRequest struct {
 	// DefaultUser is allowed on a new profile when Users and Groups are
 	// empty ($SUDO_USER). A replaced profile keeps its [access] instead.
 	DefaultUser string `json:"default_user,omitempty"`
+	// OpenConnect settings (Kind "openconnect"; DESIGN.md §10.2).
+	OpenConnect *OpenConnectImport `json:"openconnect,omitempty"`
+}
+
+// OpenConnectImport carries `vpncell import NAME --openconnect URL …`.
+// Every field comes from a flag with a fixed meaning. Password is the
+// content of --password-file (a secret, like AuthFile).
+type OpenConnectImport struct {
+	URL              string   `json:"url"`
+	Protocol         string   `json:"protocol,omitempty"`
+	ServerCert       []string `json:"server_cert,omitempty"`
+	AllowHosts       []string `json:"allow_hosts,omitempty"`
+	Usergroup        string   `json:"usergroup,omitempty"`
+	User             string   `json:"user,omitempty"`
+	Login            string   `json:"login,omitempty"`
+	Password         string   `json:"password,omitempty"`
+	HasPassword      bool     `json:"has_password,omitempty"`
+	NoDTLS           bool     `json:"no_dtls,omitempty"`
+	ReconnectTimeout int      `json:"reconnect_timeout,omitempty"`
 }
 
 // Response is the envelope of every reply and event.

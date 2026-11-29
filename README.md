@@ -9,7 +9,8 @@ uses:
   command.
 - **Firefox:** a WebExtension maps Multi-Account Containers to profiles.
 
-WireGuard and OpenVPN profiles are supported, side by side.
+WireGuard, OpenVPN and OpenConnect (Cisco AnyConnect) profiles are
+supported, side by side.
 
 Profiles may use the same private address ranges and internal hostnames; they
 never see each other, the host's `localhost` or the LAN. If a tunnel is down,
@@ -113,18 +114,24 @@ make test               # unit tests
 edit as root and run `sudo vpncell reload`:
 
 ```toml
-backend   = "wireguard"        # or "openvpn"
+backend   = "wireguard"        # or "openvpn", "openconnect"
 autostart = "on-use"           # "boot" | "on-use" (shell, run, SOCKS bring it up) | "manual"
 
 [wireguard]
 config = "/etc/vpncell/secrets/work/wg.conf"
 # [openvpn]
 # config = "/etc/vpncell/secrets/lab/client.ovpn"
+# [openconnect]                # see "OpenConnect profiles"
+# gateway       = "https://vpn.example.com/eng"
+# server_cert   = ["pin-sha256:…"]
+# login         = "password-file"
+# user          = "alice"
+# password_file = "/etc/vpncell/secrets/corp/password"
 
 [dns]
 servers    = ["10.99.0.53"]
 search     = ["corp.example"]
-use_pushed = true              # OpenVPN: also use pushed DNS (default for OpenVPN)
+use_pushed = true              # also use pushed DNS (default for OpenVPN and OpenConnect)
 
 [access]
 users  = ["alice"]
@@ -587,6 +594,47 @@ and forwards (NATs) that traffic, and DNS is set (`[dns] servers` or
 pushed). This is intended: falling back to the host connection would break
 the guarantee that profile traffic never goes direct.
 
+## OpenConnect profiles
+
+OpenConnect (Cisco AnyConnect / Secure Client gateways, and ocserv) needs
+the `openconnect` package; the vpncell package recommends it, so apt
+installs it by default (`sudo apt install openconnect` if you left it
+out). There is no client file to import: the import takes options, each
+with a fixed meaning.
+
+```bash
+sudo vpncell import corp --openconnect https://vpn.example.com/eng \
+     --servercert pin-sha256:… --login-user alice --password-file pw.txt
+```
+
+| Option | What |
+|---|---|
+| `--openconnect URL` | the gateway: `https://host[:port][/path]`, no user, query or fragment |
+| `--servercert pin-sha256:…` | the gateway's public key pin (repeatable). Without it, and with a terminal, `import` shows the gateway's certificate and asks whether to trust it. vpncell trusts pins only, never the system CAs |
+| `--login-user U` | the user name for the gateway (`--user` stays the local user allowed to use the profile) |
+| `--password-file F` | the password is the file's first line; stored root-only in `/etc/vpncell/secrets/NAME/password` |
+| `--usergroup G` | the gateway's user group (authgroup) |
+| `--allow-host H` | a host the login may be redirected to (load balancing); its certificate must match a pin too |
+| `--no-dtls` | TLS only |
+| `--reconnect-timeout S` | how long openconnect keeps reconnecting before it gives up (default 300 s) |
+
+Each OpenConnect profile runs as the systemd unit
+`vpncell-openconnect@NAME` (`journalctl -u vpncell-openconnect@NAME`):
+vpncell logs in with `openconnect --authenticate` (the password goes in on
+a pipe, never on a command line), then starts openconnect with the session
+cookie on stdin. openconnect runs vpncell's own hook, which moves the tun
+device into the profile's namespace and configures it there; vpncell never
+runs vpnc-script, so the host's routes and DNS stay as they are. DNS
+servers the gateway pushes are used (`[dns] use_pushed = true`). IPv6 fails
+closed for now.
+
+A refused login, a certificate that matches no pin and a broken profile
+are **not retried** (`vpncell status` says why; a retried password could
+lock the account): fix the cause and run `vpncell up` again. Lost
+connections are retried, with waits growing to 5 minutes. `vpncell down`
+logs the session off at the gateway. Logins that need a one-time code or a
+browser (SSO) come in later versions.
+
 ## Import safety
 
 Imported configs are untrusted. Nothing from a config is ever executed.
@@ -606,6 +654,11 @@ Imported configs are untrusted. Nothing from a config is ever executed.
   (`user`, `group`, `persist-tun`, `resolv-retry`, `dev`, `setenv`,
   `verb` ≥ 7, Windows-only options, …) are stripped and listed. Unknown
   directives are rejected. `dev tap` is not supported.
+- **OpenConnect:** there is no file and no option passthrough; every
+  option has a fixed meaning and is checked (URL, complete `pin-sha256:`
+  pins, host names, user names). Options that would run programs or leak
+  the session (`--script`, `--csd-wrapper`, `--setuid`, `--printcookie`,
+  `--token-secret`, …) do not exist in vpncell.
 
 ## Tests
 

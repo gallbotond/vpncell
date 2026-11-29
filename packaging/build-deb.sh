@@ -17,6 +17,8 @@ sed "s|@DAEMON@|/usr/sbin/vpncelld|g" "$repo/packaging/systemd/vpncelld.service"
 install -D -m 0644 "$stage/vpncelld.service"   "$root/usr/lib/systemd/system/vpncelld.service"
 sed "s|@DAEMON@|/usr/sbin/vpncelld|g" "$repo/packaging/systemd/vpncell-openvpn@.service" > "$stage/ovpn.service"
 install -D -m 0644 "$stage/ovpn.service"       "$root/usr/lib/systemd/system/vpncell-openvpn@.service"
+sed "s|@DAEMON@|/usr/sbin/vpncelld|g" "$repo/packaging/systemd/vpncell-openconnect@.service" > "$stage/oc.service"
+install -D -m 0644 "$stage/oc.service"         "$root/usr/lib/systemd/system/vpncell-openconnect@.service"
 install -D -m 0644 "$repo/packaging/native-messaging/vpncell.json" "$root/usr/lib/mozilla/native-messaging-hosts/vpncell.json"
 install -D -m 0644 "$repo/packaging/networkmanager/vpncell.conf"   "$root/usr/lib/NetworkManager/conf.d/90-vpncell.conf"
 install -D -m 0644 "$repo/packaging/vpncell.toml" "$root/etc/vpncell/vpncell.toml"
@@ -33,12 +35,12 @@ Architecture: amd64
 Maintainer: vpncell <noreply@users.noreply.github.com>
 Installed-Size: $size
 Depends: systemd (>= 255), dbus, openvpn (>= 2.6)
-Recommends: firefox
+Recommends: firefox, openconnect
 Section: net
 Priority: optional
 Homepage: https://github.com/gallbotond/vpncell
 Description: per-profile VPN network namespaces for terminals and Firefox containers
- vpncell keeps several WireGuard and OpenVPN connections up at the same
+ vpncell keeps several WireGuard, OpenVPN and OpenConnect connections up at the same
  time, each in its own network namespace, and lets you choose which one a
  shell, a command or a Firefox Multi-Account Container uses. Traffic of a
  profile never leaves through another profile or the normal connection,

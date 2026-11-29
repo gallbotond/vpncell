@@ -104,7 +104,13 @@ func udpPorts(fr []byte) (uint16, uint16, bool) {
 // from the confined session that runs the tests, so it could not be stopped.)
 func startCapture(t testing.TB) *capture {
 	t.Helper()
-	iface := physicalIface(t)
+	return startCaptureOn(t, physicalIface(t))
+}
+
+// startCaptureOn is startCapture on another interface (lo for the lab
+// gateways on the host loopback).
+func startCaptureOn(t testing.TB, iface string) *capture {
+	t.Helper()
 	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
 		t.Fatal(err)

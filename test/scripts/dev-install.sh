@@ -26,6 +26,9 @@ sed -e "s|@DAEMON@|$dest/vpncelld|g" "$repo/packaging/systemd/vpncelld.service" 
 if [[ -f "$repo/packaging/systemd/vpncell-openvpn@.service" ]]; then
   sed -e "s|@DAEMON@|$dest/vpncelld|g" "$repo/packaging/systemd/vpncell-openvpn@.service" > "/run/systemd/system/vpncell-openvpn@.service"
 fi
+if [[ -f "$repo/packaging/systemd/vpncell-openconnect@.service" ]]; then
+  sed -e "s|@DAEMON@|$dest/vpncelld|g" "$repo/packaging/systemd/vpncell-openconnect@.service" > "/run/systemd/system/vpncell-openconnect@.service"
+fi
 # System-wide native messaging manifest (deb and tarball Firefox, and the snap
 # through the desktop portal). The .deb installs the same file.
 install -d -m 0755 /usr/lib/mozilla/native-messaging-hosts

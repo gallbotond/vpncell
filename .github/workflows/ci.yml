@@ -55,6 +55,7 @@ jobs:
         ./internal/dnsfiles
         ./internal/importer
         ./internal/nmimport
+        ./internal/ocauth
         ./internal/profile
         ./internal/reach
         ./internal/socks

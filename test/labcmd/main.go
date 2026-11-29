@@ -15,6 +15,7 @@ func main() {
 	dir := flag.String("dir", "/run/vpncell-lab", "directory for generated client configs")
 	nwg := flag.Int("wg", 2, "number of WireGuard servers")
 	novpn := flag.Int("ovpn", 0, "number of OpenVPN servers")
+	noc := flag.Int("oc", 0, "number of ocserv (OpenConnect) servers")
 	cleanup := flag.Bool("cleanup", false, "only remove leftovers")
 	flag.Parse()
 	lab.Cleanup()
@@ -40,6 +41,16 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("openvpn", s.Name, s.ClientConfig)
+	}
+	for i := 1; i <= *noc; i++ {
+		s, err := l.AddOcserv(fmt.Sprintf("oc%d", i), 20+i)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "lab:", err)
+			l.Close()
+			os.Exit(1)
+		}
+		// The password stays in its 0600 file; only the path is printed.
+		fmt.Println("ocserv", s.Name, s.URL, s.Pin, "user", s.User, "password-file", s.PasswordFile)
 	}
 	fmt.Println("lab ready")
 	ch := make(chan os.Signal, 1)

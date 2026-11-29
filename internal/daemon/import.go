@@ -182,10 +182,15 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 		im, rep, err = d.importWireGuard(req, stage, secretDir)
 	case "openvpn":
 		im, rep, err = d.importOpenVPN(req, stage, secretDir)
+	case "openconnect":
+		im, rep, err = d.importOpenConnect(req, stage, secretDir)
 	default:
 		return nil, control.Errorf(control.ErrBadRequest, "unknown config kind %q", req.Kind)
 	}
 	if err != nil {
+		if ce, ok := err.(*control.Error); ok {
+			return nil, ce
+		}
 		if ie, ok := err.(*importer.ImportError); ok {
 			return nil, &control.Error{Code: control.ErrImport, Message: ie.Error()}
 		}

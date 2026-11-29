@@ -25,6 +25,8 @@ func ValidName(n string) bool { return nameRE.MatchString(n) }
 const (
 	BackendWireGuard = "wireguard"
 	BackendOpenVPN   = "openvpn"
+	// BackendOpenConnect is openconnect (DESIGN.md §4.5).
+	BackendOpenConnect = "openconnect"
 
 	AutostartBoot   = "boot"
 	AutostartOnUse  = "on-use"
@@ -43,7 +45,8 @@ type Profile struct {
 		Config   string `toml:"config"`
 		AuthFile string `toml:"auth_file"`
 	} `toml:"openvpn"`
-	DNS struct {
+	OpenConnect OpenConnect `toml:"openconnect"`
+	DNS         struct {
 		Servers   []string `toml:"servers"`
 		Search    []string `toml:"search"`
 		UsePushed *bool    `toml:"use_pushed"`
@@ -75,7 +78,7 @@ func (p *Profile) UsePushedDNS() bool {
 	if p.DNS.UsePushed != nil {
 		return *p.DNS.UsePushed
 	}
-	return p.Backend == BackendOpenVPN
+	return p.Backend == BackendOpenVPN || p.Backend == BackendOpenConnect
 }
 
 // NftablesEnabled reports whether the in-namespace nftables layer is on.
@@ -116,8 +119,12 @@ func (p *Profile) validate() error {
 		if p.OpenVPN.Config == "" {
 			return fmt.Errorf("openvpn.config is required")
 		}
+	case BackendOpenConnect:
+		if err := p.OpenConnect.validate(); err != nil {
+			return fmt.Errorf("openconnect.%w", err)
+		}
 	default:
-		return fmt.Errorf("backend must be %q or %q", BackendWireGuard, BackendOpenVPN)
+		return fmt.Errorf("backend must be %q, %q or %q", BackendWireGuard, BackendOpenVPN, BackendOpenConnect)
 	}
 	switch p.Autostart {
 	case "":

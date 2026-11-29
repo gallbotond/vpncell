@@ -216,7 +216,7 @@ management /run/vpncell/<profile>/mgmt.sock unix
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
 
-### 4.5 OpenConnect (design for #81, not built yet)
+### 4.5 OpenConnect (design for #81; OC2 built 2026-11-30)
 
 Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
 4.5.11). Layers
@@ -561,6 +561,31 @@ uses a cookie and so cannot lock an account.
   profile needs a new login after `down`. This is deliberate: `down` means
   the session is over. (`SIGHUP` would keep the gateway session; a
   "pause" that uses it was considered and not chosen, 4.5.11.)
+- **Failures that are not retried** (OC2, 2026-11-30): a hook failure,
+  exit 2–5 and any other failure that left the unit in systemd's `failed`
+  state are *terminal* (`backend.Status.Terminal`): the supervisor does
+  not start the unit again, and `Adopt` adopts the stopped unit after a
+  daemon restart instead of bringing the profile up again (that would
+  send a refused password again). `vpncell up` starts it again; `vpncell
+  down` clears it. An active, running unit whose hook reported
+  `connected` but whose tun is gone (deleted) is not adopted: the
+  supervisor restarts the unit (fail closed meanwhile: no tun, no route);
+  while systemd waits to restart the unit (`auto-restart`) it is
+  `connecting`, not restarted by the daemon.
+- **Review of OC2** (2026-11-30): systemd's `failed` state alone is not
+  enough to keep a refused login from being retried (`systemctl
+  reset-failed` clears it). oc-exec therefore records how each run ended
+  in `oc-state.json`: `reason` and `exit` (4.5.6), with phase `failed` for
+  exit 2–5 (`reason` `hook` is the hook's failure) and `disconnected`
+  otherwise; the daemon reads the reason from there, so status needs no
+  journal. A stop (`SIGTERM`) is never recorded as a failure. If systemd
+  cannot be asked, `Adopt` adopts and never starts the unit again. A pin
+  mismatch stays `server-cert` even when reconnect failures follow it;
+  unknown openconnect exit codes in the tunnel phase are retried (exit 1:
+  only the cookie is used). `SSL negotiation with` alone does not show
+  that the server answered: a connection dropped before TLS completes is
+  `unreachable` and retried. The hook also checks that `TUNDEV` is the
+  profile's own interface.
 - **Daemon restart:** the unit is not part of `vpncelld.service`, so the
   tunnel keeps running; `Adopt` finds the active unit and reads
   `oc-state.json`, and the profile shows `up` (4.5.5: an active unit with
@@ -612,8 +637,10 @@ stdin is a terminal):
    `fingerprint` is one of the profile's pins; `connect_url` is `https`
    and its host is the gateway's host or one of the profile's
    `allowed_hosts` (any port); `resolve` is `<connect_url host>:<IP
-   literal>`; the cookie is printable ASCII without spaces or newlines, at
-   most 4 KiB. It keeps the cookie in memory only (in the redacting secret
+   literal>`; the cookie is printable ASCII (0x20–0x7e: AnyConnect cookies
+   contain spaces and `;`) without a newline or other control character, at
+   most 4 KiB (changed 2026-11-30: the first version refused spaces, which
+   refused every ocserv cookie). It keeps the cookie in memory only (in the redacting secret
    type of §13) together with the uid that logged in, forgets it on
    `down`, on exit 2, when `login_expires` has passed (4.5.5) and on
    `remove`, and starts the unit, which fetches it (4.5.3).
@@ -1419,7 +1446,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # config    = "/etc/vpncell/secrets/lab/client.ovpn"
 # auth_file = "/etc/vpncell/secrets/lab/auth.txt" # optional, user/pass only
 
-# [openconnect]                 # planned (§4.5), backend = "openconnect"
+# [openconnect]                 # §4.5 (OC2: password-file), backend = "openconnect"
 # gateway       = "https://vpn.example.com/engineering"
 # protocol      = "anyconnect"  # OC8: gp, pulse, nc, f5, fortinet, array
 # server_cert   = ["pin-sha256:…"]
@@ -1531,7 +1558,7 @@ fixed meaning; there is no command-line passthrough:
 
 ```
 sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
-     [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--user U]
+     [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U]
      [--password-file F | --cert F [--key F] | --login interactive | --login sso]
      [--no-dtls] [--reconnect-timeout S]
 ```
@@ -1550,8 +1577,12 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
   certificate must match one of the pins too: if it uses another key, add
   its pin with another `--servercert` (trust on first use covers only the
   gateway in `URL`).
+- `--login-user U`: the user name for the gateway. (The first version
+  of this design said `--user`, which `import` already uses for the
+  local users allowed to use the profile, `[access]`; renamed on
+  2026-11-30, decided by the user.) Options may come after `NAME`.
 - `--password-file`: the file's first line, stored as
-  `secrets/<name>/password` (0600 root). With `--user`.
+  `secrets/<name>/password` (0600 root). With `--login-user`.
 - `--cert`/`--key`: PEM or PKCS#12, copied to `secrets/<name>/`.
   Encrypted keys and PKCS#12 with a passphrase are rejected (nothing could
   type the passphrase), as for OpenVPN. PKCS#11 and TPM keys: later.

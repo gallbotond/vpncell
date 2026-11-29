@@ -18,6 +18,7 @@ import (
 
 	"github.com/coreos/go-systemd/v22/activation"
 	"github.com/gallbotond/vpncell/internal/backend"
+	"github.com/gallbotond/vpncell/internal/backend/openconnect"
 	"github.com/gallbotond/vpncell/internal/backend/wireguard"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/netns"
@@ -408,6 +409,7 @@ func (d *Daemon) cleanupLeftovers() {
 	}
 	removeHostLinks(d.log)
 	d.cleanupOpenVPNUnits()
+	openconnect.CleanupUnits(d.log)
 	ents, _ := os.ReadDir(filepath.Join(brand.RunDir, "profiles"))
 	for _, e := range ents {
 		os.RemoveAll(filepath.Join(brand.RunDir, "profiles", e.Name()))
