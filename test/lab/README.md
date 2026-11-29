@@ -168,8 +168,8 @@ apart from charon's socket policies, nothing in the profile namespace, no
 Not covered yet: reaching the responder from the real host namespace,
 where vpncell's charon runs in IK2 (#93). The lab has no veth into the
 host namespace (it would add routes), and a host-loopback forwarder like
-ocserv's needs UDP encapsulation (NAT-T) for ESP. IK2 decides; see
-`docs/progress/linux.md`. If IK2 reuses the forwarder: it changes the
+ocserv's needs UDP encapsulation (NAT-T) for ESP. Decided on 2026-11-29
+(DESIGN.md 4.6.10 item 6): IK2 reuses the forwarder. It changes the
 source address, so charon detects NAT and moves to port 4500 (ESP in
 UDP). The forwarder must then relay both 500 and 4500, and the test
 should check that the SAs have `encap espinudp`, so that IK2 really tests

@@ -724,6 +724,12 @@ the popup's state pill is red and the badge shows `!` (fail closed).
    with every host's certificate checked against the pins. That
    openconnect checks the pins again after a redirect is not verified
    yet; OC5 tests it (4.5.8).
+8. **Package:** vpncell has `Recommends: openconnect` (decided
+   2026-11-29). apt installs it by default; WireGuard- and OpenVPN-only
+   users can leave it out. openconnect ships no services, so it never
+   starts anything on the host. When the binary is missing, import and
+   `up` of an `openconnect` profile fail with a clear error that says to
+   install it. OC2 (#83) adds the line.
 
 ### 4.6 IPsec IKEv2 (design for #60 and #91, not built yet)
 
@@ -1091,6 +1097,13 @@ in charon's and the daemon's memory only (IK6, after OC5).
    are never trusted for a gateway. Each connection pins its CA with
    `remote.cacerts` (4.6.2), never a global `load-cert` with the `CA`
    flag.
+6. **IK2 lab reachability** (decided 2026-11-29): vpncell's charon runs
+   in the host namespace, and the lab has no veth into it (that would add
+   host routes). The test harness relays UDP 500 and 4500 from host
+   loopback to the strongSwan lab responder, like ocserv's forwarder in
+   OC1. The relay changes the source address, so charon detects NAT and
+   uses ESP in UDP; the IK2 test asserts `encap espinudp` on the SAs.
+   Raw ESP is covered later by the `free-vm` tests in IK4.
 
 ## 5. DNS per profile
 
