@@ -1064,20 +1064,32 @@ so they are optional.
 | Larger gcloud VM, on demand (#64) | Pay-as-you-go FortiGate or Palo Alto VM-Series | Only for checks the homelab cannot do, because the vendor's free option does not allow them. The user decides each time; create, test and delete the same day. |
 
 **Shopping list: software.** Versions are what Ubuntu 26.04 has on
-2026-11-28, unless the row says otherwise.
+2026-11-28, unless the row says otherwise. `test/scripts/lab-setup.sh`
+installs the local lab's part on this host (2026-11-29, the "Installed by"
+column); `lab-setup.sh --check` changes nothing and verifies the versions,
+the masked units, and that no lab server runs or listens in the host
+namespace. Everything it builds or unpacks goes under `/opt/vpncell-lab/`:
+no files in `/usr` or `/usr/local`, no systemd units, no file capabilities.
+apt packages are installed with `--no-install-recommends`, and the script
+refuses an install that would remove a package.
 
-| Software | Where | Source | License | Why |
-|---|---|---|---|---|
-| openconnect 9.12 | this host (client) | Ubuntu universe | LGPL-2.1 | The client: `--authenticate`, `--cookie-on-stdin`, `--external-browser`, `--script`. Debian has 9.21; move only if 9.12 lacks something. |
-| ocserv 1.3.0 | local lab, `free-vm` | Ubuntu universe; Debian 12 container on the VM | GPL-2.0 | AnyConnect server: password, certificate, TOTP, RADIUS, DTLS, IPv6. |
-| ocserv ≥ 1.6.0 | local lab | Pinned source tarball, built into a test directory | GPL-2.0 | OIDC browser mode (`auth = oidc[mode=browser]`) for SSO tests; added in 1.6.0 (2026-10-16), needs GnuTLS ≥ 3.8.2 (Ubuntu: 3.8.12). |
-| Dex | local lab | `go install` at a pinned version | Apache-2.0 | Small OIDC provider with static test users for automated SSO tests. |
-| oathtool 2.6.14 | test harness | Ubuntu | GPL-3.0 | TOTP codes for OTP tests. |
-| strongSwan 6.0.4: `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins` | this host (client), local lab | Ubuntu universe | GPL-2.0+ | IKEv2 client and responders, EAP methods, XFRM interfaces. |
-| strongSwan | `free-vm` | Debian 12 container | GPL-2.0+ | IKEv2 responder on the real internet path. |
-| libreswan 5.2 | local lab | Ubuntu | GPL-2.0 | Second IKEv2 implementation for interop. |
-| FreeRADIUS 3.2.8 (optional) | local lab | Ubuntu | GPL-2.0 | RADIUS behind ocserv and EAP-RADIUS behind strongSwan. |
-| Keycloak (optional) | homelab VM | Upstream release | Apache-2.0 | Realistic SSO with TOTP MFA, SAML for the ASAv. |
+| Software | Where | Source | Installed by | License | Why |
+|---|---|---|---|---|---|
+| openconnect 9.12 | this host (client) | Ubuntu universe | present; `lab-setup.sh` checks it | LGPL-2.1 | The client: `--authenticate`, `--cookie-on-stdin`, `--external-browser`, `--script`. Debian has 9.21; move only if 9.12 lacks something. |
+| ocserv 1.3.0 | local lab, `free-vm` | Ubuntu universe; Debian 12 container on the VM | present; `ocserv.service` and `ocserv.socket` masked | GPL-2.0 | AnyConnect server: password, certificate, TOTP, RADIUS, DTLS, IPv6. |
+| ocserv 1.6.0 | local lab: `/opt/vpncell-lab/ocserv-1.6.0/sbin/ocserv` | Source tarball from infradead.org, sha256 pinned, PGP signature checked (key `1F42 4189 05D8 206A A754 CCDC 29EE 58B9 9686 5171`, as in Debian's `signing-key.asc`); built with meson, `-Doidc-auth=enabled`, no systemd, PAM or RADIUS | `lab-setup.sh` | GPL-2.0 | OIDC browser mode (`auth = "oidc[config=…,mode=browser]"`) for SSO tests (OC6, #87); added in 1.6.0 (2026-10-16), needs GnuTLS ≥ 3.8.2 (Ubuntu: 3.8.12). `ocserv -t` accepts that config. Built against GNU readline: `occtl` 1.6.0 does not compile against libedit. |
+| Dex v2.45.1 | local lab: `/opt/vpncell-lab/bin/dex` | Built from the tag (commit pinned) with the host Go 1.26 | `lab-setup.sh` | Apache-2.0 | Small OIDC provider with static test users for automated SSO tests (OC6). `go install` does not work (the module path has no `/v2`). **Open:** v2.46.x, the newest release, needs Go 1.27, which Ubuntu 26.04 does not have; move when it does. |
+| openconnect 9.12 `tests/fake-*-server.py` (Cisco multi-certificate, F5, Fortinet, GlobalProtect, Juniper, Juniper SSO) | local lab: `/opt/vpncell-lab/openconnect-tests/` | Signed upstream tarball (sha256 pinned, key `BE07 D9FD 5480 9AB2 C4B0 FF5F 6376 2CDA 67E2 F359`); each script's sha256 pinned. Dependencies from apt: `python3-flask`, `python3-openssl`, `python3-xmltodict` | `lab-setup.sh` (also a start and stop test on 127.0.0.1) | LGPL-2.1 | Protocol stubs for OC8 (#89). They import no local helper modules. The Cisco stub only runs with `--enable-multicert --cafile`. Several run Flask with `debug=True` (Werkzeug debugger and reloader): bind them to loopback or a test namespace only; stop the reloader's child too. |
+| oathtool 2.6.14 | test harness | Ubuntu | present | GPL-3.0 | TOTP codes for OTP tests. |
+| strongSwan 6.0.4: `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins` | this host (client), local lab | Ubuntu universe | present; `strongswan*.service` and `ipsec.service` masked | GPL-2.0+ | IKEv2 client and responders, EAP methods, XFRM interfaces. Ubuntu's `/etc/strongswan.d/charon/resolve.conf` has `load = yes`: lab and backend configs must not load the resolve plugin (it would edit the host's DNS). |
+| strongSwan | `free-vm` | Debian 12 container | – | GPL-2.0+ | IKEv2 responder on the real internet path. |
+| libreswan 5.2 | local lab: `/opt/vpncell-lab/libreswan-5.2/usr/libexec/ipsec/pluto` | Ubuntu's `.deb` (5.2-2.2ubuntu2, sha256 pinned) from `apt-get download`, unpacked with `dpkg-deb -x`: no maintainer scripts; its unit, tmpfiles, logrotate and PAM files are dropped. Libraries from apt: `libldns3t64`, `libevent-pthreads-2.1-7t64` | `lab-setup.sh` | GPL-2.0 | Second IKEv2 implementation for interop (IK5, #96). The package conflicts with `strongswan-libcharon`, so apt cannot install it. Never run `pluto` in the host namespace; it needs explicit `--rundir`, `--nssdir`, `--secretsfile` and `--ctlsocket` in lab paths (the defaults are `/run/pluto` and `/etc/ipsec.d`). **Open (IK5):** `libnss3-tools` (`certutil`, to create pluto's NSS database) is not installed. |
+| nftables 1.1.6, tcpdump 4.99.6, iproute2 6.19.0, python3 3.14 | this host, inside lab namespaces | Ubuntu | present; `lab-setup.sh` installs them if missing | various | NAT inside lab namespaces (IK4), captures, namespaces. |
+| FreeRADIUS 3.2.8 (optional) | local lab | Ubuntu | not installed | GPL-2.0 | RADIUS behind ocserv and EAP-RADIUS behind strongSwan. |
+| Keycloak (optional) | homelab VM | Upstream release | – (the user) | Apache-2.0 | Realistic SSO with TOTP MFA, SAML for the ASAv. |
+
+The scripted Dex login (OC6) uses the existing webdriver and Firefox setup
+or a Go HTTP client; nothing more is installed for it.
 
 **Shopping list: VMs.**
 
