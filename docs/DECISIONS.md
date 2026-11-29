@@ -27,48 +27,50 @@ prompt, this file wins.
 
 ## Supported platform
 
-- **Ubuntu 26.04 LTS only.** Keep Ubuntu-specific parts in one place, as the
-  prompt says. 24.04 is not supported or tested.
+Approved by the user on 2026-11-29 (issues #69, #70; design in
+[DESIGN.md](DESIGN.md) §17, decisions in §17.13). Until DESIGN.md §17 is
+merged to `main`, no Windows or macOS platform code is written.
 
-> **Proposed change: PENDING, not approved** (issues #69, #70; design in
-> [DESIGN.md](DESIGN.md) §17). Until the user approves it, the bullet
-> above is the decision, and no Windows or macOS platform code is
-> written. If approved, the bullet above becomes the Linux entry and these
-> entries are added:
->
-> - **Linux: Ubuntu 26.04 LTS** (unchanged). Full design (§1–§16):
->   namespaces, confined terminals, WireGuard and OpenVPN.
-> - **Windows 11 (x64, arm64): the Ubuntu 26.04 package inside a WSL2
->   distribution** (§17.4). Profiles, WireGuard, OpenVPN and confined
->   `vpncell shell` work there as on Linux, with small WSL-specific
->   changes in `internal/platform`. Windows Firefox containers use the
->   same profiles through WSL's localhost forwarding and a small Windows
->   native messaging relay. Windows programs outside WSL are not confined:
->   `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
->   get.
-> - **macOS 15 or later (Apple silicon and Intel): Firefox containers
->   with WireGuard profiles.** Each profile is a userspace WireGuard +
->   network stack in its own worker process, reached only through its
->   SOCKS proxy (§17.3). No adapter, route, firewall rule or DNS setting
->   is created on the host. Overlapping subnets and per-profile DNS work
->   as on Linux.
-> - **Terminals on macOS are not confined.** `vpncell shell` and
->   `vpncell run` refuse there. `vpncell env <profile>` prints proxy
->   variables for programs that honour them, and says that it is best
->   effort, not fail-closed and may leak DNS (§17.7). An enforced mode
->   (Seatbelt) is a later, separate decision after a spike.
-> - **OpenVPN on macOS: not in the first version.** `openvpn` 2.7
->   feeding the userspace stack through `--dev-node unix:` is the next
->   step, after a spike (§17.6). On Windows, OpenVPN comes with WSL2.
-> - **Windows without WSL2** (native service with the macOS worker
->   design, Firefox and WireGuard only) is a fallback, built later and
->   only if users ask for it (§17.3).
-> - **Not chosen:** a kernel driver or WFP filters on Windows (WSL2
->   makes them unnecessary), and a NetworkExtension system extension on
->   macOS. They need EV or Apple entitlement signing, and per-app routing
->   would still not give overlapping subnets (§17.2).
-> - Packaging, signing and version numbers: §17.11. Signing accounts,
->   costs and the version scheme are the user's decisions.
+- **Linux: Ubuntu 26.04 LTS.** Full design (§1–§16): namespaces, confined
+  terminals, WireGuard and OpenVPN. Keep Ubuntu-specific parts in one
+  place, as the prompt says. 24.04 is not supported or tested.
+- **Windows 11 (x64, arm64): the Ubuntu 26.04 package inside a WSL2
+  distribution** (§17.4). Profiles, WireGuard, OpenVPN and confined
+  `vpncell shell` work there as on Linux, with small WSL-specific
+  changes in `internal/platform`. Windows Firefox containers use the
+  same profiles through WSL's localhost forwarding and a small Windows
+  native messaging relay. Windows programs outside WSL are not confined:
+  `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
+  get. Mirrored networking mode is supported and tested first; NAT mode
+  follows.
+- **macOS 15 or later (Apple silicon and Intel): Firefox containers
+  with WireGuard profiles.** Each profile is a userspace WireGuard +
+  network stack in its own worker process, reached only through its
+  SOCKS proxy (§17.3). No adapter, route, firewall rule or DNS setting
+  is created on the host. Overlapping subnets and per-profile DNS work
+  as on Linux.
+- **Terminals on macOS are not confined (T0 + T1).** `vpncell shell` and
+  `vpncell run` refuse there. `vpncell env <profile>` prints proxy
+  variables for programs that honour them, and says that it is best
+  effort, not fail-closed and may leak DNS (§17.7). An enforced mode
+  (Seatbelt) is a later, separate decision after a spike.
+- **OpenVPN on macOS: not in the first version.** `openvpn` 2.7
+  feeding the userspace stack through `--dev-node unix:` is the next
+  step, after a spike (§17.6). On Windows, OpenVPN comes with WSL2.
+- **Windows without WSL2** (native service with the macOS worker
+  design, Firefox and WireGuard only) is a fallback, built later and
+  only if users ask for it (§17.3).
+- **Not chosen:** a kernel driver or WFP filters on Windows (WSL2
+  makes them unnecessary), and a NetworkExtension system extension on
+  macOS. They need EV or Apple entitlement signing, and per-app routing
+  would still not give overlapping subnets (§17.2).
+- **Signing: unsigned builds only, for now** (§17.11). Paid accounts
+  (Apple Developer Program, a Windows certificate) are a later decision.
+- **Version numbers: one counter per platform (V2, §17.11).** Linux
+  keeps `0.9.N`. The Windows companion and macOS start at `0.1.N`, each
+  with its own counter, tagged `windows/v0.1.N` and `macos/v0.1.N`.
+- **Test hosts:** a Windows 11 VM on the homelab for WSL2. No Mac for
+  now; macOS is tested on the GitHub runners only (§17.12).
 
 ## Language
 

@@ -11,7 +11,8 @@ test` and a Windows/macOS cross-compile check on every PR; `main` requires
 them. Progress is tracked per platform (`docs/progress/`). The shared
 packages build for Windows and macOS (DESIGN.md §3). Package 0.9.24 is
 installed; its full integration suite passes. Next for Windows and macOS:
-the design, #69 (needs the user's approval). Linux continues below.
+the design, #69 (approved 2026-11-29 in PR #99, not merged yet). Linux
+continues below.
 
 **Issue run of 2026-11-28 done.** The open PRs #29 and #33 were merged,
 and every open issue was fixed and merged: #16, #31, #30, #19, #18, #36,

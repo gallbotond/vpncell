@@ -1142,12 +1142,12 @@ Cisco ASA or FTD gateway of a volunteer user.
 7. **Test VM gaps** (§15.2): DNS and IPv6-in-OpenVPN need a server-side
    change, and I will ask first.
 
-## 17. Other platforms: Windows and macOS (proposed, not approved)
+## 17. Other platforms: Windows and macOS (approved 2026-11-29)
 
-**Status: proposed for issues #69 and #70, not approved.** Nothing in
-this section is a decision yet. Until the user approves it, DECISIONS.md
-"Supported platform" (Ubuntu only) applies and no Windows or macOS platform
-code is written. §1–§16 are the Linux design and are not changed by this
+**Status: approved by the user on 2026-11-29** for issues #69 and #70.
+The decisions are listed in §17.13 and in DECISIONS.md "Supported
+platform". No Windows or macOS platform code is written before this
+section is merged to `main`. §1–§16 are the Linux design and are not changed by this
 section. Targets: Windows 11 (x64 and arm64), primarily through WSL2
 (§17.4), and macOS 15 Sequoia or later (Apple silicon and Intel). Facts
 were checked on 2026-11-28 and 2026-11-29; links are to vendor
@@ -1354,7 +1354,7 @@ a Windows feature many developers already use. It needs virtualization
 support, and it is the VM's virtual adapter, not vpncell, that appears on
 the host
 ([WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking)).
-**Proposed as the primary Windows approach: §17.4.** On macOS there is no
+**Chosen as the primary Windows approach: §17.4.** On macOS there is no
 built-in equivalent. A third-party Linux VM (Lima, UTM) would work the
 same way but is a separate install with its own networking, so it is not
 proposed.
@@ -1408,9 +1408,9 @@ proposed.
    per-session routing. On Windows, WSL2 makes (b1) and (b2) unnecessary;
    they are not proposed.
 
-**Support matrix (proposed)**
+**Support matrix**
 
-| Feature | Linux (approved, §1–§16) | Windows 11 with WSL2 (proposed primary) | macOS (proposed) | Windows without WSL2 (fallback, later) |
+| Feature | Linux (approved, §1–§16) | Windows 11 with WSL2 (primary) | macOS | Windows without WSL2 (fallback, later) |
 |---|---|---|---|---|
 | WireGuard | kernel WireGuard in a namespace | as Linux, in the distro | userspace (wireguard-go + gVisor) in a worker process; no adapter | as macOS |
 | OpenVPN | `openvpn` 2.7 + tun moved into the namespace | as Linux, in the distro | **not in the first version**; O2 (`openvpn` 2.7 over `unix:` into the worker's stack) after a spike | **not supported** (only O3 would work) |
@@ -1431,12 +1431,12 @@ changing the host. Every macOS option that confines terminals either
 cannot route (d), needs signing and approvals that CI cannot automate
 (c), or still leaks names through the system resolver (c).
 
-### 17.4 Windows: vpncell in WSL2 (primary approach, proposed)
+### 17.4 Windows: vpncell in WSL2 (primary approach)
 
 Native Windows has no namespaces. So §17.3's native design gives Firefox
 containers but no confined terminals, and no OpenVPN. Windows 11 already
 ships a real Linux kernel, though: WSL2 runs Linux distributions in a
-lightweight utility VM. The proposal for Windows is to run **the Ubuntu
+lightweight utility VM. On Windows, vpncell runs **the Ubuntu
 package itself inside an Ubuntu 26.04 WSL2 distribution**. Every profile,
 tunnel and terminal session then has the full Linux design (§1–§16), and
 Windows Firefox uses the same profiles through their SOCKS ports. For
@@ -1604,7 +1604,8 @@ not change:
 6. **Networking mode.** Both modes work for IPv4 endpoints. Mirrored mode
    is needed for IPv6-only endpoints and for prompt reconnects, so the
    docs recommend it, and `vpncell status` shows the mode and warns when
-   a profile's endpoint is IPv6-only in NAT mode.
+   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode is
+   supported and tested first (decision 2026-11-29); NAT mode follows.
 7. **Lifetime.** While Firefox runs, its native messaging relay holds the
    distro. A WSL terminal holds it too. Once neither is running, the
    distro stops and every profile goes down (fail closed: nothing listens
@@ -1734,8 +1735,8 @@ utun and no routes. On Windows it cannot.
 
 | Option | What | Verdict |
 |---|---|---|
-| O1 Not supported | WireGuard only; the importer refuses `.ovpn` with a clear message | **proposed for the first version, both OSes** |
-| O2 macOS: `openvpn` 2.7 with `--dev-node unix:` | `openvpn` runs per profile under the worker. The "program" is a small vpncell helper that passes the socket to the worker (`SCM_RIGHTS`), and the worker attaches it to its gVisor stack. Addresses, routes and DNS come from the `--up` environment, as in §4.4. The same allowlist importer (§10.2) and forced options (`route-noexec`, `ifconfig-noexec`, no `dns-updown`) apply. | **proposed as the macOS OpenVPN path, after a spike** against the lab servers (tls-crypt). Needs an `openvpn` 2.7 binary: shipped in the `.pkg` (GPL-2.0, with the source offer) or taken from Homebrew. Not on Windows. |
+| O1 Not supported | WireGuard only; the importer refuses `.ovpn` with a clear message | **chosen for the first macOS version** (on Windows, OpenVPN comes with WSL2) |
+| O2 macOS: `openvpn` 2.7 with `--dev-node unix:` | `openvpn` runs per profile under the worker. The "program" is a small vpncell helper that passes the socket to the worker (`SCM_RIGHTS`), and the worker attaches it to its gVisor stack. Addresses, routes and DNS come from the `--up` environment, as in §4.4. The same allowlist importer (§10.2) and forced options (`route-noexec`, `ifconfig-noexec`, no `dns-updown`) apply. | **chosen as the macOS OpenVPN path, after a spike** against the lab servers (tls-crypt). Needs an `openvpn` 2.7 binary: shipped in the `.pkg` (GPL-2.0, with the source offer) or taken from Homebrew. Not on Windows. |
 | O3 OpenVPN 3 Core library | C++ library. The embedding app can supply its own in-process tun through `ExternalTun::Factory`, with no fd, which also suits Windows ([ovpncli.hpp](https://raw.githubusercontent.com/OpenVPN/openvpn3/master/client/ovpncli.hpp)). Licence AGPL-3.0-only **or MPL-2.0** ([LICENSE.md](https://raw.githubusercontent.com/OpenVPN/openvpn3/master/LICENSE.md)). | the only Windows path without an adapter. Needs cgo, a C++ toolchain (CMake, vcpkg, asio, OpenSSL) per platform, and a wrapper (no official Go bindings). Large effort; a later decision. |
 | O4 `ooni/minivpn` (pure Go) | the OpenVPN protocol in Go, exposing tunnel packets as a `net.Conn` ([pkg](https://pkg.go.dev/github.com/ooni/minivpn/pkg/tunnel)) | rejected. tls-auth, tls-crypt and tls-crypt-v2 are TODO, it is IPv4 only, has no re-keying, says "Intended for research purposes only", and its last commit was 2024-10 ([README](https://github.com/ooni/minivpn)). |
 | O5 `openvpn` with an adapter and no routes (e) | real OpenVPN, bound sockets only; 2.7 on Windows uses `ovpn-dco-win` | rejected: host changes, no overlap for unbound programs |
@@ -1776,7 +1777,7 @@ How much T1 covers, with `socks5h://` in `ALL_PROXY`, `HTTPS_PROXY` and
   its own sockets or resolves names itself. These go **directly over the
   host network, outside the VPN**.
 
-**Proposal:**
+**Decision (2026-11-29): T0 + T1.**
 
 - **Windows: WSL shells are confined, as on Linux** (§17.4). This table
   only matters for Windows programs outside WSL; they get T1, printed in
@@ -1785,7 +1786,7 @@ How much T1 covers, with `socks5h://` in `ALL_PROXY`, `HTTPS_PROXY` and
   command. It must not look like the Linux `shell`. It prints a warning
   on every use, and `VPNCELL_PROFILE` is not set, so prompts do not
   suggest confinement. T2 with Seatbelt is the next step, after a spike.
-- The user decides which guarantee the product offers.
+- T2 and T3 are later decisions, each after a spike.
 
 ### 17.8 Daemon, control channel and authentication
 
@@ -1982,7 +1983,10 @@ and notarize a finished `.pkg` from Linux but cannot build one
   daemon from that bundle
   ([SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)).
 
-**Signing.** Unsigned artefacts come from CI. Signing is a script the user
+**Signing.** Decision (2026-11-29): unsigned builds only, for now. The
+accounts and certificates below are a later decision.
+
+Unsigned artefacts come from CI. Signing is a script the user
 runs on their own machine, like `packaging/amo-sign.sh`. Keys and
 credentials are never committed, and they go into CI secrets only if the
 user decides so.
@@ -2040,7 +2044,7 @@ build ≤ 65535
 | Option | How | Effect on the Linux `.deb` | Effect on "pick the next free number" |
 |---|---|---|---|
 | V1 One shared version | every build on any platform takes the next `0.9.N`, reserved by pushing a git tag `v0.9.N` (a tag push is atomic, so two agents cannot take the same number) | format unchanged, but Linux numbers get gaps when Windows or macOS builds take numbers. Debian only needs them to increase, so gaps are fine. | the rule changes for Linux too: "free" means "no tag exists", not "no local `.deb`". AGENTS.md would say so. |
-| V2 One version per platform (**proposed**) | Linux keeps `0.9.N`. Windows and macOS start at `0.1.N`, each with its own counter, recorded in its progress file and tagged `windows/v0.1.N`, `macos/v0.1.N` | none | unchanged for Linux; the same rule per track for Windows and macOS. Compatibility between components is the control protocol's `hello {version}` (§11), not the package number. |
+| V2 One version per platform (**chosen**) | Linux keeps `0.9.N`. Windows and macOS start at `0.1.N`, each with its own counter, recorded in its progress file and tagged `windows/v0.1.N`, `macos/v0.1.N` | none | unchanged for Linux; the same rule per track for Windows and macOS. Compatibility between components is the control protocol's `hello {version}` (§11), not the package number. |
 | V3 Shared release line, per-platform patch | one shared `major.minor` that moves together (e.g. `1.0`), patch numbers per platform | the Linux version jumps once when the line changes (`0.9.N` to `1.0.0`) | per-track counter within a line; changing the line is a user decision |
 
 V2 needs no change to the Linux scheme now. V3 fits a joint 1.0 release
@@ -2120,40 +2124,39 @@ Where they run:
   in search results only; AWS EC2 Mac has a 24-hour minimum host
   allocation,
   [FAQ](https://aws.amazon.com/ec2/instance-types/mac/faqs/)). Real-server
-  tests and the (c)/(d) spikes need one of these.
+  tests and the (c)/(d) spikes need one of these. Decision
+  (2026-11-29): no Mac for now. macOS runs on the GitHub runners only,
+  so real-server and IPv6 tests and the (c)/(d) spikes wait until a Mac
+  is available.
 - **This Linux host:** cross-compiling only. It never runs Windows or
   macOS tests, and the hard limits in AGENTS.md stay as they are.
 - AGENTS.md gets each platform's test host, commands and shared resources
-  once the user approves this design and the hosts exist.
+  once the hosts exist. The Windows 11 VM is the first.
 
-### 17.13 Decisions for the user, and open items
+### 17.13 Decisions (approved 2026-11-29), and open items
 
-Decisions:
+The user decided these on 2026-11-29:
 
-1. **Isolation approach per OS:** Windows: the Linux package in WSL2
-   (proposed, §17.4); macOS: (a) userspace stack + SOCKS (proposed); or
-   something else from §17.2.
-2. **Windows without WSL2:** build the native fallback later if asked
-   (proposed), never, or as part of the first Windows version.
-3. **Terminal guarantee outside WSL and on macOS:** T0 + T1 (proposed),
-   T0 only, or plan T2/T3 now (§17.7).
+1. **Isolation approach per OS:** Windows runs the Linux package in WSL2
+   (§17.4). macOS uses (a), a userspace stack behind SOCKS (§17.3).
+2. **Windows without WSL2:** the native fallback is built later, and only
+   if users ask for it.
+3. **Terminal guarantee outside WSL and on macOS:** T0 + T1 (§17.7).
+   T2 and T3 are later decisions.
 4. **OpenVPN:** on Windows it comes with WSL2. On macOS: O1, not in the
-   first version (proposed); then a spike of O2 (`openvpn` 2.7 over
-   `unix:`; shipping an `openvpn` binary in the `.pkg` or depending on
-   Homebrew) (§17.6).
-5. **Ubuntu on WSL2 as a supported Linux variant:** the same 26.04
-   package, with the WSL changes of §17.4 (proposed); and which WSL
-   networking mode to support first (§17.4).
-6. **Signing accounts and costs:** Apple Developer Program (99 USD a
-   year; individual or organisation); a Windows certificate: Certum Open
-   Source €49, OV about $129–€209 a year, or Artifact Signing $9.99 a
-   month through a company. Unsigned builds only, for now, are also
-   possible.
-7. **Version scheme:** V1, V2 (proposed) or V3 (§17.11). With WSL2 the
-   Windows profiles run the Linux `.deb` and its `0.9.N`; only the Windows
-   companion (and a later native fallback) needs a Windows number.
+   first version; then a spike of O2 (`openvpn` 2.7 over `unix:`)
+   (§17.6). Whether the `.pkg` ships `openvpn` or uses Homebrew is
+   decided with that spike.
+5. **Ubuntu on WSL2 is a supported Linux variant:** the same 26.04
+   package, with the WSL changes of §17.4. Mirrored networking mode is
+   supported and tested first; NAT mode follows.
+6. **Signing:** unsigned builds only, for now. The Apple Developer
+   Program and a Windows certificate are a later decision (§17.11).
+7. **Version scheme:** V2 (§17.11). Linux keeps `0.9.N`; the Windows
+   companion and macOS start at `0.1.N`, each with its own counter.
 8. **Test hosts:** a Windows 11 VM on the homelab with nested
-   virtualization, for WSL2; a Mac or cloud Mac for macOS.
+   virtualization, for WSL2. No Mac for now: macOS runs on the GitHub
+   runners only (§17.12).
 
 Open items (to settle during implementation, not decisions):
 
