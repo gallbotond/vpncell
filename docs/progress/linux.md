@@ -7,7 +7,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 **Backend layers 1 (2026-11-29).** OC1 (#82): the ocserv lab server
 (`AddOcserv`) and its self-test `TestLabOcserv` are merged (PR
-#OC1PR). Next: IK1 (#92), the strongSwan lab responder. After that, OC2
+#104). Next: IK1 (#92), the strongSwan lab responder. After that, OC2
 (#83) is next on the critical path; IK2 (#93) waits for OC5 (#86). See
 "New backends, layer 1".
 
@@ -216,7 +216,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#OC1PR](https://github.com/gallbotond/vpncell/pull/OC1PR) | merged |
+| #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#104](https://github.com/gallbotond/vpncell/pull/104) | merged |
 
 ### #82 OC1 (test lab only)
 
