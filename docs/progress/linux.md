@@ -7,7 +7,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
-#IK1PR): the strongSwan lab responder (`AddStrongSwan`, self-test
+#105): the strongSwan lab responder (`AddStrongSwan`, self-test
 `TestLabStrongSwan`). Both merged. Next: OC2 (#83) on the critical path;
 IK2 (#93) waits for OC5 (#86). During IK1 a stray charon ran in the host
 namespace for 10 minutes (my mistake, repaired; open item 11). See "New
@@ -219,7 +219,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#104](https://github.com/gallbotond/vpncell/pull/104) | merged |
-| #92 IK1: strongSwan lab responder (`AddStrongSwan`, `StartCharon`), self-test `TestLabStrongSwan` | `chore/ik1-strongswan-lab` | [#IK1PR](https://github.com/gallbotond/vpncell/pull/IK1PR) | merged |
+| #92 IK1: strongSwan lab responder (`AddStrongSwan`, `StartCharon`), self-test `TestLabStrongSwan` | `chore/ik1-strongswan-lab` | [#105](https://github.com/gallbotond/vpncell/pull/105) | merged |
 
 ### #82 OC1 (test lab only)
 
