@@ -92,7 +92,11 @@ func (f *forwarder) serveTCP(nsAddr string) {
 		if err != nil {
 			return
 		}
+		// Counted in wg (Add while serveTCP's own count holds it above
+		// zero), so Close waits until every connection is untracked.
+		f.wg.Add(1)
 		go func() {
+			defer f.wg.Done()
 			if !f.track(c) {
 				return
 			}
@@ -146,6 +150,7 @@ func (f *forwarder) serveUDP(nsAddr string) {
 				return
 			}
 			f.udpPeers[key] = up
+			f.wg.Add(1)
 			f.mu.Unlock()
 			go f.udpReturn(key, from, up)
 		}
@@ -157,6 +162,7 @@ func (f *forwarder) serveUDP(nsAddr string) {
 // udpReturn copies the server's datagrams back to the client until the
 // upstream socket is idle or closed.
 func (f *forwarder) udpReturn(key string, client net.Addr, up *net.UDPConn) {
+	defer f.wg.Done()
 	defer func() {
 		f.mu.Lock()
 		if f.udpPeers[key] == up {
@@ -178,7 +184,8 @@ func (f *forwarder) udpReturn(key string, client net.Addr, up *net.UDPConn) {
 	}
 }
 
-// Close stops listening and closes every forwarded connection.
+// Close stops listening, closes every forwarded connection and waits until
+// all of the forwarder's goroutines have finished.
 func (f *forwarder) Close() {
 	f.mu.Lock()
 	if f.closed {

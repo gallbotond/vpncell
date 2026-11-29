@@ -82,6 +82,9 @@ charon-systemd {
   filelog {
     lab {
       path = %[2]s
+      # a new log per start, every line written at once (tests read it)
+      append = no
+      flush_line = yes
       time_format = %%T
       default = 1
       knl = 2
@@ -118,7 +121,7 @@ func StartCharon(ns, dir, name string, port, portNATT int) (*Charon, error) {
 	if !strings.HasPrefix(ns, NetnsPrefix) {
 		return nil, fmt.Errorf("charon %s: %q is not a lab namespace", name, ns)
 	}
-	if _, err := os.Stat("/run/netns/" + ns); err != nil {
+	if err := CheckNetns(ns); err != nil {
 		return nil, fmt.Errorf("charon %s: %w", name, err)
 	}
 	c := &Charon{Name: name, NS: ns, Dir: dir}
@@ -212,13 +215,18 @@ func (c *Charon) call(cmd string, kv ...any) error {
 
 // ikePKI is a strongSwan lab server's CA, gateway and client
 // certificates, generated at runtime. Identities are DNS SANs.
-type ikePKI struct {
-	caCert, caKey   []byte
-	srvCert, srvKey []byte
-	cliCert, cliKey []byte
+// IKEPKI is a lab IKE CA with a gateway and a client certificate (PEM,
+// ECDSA P-256, identities as DNS SANs).
+type IKEPKI struct {
+	CACert, CAKey         []byte
+	ServerCert, ServerKey []byte
+	ClientCert, ClientKey []byte
 }
 
-func newIKEPKI(name, serverID, clientID string) (*ikePKI, error) {
+// NewIKEPKI generates a CA "vclab-ike-ca-<name>" and certificates for
+// serverID and clientID. AddStrongSwan uses one per server; tests use a
+// second one for credentials the server must refuse.
+func NewIKEPKI(name, serverID, clientID string) (*IKEPKI, error) {
 	now := time.Now().Add(-time.Hour)
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -251,13 +259,13 @@ func newIKEPKI(name, serverID, clientID string) (*ikePKI, error) {
 		kd, _ := x509.MarshalECPrivateKey(k)
 		return pemBlock("CERTIFICATE", der), pemBlock("EC PRIVATE KEY", kd), nil
 	}
-	p := &ikePKI{caCert: pemBlock("CERTIFICATE", caDER)}
+	p := &IKEPKI{CACert: pemBlock("CERTIFICATE", caDER)}
 	kd, _ := x509.MarshalECPrivateKey(caKey)
-	p.caKey = pemBlock("EC PRIVATE KEY", kd)
-	if p.srvCert, p.srvKey, err = leaf(serverID, 2, x509.ExtKeyUsageServerAuth); err != nil {
+	p.CAKey = pemBlock("EC PRIVATE KEY", kd)
+	if p.ServerCert, p.ServerKey, err = leaf(serverID, 2, x509.ExtKeyUsageServerAuth); err != nil {
 		return nil, err
 	}
-	if p.cliCert, p.cliKey, err = leaf(clientID, 3, x509.ExtKeyUsageClientAuth); err != nil {
+	if p.ClientCert, p.ClientKey, err = leaf(clientID, 3, x509.ExtKeyUsageClientAuth); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -278,6 +286,9 @@ func newIKEPKI(name, serverID, clientID string) (*ikePKI, error) {
 // client.pem and client.key; its identity is s.ClientID, the gateway's
 // s.ServerID.
 func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
+	if err := checkIndex("strongswan", index); err != nil {
+		return nil, err
+	}
 	s := &Server{Name: name, Kind: "strongswan", Index: index, Port: 500, lab: l,
 		SvcIP:      netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
 		Pool4:      netip.MustParsePrefix(fmt.Sprintf("10.203.%d.0/24", index)),
@@ -314,7 +325,7 @@ func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
 		}
 	}
 
-	p, err := newIKEPKI(name, s.ServerID, s.ClientID)
+	p, err := NewIKEPKI(name, s.ServerID, s.ClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -327,9 +338,9 @@ func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
 		return nil, err
 	}
 	for f, b := range map[string][]byte{
-		filepath.Join(dir, "ca.pem"): p.caCert, filepath.Join(dir, "server.pem"): p.srvCert,
-		filepath.Join(s.ClientDir, "ca.pem"): p.caCert, filepath.Join(s.ClientDir, "client.pem"): p.cliCert,
-		filepath.Join(s.ClientDir, "client.key"): p.cliKey,
+		filepath.Join(dir, "ca.pem"): p.CACert, filepath.Join(dir, "server.pem"): p.ServerCert,
+		filepath.Join(s.ClientDir, "ca.pem"): p.CACert, filepath.Join(s.ClientDir, "client.pem"): p.ClientCert,
+		filepath.Join(s.ClientDir, "client.key"): p.ClientKey,
 	} {
 		if err := os.WriteFile(f, b, 0o600); err != nil {
 			return nil, err
@@ -347,10 +358,10 @@ func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	local, _ := Msg("auth", "pubkey", "id", s.ServerID, "certs", []string{string(p.srvCert)})
+	local, _ := Msg("auth", "pubkey", "id", s.ServerID, "certs", []string{string(p.ServerCert)})
 	// The CA is pinned for this connection only (remote.cacerts), as
 	// vpncell's client does (DESIGN.md §4.6.2).
-	remote, _ := Msg("auth", "pubkey", "id", s.ClientID, "cacerts", []string{string(p.caCert)})
+	remote, _ := Msg("auth", "pubkey", "id", s.ClientID, "cacerts", []string{string(p.CACert)})
 	child, _ := Msg("local_ts", []string{"0.0.0.0/0"})
 	children, _ := Msg(name, child)
 	conn, err := Msg(
@@ -364,7 +375,7 @@ func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.call("load-key", "type", "ecdsa", "data", string(p.srvKey)); err != nil {
+	if err := c.call("load-key", "type", "ecdsa", "data", string(p.ServerKey)); err != nil {
 		return nil, err
 	}
 	if err := c.call("load-pool", pool, pm); err != nil {

@@ -4,7 +4,6 @@ package integration
 
 import (
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -80,8 +79,9 @@ func runCharonFiles() []string {
 }
 
 // TestLabStrongSwan is the IK1 harness self-test (#92, DESIGN.md §4.6.9):
-// a client charon in the responder's host-side lab namespace connects with
-// the test client certificate (CA pinned), its XFRM interface in a profile
+// a client charon in the responder's host-side lab namespace is refused
+// with credentials from another CA (the CA pin, both ways), then connects
+// with the test client certificate (CA pinned), its XFRM interface in a profile
 // namespace gets a virtual IP and the pushed DNS server, and reaches the
 // lab responder's services. The SAs and policies are only in lab
 // namespaces; the host's routes, rules, nftables, XFRM state and policies
@@ -170,20 +170,98 @@ func TestLabStrongSwan(t *testing.T) {
 		return must(c.Call(cmd, must(lab.Msg(kv...))))
 	}
 	call(cli, "load-key", "type", "ecdsa", "data", read("client.key"))
-	call(cli, "load-conn", "lab", must(lab.Msg(
-		"version", "2",
-		"remote_addrs", []string{s.Gateway},
-		"vips", []string{"0.0.0.0"},
-		"local", must(lab.Msg("auth", "pubkey", "id", s.ClientID, "certs", []string{read("client.pem")})),
-		"remote", must(lab.Msg("auth", "pubkey", "id", s.ServerID, "cacerts", []string{read("ca.pem")})),
-		"children", must(lab.Msg("lab", must(lab.Msg(
-			"remote_ts", []string{"0.0.0.0/0"},
-			"if_id_in", fmt.Sprint(ifID),
-			"if_id_out", fmt.Sprint(ifID),
-			"updown", fmt.Sprintf("%s %s %s %s", hook, profNS, ifname, hookLog),
-			"start_action", "none",
-		)))),
-	)))
+	// loadConn loads the client's connection conn (child of the same name)
+	// with its certificate and the CA it pins.
+	loadConn := func(conn, cert, ca string) {
+		t.Helper()
+		call(cli, "load-conn", conn, must(lab.Msg(
+			"version", "2",
+			"remote_addrs", []string{s.Gateway},
+			"vips", []string{"0.0.0.0"},
+			"local", must(lab.Msg("auth", "pubkey", "id", s.ClientID, "certs", []string{cert})),
+			"remote", must(lab.Msg("auth", "pubkey", "id", s.ServerID, "cacerts", []string{ca})),
+			"children", must(lab.Msg(conn, must(lab.Msg(
+				"remote_ts", []string{"0.0.0.0/0"},
+				"if_id_in", fmt.Sprint(ifID),
+				"if_id_out", fmt.Sprint(ifID),
+				"updown", fmt.Sprintf("%s %s %s %s", hook, profNS, ifname, hookLog),
+				"start_action", "none",
+			)))),
+		)))
+	}
+	espSAs := func() int {
+		return strings.Count(nsOut(t, srvNS, "ip", "xfrm", "state")+nsOut(t, s.HostSideNS, "ip", "xfrm", "state"), "proto esp")
+	}
+
+	// The CA pin, both ways, before the real connection: credentials from
+	// a second CA with the same identities must be refused, and no SA may
+	// stay in either namespace.
+	rogue, err := lab.NewIKEPKI(name+"-rogue", s.ServerID, s.ClientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(cli, "load-key", "type", "ecdsa", "data", string(rogue.ClientKey))
+	logSize := func(c *lab.Charon) int {
+		b, _ := os.ReadFile(c.LogPath())
+		return len(b)
+	}
+	for _, tc := range []struct {
+		conn, cert, ca string
+		refuser        *lab.Charon // the side that must refuse
+		want           []string    // in its log for this attempt
+		notWant        string
+		what           string
+	}{
+		{"bad-ca", read("client.pem"), string(rogue.CACert), cli,
+			[]string{fmt.Sprintf("no trusted ECDSA public key found for '%s'", s.ServerID)},
+			fmt.Sprintf("authentication of '%s' with", s.ServerID),
+			"the client pins another CA: it must refuse the gateway's certificate"},
+		// The responder may still have the real client certificate from
+		// bad-ca in its cache: it then finds the rogue one's issuer
+		// untrusted, tries the cached one and fails on the signature.
+		{"bad-cert", string(rogue.ClientCert), read("ca.pem"), s.Responder,
+			[]string{
+				fmt.Sprintf(`no issuer certificate found for "CN=%s"`, s.ClientID),
+				"generating IKE_AUTH response 1 [ N(AUTH_FAILED) ]",
+			},
+			fmt.Sprintf("authentication of '%s' with", s.ClientID),
+			"the client presents a certificate from another CA: the responder must refuse it"},
+	} {
+		loadConn(tc.conn, tc.cert, tc.ca)
+		mark := logSize(tc.refuser)
+		_, err := cli.Call("initiate", must(lab.Msg("child", tc.conn, "ike", tc.conn, "timeout", "20000")))
+		if err == nil {
+			t.Errorf("%s: initiate succeeded", tc.what)
+		}
+		b, _ := os.ReadFile(tc.refuser.LogPath())
+		log := string(b[min(mark, len(b)):])
+		ok := !strings.Contains(log, tc.notWant)
+		for _, w := range tc.want {
+			ok = ok && strings.Contains(log, w)
+		}
+		if !ok {
+			t.Errorf("%s: %s's log for this attempt: want %q, not %q:\n%s", tc.what, tc.refuser.Name, tc.want, tc.notWant, log)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for espSAs() > 0 && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if n := espSAs(); n > 0 {
+			t.Errorf("%s: %d ESP SAs left in %s and %s", tc.what, n, srvNS, s.HostSideNS)
+		}
+		if a := nsOut(t, profNS, "ip", "-4", "-br", "addr", "show", "dev", ifname); len(strings.Fields(a)) > 2 {
+			t.Errorf("%s: %s has an address: %s", tc.what, ifname, a)
+		}
+		call(cli, "unload-conn", "name", tc.conn)
+		if ok {
+			t.Logf("%s: refused (%v); %s logged %q; no SA", tc.conn, err, tc.refuser.Name, tc.want)
+		}
+	}
+	if hl, _ := os.ReadFile(hookLog); strings.Contains(string(hl), "up-client") {
+		t.Errorf("the updown hook ran up-client for a refused connection:\n%s", hl)
+	}
+
+	loadConn("lab", read("client.pem"), read("ca.pem"))
 	call(cli, "initiate", "child", "lab", "ike", "lab", "timeout", "20000")
 
 	// Virtual IP and default route in the profile namespace.
@@ -201,7 +279,7 @@ func TestLabStrongSwan(t *testing.T) {
 		log, _ := os.ReadFile(cli.LogPath())
 		t.Fatalf("no virtual IP on %s in %s\nclient log:\n%s", ifname, profNS, log)
 	}
-	if a := net.ParseIP(vip); a == nil || !s.Pool4.Contains(mustAddr(t, vip)) {
+	if !s.Pool4.Contains(mustAddr(t, vip)) {
 		t.Errorf("virtual IP %s not in the pool %s", vip, s.Pool4)
 	}
 	hl, _ := os.ReadFile(hookLog)
@@ -307,4 +385,40 @@ func mustAddr(t *testing.T, s string) netip.Addr {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// TestLabCheckNetns checks the guard in front of every charon the lab and
+// the IK0 spike start (lab.CheckNetns): a lab namespace passes; a missing
+// one, and a /run/netns entry that is a bind mount of the host's network
+// namespace, fail. It only calls the check and never starts charon.
+func TestLabCheckNetns(t *testing.T) {
+	const name = "t-checkns"
+	if err := lab.CreateNamespace(name); err != nil {
+		t.Fatal(err)
+	}
+	defer lab.DeleteNamespace(name)
+	if err := lab.CheckNetns(lab.NetnsPrefix + name); err != nil {
+		t.Errorf("lab namespace %s refused: %v", lab.NetnsPrefix+name, err)
+	}
+	if err := lab.CheckNetns(lab.NetnsPrefix + "t-missing"); err == nil {
+		t.Errorf("missing namespace accepted")
+	}
+	host := "/run/netns/" + lab.NetnsPrefix + "t-hostns"
+	f, err := os.Create(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	defer func() {
+		unix.Unmount(host, unix.MNT_DETACH)
+		os.Remove(host)
+	}()
+	if err := unix.Mount("/proc/1/ns/net", host, "none", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	err = lab.CheckNetns(lab.NetnsPrefix + "t-hostns")
+	if err == nil {
+		t.Fatalf("%s (bind mount of the host namespace) accepted", host)
+	}
+	t.Logf("lab namespace accepted; missing and host-namespace entries refused: %v", err)
 }
