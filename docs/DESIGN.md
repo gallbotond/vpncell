@@ -2077,31 +2077,47 @@ so they are optional.
 | Larger gcloud VM, on demand (#64) | Pay-as-you-go FortiGate or Palo Alto VM-Series | Only for checks the homelab cannot do, because the vendor's free option does not allow them. The user decides each time; create, test and delete the same day. |
 
 **Shopping list: software.** Versions are what Ubuntu 26.04 has on
-2026-11-28, unless the row says otherwise.
+2026-11-28, unless the row says otherwise. `test/scripts/lab-setup.sh`
+installs the local lab's part on this host (2026-11-29, the "Installed by"
+column); `lab-setup.sh --check` changes nothing and verifies the versions,
+the masked units, and that no lab server runs or listens in the host
+namespace. Everything it builds or unpacks goes under `/opt/vpncell-lab/`:
+no files in `/usr` or `/usr/local`, no systemd units, no file capabilities.
+apt packages are installed with `--no-install-recommends`, and the script
+refuses an install that would remove a package.
 
-| Software | Where | Source | License | Why |
-|---|---|---|---|---|
-| openconnect 9.12 | this host (client) | Ubuntu universe | LGPL-2.1 | The client: `--authenticate`, `--cookie-on-stdin`, `--external-browser`, `--script`. Debian has 9.21; move only if 9.12 lacks something. |
-| ocserv 1.3.0 | local lab, `free-vm` | Ubuntu universe; Debian 12 container on the VM | GPL-2.0 | AnyConnect server: password, certificate, TOTP, RADIUS, DTLS, IPv6. |
-| ocserv ≥ 1.6.0 | local lab | Pinned source tarball, built into a test directory | GPL-2.0 | OIDC browser mode (`auth = oidc[mode=browser]`) for SSO tests; added in 1.6.0 (2026-10-16), needs GnuTLS ≥ 3.8.2 (Ubuntu: 3.8.12). |
-| Dex | local lab | `go install` at a pinned version | Apache-2.0 | Small OIDC provider with static test users for automated SSO tests. |
-| oathtool 2.6.14 | test harness | Ubuntu | GPL-3.0 | TOTP codes for OTP tests. |
-| strongSwan 6.0.4: `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins` | this host (client), local lab | Ubuntu universe | GPL-2.0+ | IKEv2 client and responders, EAP methods, XFRM interfaces. |
-| strongSwan | `free-vm` | Debian 12 container | GPL-2.0+ | IKEv2 responder on the real internet path. |
-| libreswan 5.2 | local lab | Ubuntu | GPL-2.0 | Second IKEv2 implementation for interop. |
-| FreeRADIUS 3.2.8 (optional) | local lab | Ubuntu | GPL-2.0 | RADIUS behind ocserv and EAP-RADIUS behind strongSwan. |
-| Keycloak (optional) | homelab VM | Upstream release | Apache-2.0 | Realistic SSO with TOTP MFA, SAML for the ASAv. |
+| Software | Where | Source | Installed by | License | Why |
+|---|---|---|---|---|---|
+| openconnect 9.12 | this host (client) | Ubuntu universe | present; `lab-setup.sh` checks it | LGPL-2.1 | The client: `--authenticate`, `--cookie-on-stdin`, `--external-browser`, `--script`. Debian has 9.21; move only if 9.12 lacks something. |
+| ocserv 1.3.0 | local lab, `free-vm` | Ubuntu universe; Debian 12 container on the VM | present; `ocserv.service` and `ocserv.socket` masked | GPL-2.0 | AnyConnect server: password, certificate, TOTP, RADIUS, DTLS, IPv6. |
+| ocserv 1.6.0 | local lab: `/opt/vpncell-lab/ocserv-1.6.0/sbin/ocserv` | Source tarball from infradead.org, sha256 pinned, PGP signature checked (key `1F42 4189 05D8 206A A754 CCDC 29EE 58B9 9686 5171`, as in Debian's `signing-key.asc`); built with meson, `-Doidc-auth=enabled`, no systemd, PAM or RADIUS | `lab-setup.sh` | GPL-2.0 | OIDC browser mode (`auth = "oidc[config=…,mode=browser]"`) for SSO tests (OC6, #87); added in 1.6.0 (2026-10-16), needs GnuTLS ≥ 3.8.2 (Ubuntu: 3.8.12). `ocserv -t` accepts that config. Built against GNU readline: `occtl` 1.6.0 does not compile against libedit. |
+| Dex v2.45.1 | local lab: `/opt/vpncell-lab/bin/dex` | Built from the tag (commit pinned) with the host Go 1.26 | `lab-setup.sh` | Apache-2.0 | Small OIDC provider with static test users for automated SSO tests (OC6). `go install` does not work (the module path has no `/v2`). **Open:** v2.46.x, the newest release, needs Go 1.27, which Ubuntu 26.04 does not have; move when it does. |
+| openconnect 9.12 `tests/fake-*-server.py` (Cisco multi-certificate, F5, Fortinet, GlobalProtect, Juniper, Juniper SSO) | local lab: `/opt/vpncell-lab/openconnect-tests/` | Signed upstream tarball (sha256 pinned, key `BE07 D9FD 5480 9AB2 C4B0 FF5F 6376 2CDA 67E2 F359`); each script's sha256 pinned. Dependencies from apt: `python3-flask`, `python3-openssl`, `python3-xmltodict` | `lab-setup.sh` (also a start and stop test on 127.0.0.1) | LGPL-2.1 | Protocol stubs for OC8 (#89). They import no local helper modules. The Cisco stub only runs with `--enable-multicert --cafile`. Several run Flask with `debug=True` (Werkzeug debugger and reloader): bind them to loopback or a test namespace only; stop the reloader's child too. |
+| oathtool 2.6.14 | test harness | Ubuntu | present | GPL-3.0 | TOTP codes for OTP tests. |
+| strongSwan 6.0.4: `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins` | this host (client), local lab | Ubuntu universe | present; `strongswan*.service` and `ipsec.service` masked | GPL-2.0+ | IKEv2 client and responders, EAP methods, XFRM interfaces. Ubuntu's `/etc/strongswan.d/charon/resolve.conf` has `load = yes`: lab and backend configs must not load the resolve plugin (it would edit the host's DNS). |
+| strongSwan | `free-vm` | Debian 12 container | – | GPL-2.0+ | IKEv2 responder on the real internet path. |
+| libreswan 5.2 | local lab: `/opt/vpncell-lab/libreswan-5.2/usr/libexec/ipsec/pluto` | Ubuntu's `.deb` (5.2-2.2ubuntu2, sha256 pinned) from `apt-get download`, unpacked with `dpkg-deb -x`: no maintainer scripts; its unit, tmpfiles, logrotate and PAM files are dropped. Libraries from apt: `libldns3t64`, `libevent-pthreads-2.1-7t64` | `lab-setup.sh` | GPL-2.0 | Second IKEv2 implementation for interop (IK5, #96). The package conflicts with `strongswan-libcharon`, so apt cannot install it. Never run `pluto` in the host namespace; it needs explicit `--rundir`, `--nssdir`, `--secretsfile` and `--ctlsocket` in lab paths (the defaults are `/run/pluto` and `/etc/ipsec.d`). **Open (IK5):** `libnss3-tools` (`certutil`, to create pluto's NSS database) is not installed. |
+| nftables 1.1.6, tcpdump 4.99.6, iproute2 6.19.0, python3 3.14 | this host, inside lab namespaces | Ubuntu | present; `lab-setup.sh` installs them if missing | various | NAT inside lab namespaces (IK4), captures, namespaces. |
+| FreeRADIUS 3.2.8 (optional) | local lab | Ubuntu | not installed | GPL-2.0 | RADIUS behind ocserv and EAP-RADIUS behind strongSwan. |
+| Keycloak (optional) | homelab VM | Upstream release | – (the user) | Apache-2.0 | Realistic SSO with TOTP MFA, SAML for the ASAv. |
+
+The scripted Dex login (OC6) uses the existing webdriver and Firefox setup
+or a Go HTTP client; nothing more is installed for it.
 
 **Shopping list: VMs.**
 
 | VM | Where | Size | For | Needed? |
 |---|---|---|---|---|
 | `free-vm` (existing) | gcloud | e2-micro, unchanged | ocserv + strongSwan containers (#61, #62) | yes |
-| `lab-idp` | homelab | 2 vCPU, 2–4 GB RAM, 10 GB, Debian 13 | Keycloak: SSO + MFA, SAML for the ASAv | recommended |
+| `lab-idp` | homelab | 2 vCPU, 2–4 GB RAM, 10 GB, Debian 13 | Keycloak: SSO + MFA, SAML for the ASAv | recommended; created 2026-11-29, setup notes in [test/lab/README.md](../test/lab/README.md#lab-idp-keycloak) |
 | `cisco-asav` | homelab | 1 vCPU, 2 GB RAM, 8 GB (qcow2) | Real AnyConnect headend: Cisco login forms, DTLS, SAML | optional; needs a Cisco account with download rights; 100 kbps without a license, AnyConnect sessions without a license uncertain |
 | `win-ikev2` | homelab | 2 vCPU, 4 GB RAM, 40 GB | Windows Server 2025 evaluation (180 days, free) with RRAS: IKEv2 interop | optional |
 | FortiGate pay-as-you-go | gcloud, on demand | about 2 vCPU / 4 GB | Fortinet IKEv2 dial-up interop | only if a user asks |
 | Palo Alto VM-Series pay-as-you-go | gcloud, on demand | at least 2 vCPU / 6.5 GB | GlobalProtect interop | only if a user asks |
+
+**Homelab VMs as built:** [test/lab/README.md](../test/lab/README.md)
+records each homelab VM (versions, contents, checks). Addresses and test
+accounts stay in env files outside the repository.
 
 **Not on the list:** FortiGate-VM's free trial (low encryption only:
 neither SSL VPN nor AES IPsec works, so it tests nothing useful); Ivanti
@@ -2154,3 +2170,1110 @@ Cisco ASA or FTD gateway of a volunteer user.
    (already encrypted) go through Tailscale. Not a leak, documented.
 7. **Test VM gaps** (§15.2): DNS and IPv6-in-OpenVPN need a server-side
    change, and I will ask first.
+
+## 17. Other platforms: Windows and macOS (approved 2026-11-29)
+
+**Status: approved by the user on 2026-11-29** for issues #69 and #70.
+The decisions are listed in §17.13 and in DECISIONS.md "Supported
+platform". No Windows or macOS platform code is written before this
+section is merged to `main`. §1–§16 are the Linux design and are not changed by this
+section. Targets: Windows 11 (x64 and arm64), primarily through WSL2
+(§17.4), and macOS 15 Sequoia or later (Apple silicon and Intel). Facts
+were checked on 2026-11-28 and 2026-11-29; links are to vendor
+documentation or project source.
+
+### 17.1 What the Linux design relies on, and what is missing
+
+The Linux guarantees come from three kernel features. Neither Windows nor
+macOS has an equivalent of its own. On Windows, WSL2 provides them by
+running a real Linux kernel (§17.4); the Windows column below is about
+Windows itself:
+
+| Linux mechanism | Gives | Windows 11 | macOS |
+|---|---|---|---|
+| Network namespace per profile (§4.1) | own routing table (overlap), fail closed by construction, confined terminals | none usable: one routing table per host | none: one routing table; no namespace or VRF in xnu (Apple says nothing explicitly; nothing in the sources suggests one) |
+| Private mount namespace (§5) | per-profile `resolv.conf` for every program | none | none; `getaddrinfo` asks `mDNSResponder` over IPC ([Apple DTS](https://developer.apple.com/forums/thread/773337)), `/etc/resolver/*` is host-wide per domain ([resolver(5)](https://keith.github.io/xcode-man-pages/resolver.5.html)) |
+| Privileged ports, systemd fd store (§7) | no local user can squat a SOCKS port, even while the daemon restarts | no privileged ports (none documented); no fd store | binding 127.0.0.1 below 1024 still needs root (only wildcard binds were opened up in Mojave, [Apple DTS](https://developer.apple.com/forums/thread/674179)); launchd can own listening sockets ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)) |
+
+Name lookups are the hardest part on both systems. Programs resolve
+through a system service, not from their own process: the DNS Client
+service (`dnscache`) on Windows, `mDNSResponder` on macOS. So a filter per
+process never sees the lookup. Mullvad's driver documents this for
+Windows: from the network's point of view "all DNS requests are made by a
+particular instance of svchost"
+([win-split-tunnel README](https://github.com/mullvad/win-split-tunnel/blob/main/README.md)).
+A per-profile resolver is possible only for traffic that vpncell resolves
+itself: SOCKS requests with remote DNS, as on Linux (§5, last bullet).
+
+### 17.2 Approaches considered
+
+**(a) A userspace network stack per profile behind the SOCKS proxy.**
+Each profile is a wireguard-go device whose "tun" is a gVisor network
+stack inside a vpncell process
+([`tun/netstack`](https://github.com/WireGuard/wireguard-go/blob/master/tun/netstack/tun.go),
+MIT). The profile's addresses, routes and sockets exist only in that
+process. The only way in is the profile's SOCKS server (§7, unchanged
+code), and the only way out is WireGuard's encrypted UDP socket. Tailscale
+uses the same pattern in its userspace-networking mode, and so does
+wireproxy.
+
+- Leaks: none possible for SOCKS traffic. There is no code path from a
+  profile's stack to the host's sockets, and DNS for SOCKS requests runs
+  through the stack to the profile's servers. Fail closed holds: a
+  destination outside `AllowedIPs` is dropped, IPv6 without a tunnel
+  address has no route, and a stopped tunnel closes its stack.
+- Overlap: yes, without limits. Every stack has its own tables.
+- Privileges: none for the data path (UDP sockets and loopback
+  listeners). On macOS, SOCKS ports below 1024 on 127.0.0.1 need root, so
+  keeping §7's protection needs a root daemon. Windows has no such
+  protection (§17.8).
+- Host changes: none. No adapter, route, firewall rule or DNS setting.
+- Signing: ordinary code signing only (§17.11).
+- Covers: Firefox containers and other SOCKS clients. Not terminals:
+  ordinary programs do not use the stack.
+- Effort: medium. The control protocol, `socks`, `profile`, `importer`,
+  the native host and the extension already build for both OSes (#68).
+- **Spike:** `test/spikes/wgnetstack`
+  ([#98](https://github.com/gallbotond/vpncell/pull/98)) runs two profiles
+  with the same addresses and names behind the unchanged `internal/socks`.
+  It passes on `windows-latest`, `macos-latest` and `ubuntu-latest`:
+  isolation, 400 concurrent requests with no cross-talk, fail closed, no
+  access to the host's `127.0.0.1`, real UDP on loopback, and no new host
+  interface. One stream through SOCKS, both stacks and WireGuard on
+  loopback measured 18.5 MB/s on the Windows runner (4 vCPU), 93 MB/s on
+  the macOS runner (3 vCPU, M1), 121 MB/s on the Linux runner and
+  207 MB/s on the dev host. Windows is the slow one; this must be
+  measured again against a real server (open item, §17.13).
+
+**(b) Windows Filtering Platform.**
+
+- *(b1) User-mode WFP filters, no driver.* Filters at
+  `ALE_AUTH_CONNECT_V4/V6` can permit or block by user identity
+  (`FWPM_CONDITION_ALE_USER_ID`, a security descriptor checked against the
+  process token) or by executable path (`ALE_APP_ID`). There is no
+  condition for a process ID or a process tree
+  ([ALE](https://learn.microsoft.com/en-us/windows/win32/fwp/application-layer-enforcement--ale-),
+  [conditions](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-condition-identifiers-)).
+  To tag one terminal session, the daemon (LocalSystem) would log the
+  user on again with `LsaLogonUser` and an extra group SID in
+  `LocalGroups` (needs `SeTcbPrivilege`)
+  ([LsaLogonUser](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/nf-ntsecapi-lsalogonuser)).
+  Filters for that SID would block everything except the profile's SOCKS
+  port. This gives *enforced proxy* terminals (§17.7), but not routing
+  into a profile. Not confirmed: that WFP matches such a group SID (very
+  likely, since it is an ordinary access check). The new logon session
+  also needs its own window-station grants and profile loading
+  ([CreateProcessAsUser](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw)),
+  and its effect on credential manager, mapped drives and DPAPI is
+  unknown. DNS goes through `dnscache` and cannot be filtered per
+  session, so **names can leak to the host resolver**. Filters must be
+  persistent or boot-time to fail closed: a dynamic WFP session deletes
+  its filters when the service dies
+  ([object management](https://learn.microsoft.com/en-us/windows/win32/fwp/object-management)).
+  Windows 11 24H2 adds `FwpmConnectionPolicyAdd0`, "process-based
+  routing" from user mode by app, user or package
+  ([doc](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0)).
+  It can only choose an interface or next hop, so it would need one
+  adapter per profile and would still share one routing table.
+- *(b2) A WFP callout driver.* A kernel callout can redirect a process's
+  connections to a local proxy
+  ([connect redirection](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/using-bind-or-connect-redirection)).
+  Mullvad's `win-split-tunnel` (GPL-3.0 or MPL-2.0) tracks process trees.
+  But it *excludes* apps from a tunnel by rebinding them to the physical
+  interface; it does not route into one
+  ([README](https://github.com/mullvad/win-split-tunnel/blob/main/README.md)).
+  A vpncell driver would combine this with (a): redirect a session's
+  connections into the profile's SOCKS/stack. The DNS problem stays.
+  Shipping a kernel driver needs an EV certificate for the Hardware Dev
+  Center account
+  ([signing requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)).
+  Microsoft's current docs call attestation signing "for testing
+  purposes only"
+  ([signing offerings](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)),
+  so a release may need WHCP/HLK certification. The driver must also be
+  HVCI-compatible
+  ([HVCI](https://learn.microsoft.com/en-us/windows-hardware/drivers/driversecurity/implement-hvci-compatible-code)).
+  Effort: very high, and the driver is kernel code that runs on every
+  connection.
+
+**(c) macOS NetworkExtension.**
+
+- *Packet tunnel* (`NEPacketTunnelProvider`): "Only one enterprise VPN
+  configuration can be enabled on the system at a time"
+  ([NETunnelProviderManager](https://developer.apple.com/documentation/networkextension/netunnelprovidermanager)).
+  Starting a second one stops the first, so it would also knock out the
+  user's corporate VPN. Its routes go into the one host routing table.
+  This rules it out for several profiles and for overlap.
+- *Per-app VPN* (`NEAppRule`): the documentation says it needs MDM.
+  Apple DTS says a macOS app can set it up itself since 10.15.4
+  ([forum](https://developer.apple.com/forums/thread/674187)). Rules match
+  apps by signing identity, and child processes count as the app that
+  started them, so `curl` in Terminal is Terminal.app
+  ([matchTools](https://developer.apple.com/documentation/networkextension/neapprule/matchtools)).
+  It cannot tell two terminal sessions apart and is still a packet tunnel
+  underneath. Rejected.
+- *Transparent proxy* (`NETransparentProxyProvider`, macOS 11+): a
+  system extension, distributable with Developer ID, with no MDM
+  requirement listed
+  ([TN3134](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment)).
+  Each flow carries the source process's audit token
+  ([NEFlowMetaData](https://developer.apple.com/documentation/networkextension/neflowmetadata)),
+  so the provider could map a flow to a vpncell session's process tree
+  and forward it into that profile's userspace stack (a). This is the
+  strongest per-session option on macOS. Limits:
+  - Returning NO from `handleNewFlow` sends the flow direct
+    ([doc](https://developer.apple.com/documentation/networkextension/netransparentproxyprovider)),
+    so the provider must claim every session flow and fail it itself.
+  - Connect-by-name flows are resolved by the host before the proxy sees
+    them (same page), so names leak unless a DNS proxy
+    (`NEDNSProxyProvider`) also attributes lookups to sessions. Forum
+    reports say DNS proxy flows often show `mDNSResponder` as the source;
+    this is not confirmed and needs a prototype.
+  - Requirements: the `app-proxy-provider-systemextension` (and
+    `dns-proxy-systemextension`) entitlement on a Developer ID
+    provisioning profile
+    ([entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension)),
+    an app bundle in `/Applications`, and approval by the user
+    ([installing system extensions](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers)).
+    The provider is Swift or Objective-C, with Go linked in as a
+    `c-archive`, as wireguard-apple does
+    ([Makefile](https://raw.githubusercontent.com/WireGuard/wireguard-apple/master/Sources/WireGuardKitGo/Makefile)).
+  - The approval cannot be automated on CI runners.
+  - Effort: high.
+
+**(d) macOS Seatbelt (`sandbox-exec`) for terminals.** A sandbox profile
+applies to a process and all its children
+([Mozilla bug 1415159](https://bugzilla.mozilla.org/show_bug.cgi?id=1415159)).
+A profile that allows outbound network only to the profile's SOCKS port on
+localhost and to Unix sockets, and denies the `mDNSResponder` socket, makes
+a terminal fail closed. Programs that honour the proxy variables work, and
+the others fail instead of leaking (§17.7). Limits:
+
+- `sandbox-exec` is marked DEPRECATED
+  ([man page](https://keith.github.io/xcode-man-pages/sandbox-exec.1.html)).
+- SBPL "has never been documented for third-party use, and thus is not
+  considered API" ([Apple DTS](https://developer.apple.com/forums/thread/777509)).
+- Programs that sandbox themselves fail under it (Firefox, Chrome,
+  Electron: `sandbox_init` fails in an already sandboxed process, same
+  Mozilla bug).
+- It still works on macOS 26 ([forum](https://developer.apple.com/forums/thread/854443)).
+- Cost and privileges: no entitlement and no root. Effort: low.
+
+**(e) One adapter per profile (wintun/utun) with no routes, and sockets
+bound to it.** Windows binds with `IP_UNICAST_IF`, macOS with
+`IP_BOUND_IF` ([in.h](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/netinet/in.h),
+[Apple DTS](https://developer.apple.com/forums/thread/736083)). This
+changes the host: adapters appear in network settings, firewall profiles
+and other VPN clients. Unbound programs can still use the adapter if
+anything adds routes. Overlapping subnets work only for bound sockets. On
+macOS, Apple says it "no longer support[s] folks building macOS VPN
+product using ad hoc techniques"
+([forum](https://developer.apple.com/forums/thread/793037)). Wintun's
+signed driver may be redistributed only with software that uses its API
+([licence](https://git.zx2c4.com/wintun/tree/prebuilt-binaries-license.txt)).
+Rejected: (a) does the same for SOCKS clients without touching the host.
+
+**(f) The Linux vpncell inside a Linux VM: WSL2 on Windows.** WSL2 runs
+a real Linux kernel in a utility VM that Windows manages itself. The
+Ubuntu package inside it gives the full Linux guarantees (namespaces,
+confined terminals, WireGuard and OpenVPN) for everything that runs in
+the distro. Windows Firefox reaches the profiles through WSL's localhost
+forwarding. Windows programs outside the distro are not confined. WSL2 is
+a Windows feature many developers already use. It needs virtualization
+support, and it is the VM's virtual adapter, not vpncell, that appears on
+the host
+([WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking)).
+**Chosen as the primary Windows approach: §17.4.** On macOS there is no
+built-in equivalent. A third-party Linux VM (Lima, UTM) would work the
+same way but is a separate install with its own networking, so it is not
+proposed.
+
+**Comparison**
+
+| | (a) userspace stack + SOCKS | (b1) WFP user mode | (b2) WFP driver | (c) NE transparent proxy | (d) Seatbelt | (e) adapter per profile | (f) WSL2 (Windows) |
+|---|---|---|---|---|---|---|---|
+| Firefox containers | yes, same model as Linux | – | – | – | – | yes | yes, through localhost forwarding |
+| Overlapping subnets | yes | – (no routing) | with (a) | with (a) | – (no routing) | bound sockets only | yes |
+| Confined terminals | no | enforced proxy only | yes | yes | enforced proxy only | no | yes, for WSL shells; Windows programs no |
+| DNS per profile | SOCKS requests: yes | names leak to host DNS | names leak to host DNS | names leak unless a DNS proxy attributes them (unconfirmed) | lookups blocked (fail closed) | bound sockets only | yes, as on Linux (§5) |
+| OpenVPN | no (macOS: `unix:` later) | – | – | – | – | adapter | yes |
+| Privileges | none (root on macOS for ports < 1024) | LocalSystem, `SeTcbPrivilege` | kernel driver | root system extension, user approval | none | admin/root | root inside the distro; none on Windows for the companion |
+| Host changes | none | WFP filters | driver + WFP | system extension, proxy configuration | none | adapters | WSL itself (user-installed); a registry key and a Firefox policy |
+| Signing | normal code signing | normal | EV + WHCP/attestation | Developer ID + NE entitlement + notarization | normal | normal; wintun licence terms | the companion `.exe` only |
+| Effort | medium | high (unproven chain) | very high | high | low | medium | low to medium (WSL adaptations, companion) |
+
+### 17.3 Recommendation
+
+1. **Windows: (f), the Linux package inside WSL2** (§17.4). WSL shells
+   get confined terminals, WireGuard and OpenVPN, exactly as on Linux.
+   Windows Firefox containers use the same profiles through WSL's
+   localhost forwarding and a small Windows relay for native messaging.
+   Windows programs outside WSL are not confined (T1 only, §17.7).
+2. **macOS: (a), a userspace network stack per profile.** Each profile is
+   a userspace WireGuard stack, reached only through its SOCKS proxy.
+   Firefox containers keep the Linux model unchanged (§9). No host
+   changes, no driver, no entitlement.
+   - **One worker process per active profile**, started by the daemon:
+     `vpncelld profile-worker <name>`. The worker owns the WireGuard
+     device, the stack and the SOCKS listener. The daemon is the control
+     plane and adopts workers again after a restart, over a private
+     socket. This keeps the Linux promise that a daemon restart or
+     upgrade drops no tunnel (§13), which an in-process design would
+     break. It also puts each profile in its own address space.
+   - **Terminals: not confined.** `vpncell shell` and `vpncell run`
+     refuse, with a message that says why. `vpncell env <profile>` prints
+     proxy variables, labelled as best effort (§17.7).
+   - **OpenVPN: not in the first version** (§17.6). Next: real `openvpn`
+     2.7 feeding the worker's stack through `--dev-node unix:`, after a
+     spike.
+3. **Windows without WSL2: (a) as a fallback, later and optional.** The
+   same worker design as macOS, as a native Windows service (§17.8). It
+   covers Firefox containers with WireGuard only: no terminals, no
+   OpenVPN (no adapter-free path on Windows, §17.6). It is for machines
+   where WSL2 is not allowed or virtualization is off. It is built only
+   if users ask for it.
+4. **Later, each as a separate decision with a spike first:** enforced
+   terminals with (d) on macOS; then, if needed, (c) on macOS for
+   per-session routing. On Windows, WSL2 makes (b1) and (b2) unnecessary;
+   they are not proposed.
+
+**Support matrix**
+
+| Feature | Linux (approved, §1–§16) | Windows 11 with WSL2 (primary) | macOS | Windows without WSL2 (fallback, later) |
+|---|---|---|---|---|
+| WireGuard | kernel WireGuard in a namespace | as Linux, in the distro | userspace (wireguard-go + gVisor) in a worker process; no adapter | as macOS |
+| OpenVPN | `openvpn` 2.7 + tun moved into the namespace | as Linux, in the distro | **not in the first version**; O2 (`openvpn` 2.7 over `unix:` into the worker's stack) after a spike | **not supported** (only O3 would work) |
+| Overlapping subnets | yes | yes | yes | yes |
+| Firefox containers | SOCKS per profile, fail closed | Windows Firefox, same model and extension, through localhost forwarding; no grace period; port squatting possible on a multi-user machine (§17.8) | same model and extension; ports below 1024 on 127.0.0.1 are root-only, as on Linux | as Windows with WSL2 |
+| Terminals | confined: all traffic and DNS in the namespace, fail closed | **WSL shells: confined, as Linux.** Windows programs (PowerShell, cmd, Windows apps): not confined, `vpncell env` best effort only | **not confined.** `shell`/`run` refuse; `vpncell env` is best effort: programs that ignore proxy variables go direct and use host DNS (T2 with Seatbelt is the planned next step) | not confined, as macOS |
+| DNS | per profile for every program in a profile (§5) and for SOCKS | as Linux for WSL programs and SOCKS | per profile for SOCKS requests only; never through the host resolver for them | as macOS |
+| No host or LAN access | yes (namespace, nftables) | as Linux; the profile cannot reach the distro or Windows | yes for SOCKS traffic (the stack has no path to the host) | as macOS |
+| Daemon restart / upgrade | tunnels and sessions survive | as Linux while the distro runs; stopping the distro or WSL stops all profiles (§17.4) | tunnels survive (workers); SOCKS listeners held by workers | as macOS |
+| IPv6 fails closed | yes | yes | yes (no IPv6 route without a tunnel address) | yes |
+| Host changes | namespaces, moved tun devices; host routes and DNS untouched | inside the distro as Linux; on Windows a registry key and a Firefox policy | none | none |
+
+Why: on Windows, WSL2 is the only option that gives confined terminals
+and OpenVPN without a kernel driver, and it reuses the Linux code and
+tests almost unchanged. On macOS, (a) is the only option that keeps the
+two properties the product exists for, overlap and no leaks, without
+changing the host. Every macOS option that confines terminals either
+cannot route (d), needs signing and approvals that CI cannot automate
+(c), or still leaks names through the system resolver (c).
+
+### 17.4 Windows: vpncell in WSL2 (primary approach)
+
+Native Windows has no namespaces. So §17.3's native design gives Firefox
+containers but no confined terminals, and no OpenVPN. Windows 11 already
+ships a real Linux kernel, though: WSL2 runs Linux distributions in a
+lightweight utility VM. On Windows, vpncell runs **the Ubuntu
+package itself inside an Ubuntu 26.04 WSL2 distribution**. Every profile,
+tunnel and terminal session then has the full Linux design (§1–§16), and
+Windows Firefox uses the same profiles through their SOCKS ports. For
+developers, whose tools (shells, git, ssh, compilers, VS Code's WSL
+terminals) usually live in WSL anyway, this covers what native Windows
+cannot.
+
+**Components**
+
+| Where | Component | Role |
+|---|---|---|
+| WSL2 distro (Ubuntu 26.04, systemd on) | `vpncelld`, `vpncell`, `vpncell-native`, `vpncell-openvpn@.service` | the unchanged `.deb`: namespaces, kernel WireGuard, OpenVPN, nftables, SOCKS listeners on `127.0.0.1:700–799`, confined `vpncell shell` |
+| Windows | `vpncell-native-wsl.exe` (Go, `GOOS=windows`, small; shipped in the `.deb`) | Firefox's native messaging host on Windows. It starts `wsl.exe -d <distro> --exec /usr/lib/vpncell/vpncell-native` and copies stdin/stdout both ways, so the extension talks to the Linux native host, and through it to the control socket, exactly as on Linux |
+| Windows | registry key `…\Mozilla\NativeMessagingHosts\vpncell` | points Firefox at the companion's manifest |
+| Windows | Firefox policy (registry) | locks `network.dns.native_https_query` (§17.10) |
+| Windows | Firefox + extension | unchanged code; Windows settings for the grace period and fail-closed target (§17.8) |
+| Windows ↔ WSL | WSL localhost forwarding (NAT mode) or shared localhost (mirrored mode) | makes the distro's `127.0.0.1:<port>` SOCKS listeners reachable from Windows `127.0.0.1:<port>` |
+
+**What happens on a request:** a Windows Firefox tab in a container mapped
+to `work` gets `socks 127.0.0.1:<port>` from the extension, as on Linux.
+WSL forwards the connection into the distro. There `vpncelld`'s SOCKS
+server resolves the name with `work`'s DNS and connects from inside the
+`vpncell-work` namespace (§6, §7). The tunnel's encrypted packets leave
+the distro through WSL's own network and then through Windows. Like on
+Linux, the host side only ever sees encrypted packets to the VPN
+endpoint.
+
+**What the user gets:**
+
+- `vpncell shell work` in a WSL terminal is confined: all traffic and DNS
+  go through the profile, it fails closed, and nftables is the second
+  layer.
+- WireGuard and OpenVPN, overlapping subnets, per-profile DNS, daemon
+  restarts without dropping anything: all as on Linux.
+- Windows Firefox containers, as with the native design.
+- **Not confined:** Windows programs (PowerShell, cmd, Windows-native git,
+  Windows apps). For them only T1 applies (`vpncell env`, §17.7), printed
+  in PowerShell syntax. The same holds for Windows programs started *from*
+  a profile shell; see item 1 below.
+
+**How it fits WSL2** (checked against WSL 3.0.5, kernel 6.18):
+
+- **Kernel features.** Microsoft's WSL kernel builds network and user
+  namespaces, veth and nftables (inet, IPv4, IPv6, NAT) in. WireGuard and
+  tun are modules
+  ([config-wsl](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.y/arch/x86/configs/config-wsl),
+  [arm64](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.y/arch/arm64/configs/config-wsl-arm64)).
+  Modules ship with WSL since 2.5.1, are mounted into each distro, and
+  `tun` is loaded by default
+  ([2.5.1](https://github.com/microsoft/WSL/releases/tag/2.5.1),
+  [wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
+  vpncell's in-namespace ruleset (§14) uses only built-in expressions.
+- **Distro and systemd.** `wsl --install` installs Ubuntu 26.04 by
+  default, and `Ubuntu-26.04` is listed too
+  ([DistributionInfo.json](https://github.com/microsoft/WSL/blob/master/distributions/DistributionInfo.json)).
+  Ubuntu turns systemd on in WSL by default
+  ([Ubuntu](https://documentation.ubuntu.com/release-notes/24.04/)). With
+  it, systemd is PID 1 of the distro
+  ([WSL systemd](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/systemd.md)),
+  so the units, transient scopes and fd store of §13 should work. That
+  is inferred; no WSL document covers scopes or the fd store.
+- **One network namespace for all distros.** Each distro has its own
+  mount, PID and UTS namespaces but shares the VM's network namespace
+  ([init](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/init.md)).
+  vpncell's SOCKS listeners are in that namespace, as they are in the host
+  namespace on Linux. Profile namespaces are separate from it, as on
+  Linux.
+- **Localhost from Windows.**
+  - NAT mode (the default): WSL scans the distro's listening TCP sockets
+    every second. `wslrelay.exe` on Windows binds the same port on
+    `127.0.0.1` (for IPv4 listeners) and relays connections. There is no
+    port-number filter, so `700–799` are forwarded too
+    ([localhost](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/localhost.md),
+    [localhost.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/wslrelay/localhost.cpp)).
+  - Mirrored mode: Windows and the distro share localhost.
+    `localhostForwarding` does not apply, and binds in other network
+    namespaces (vpncell's profiles) are ignored by WSL's port tracker
+    ([networking](https://learn.microsoft.com/en-us/windows/wsl/networking),
+    [GnsPortTracker.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/GnsPortTracker.cpp)).
+- **IPv6: NAT mode has none.** "NAT is only IPv4"
+  ([NatNetworking.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/common/NatNetworking.cpp),
+  [issue 4518](https://github.com/microsoft/WSL/issues/4518)). Mirrored
+  mode supports IPv6 when the host has it. A VPN endpoint reachable only
+  over IPv6 therefore needs mirrored mode; `free-vm` is one (§15.1).
+- **DNS.** WSL makes `/etc/resolv.conf` a symlink to
+  `/mnt/wsl/resolv.conf`, which all distros share
+  ([config.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/config.cpp)).
+  With DNS tunnelling (the default) it points at `10.255.255.254`
+  ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
+- **Lifetime.** A distro stays up only while a Windows process holds it
+  (a `wsl.exe` or a terminal). A systemd service alone does not. Then
+  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it)
+  and the VM after `vmIdleTimeout` (60 s)
+  ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config),
+  [FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
+  [LxssUserSession.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/service/exe/LxssUserSession.cpp)).
+  `wsl.exe -d <distro> <cmd>` starts a stopped distro.
+- **Interop.** Windows programs start from WSL through a VM-wide
+  `binfmt_misc` entry that runs `/init`. `/init` reaches Windows through
+  a Unix socket `/run/WSL/<pid>_interop`, found through `$WSL_INTEROP` or
+  the parent processes' PIDs
+  ([interop](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/interop.md),
+  [util.cpp](https://github.com/microsoft/WSL/blob/master/src/linux/init/util.cpp)).
+  WSL says interop settings are not a containment boundary
+  ([security](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md)).
+- **Sleep and network changes.**
+  - The VM is paused, not suspended by Linux, so there is no logind
+    `PrepareForSleep` (not confirmed). WSL syncs the clock on resume,
+    which means a wall-clock jump
+    ([helpers.cpp](https://github.com/microsoft/WSL/blob/master/src/windows/common/helpers.cpp),
+    [Ubuntu time sync](https://ubuntu.com/wsl/docs/stable/explanation/time-sync/)).
+  - In NAT mode the distro's address stays the same when Windows changes
+    network. In mirrored mode host interface and address changes are
+    mirrored into Linux as netlink events (inferred from WSL's source).
+  - Open WSL issues report lost networking after sleep
+    ([issue 12747](https://github.com/microsoft/WSL/issues/12747)).
+- **Firefox native messaging.** Firefox starts the host without a console
+  window and kills it with its job object
+  ([subprocess_win.worker.js](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/modules/subprocess/subprocess_win.worker.js)).
+  `wsl.exe` relays stdin and stdout over hvsockets
+  ([relay](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/relay.md)).
+  Whether that relay is binary-safe for native messaging's length-prefixed
+  frames is not confirmed; it needs a test.
+- **Isolation between users.** A distro "is not a security boundary from
+  the Windows host or from other distributions running for the same
+  user". `wsl --user` works for any distro user without a password
+  ([security](https://github.com/microsoft/WSL/blob/master/doc/docs/technical-documentation/security.md),
+  [basic commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)).
+
+**Changes the Linux package needs for WSL2.** All are small and live in
+`internal/platform` behind a "running on WSL" check, so plain Ubuntu does
+not change:
+
+1. **Block interop inside profile sessions.** A Windows program started
+   from a profile shell (`code .`, `explorer.exe`, `curl.exe`,
+   `/mnt/c/...`) runs on Windows, outside the profile. That is the same
+   kind of escape as `firefox <url>` on Linux (§8.2), but much easier to
+   trigger. The session helper already builds a private mount namespace
+   (§8.1). On WSL it also mounts an empty read-only tmpfs over
+   `/run/WSL` and drops `WSL_INTEROP`, so starting a `.exe` fails instead
+   of escaping. This is inferred from the socket lookup above; a test must
+   show it. The shell banner says so. Files under `/mnt/c` stay
+   accessible (that is not networking).
+   - The helper also adds a seccomp filter that denies `socket(AF_VSOCK)`
+     in WSL sessions. On the Linux side, WSL's hvsockets are `AF_VSOCK`
+     sockets. As far as is known, network namespaces do not isolate
+     vsock, so neither the profile namespace nor nftables covers them.
+     It is not known whether any Windows-side hvsocket listener can be
+     reached from a session; the filter is defence in depth.
+2. **DNS files.** `/etc/resolv.conf` is a symlink into the shared
+   `/mnt/wsl`. The session helper bind-mounts the profile's file over the
+   symlink's target, inside its namespace. The mount namespace is already
+   recursive slave (§8.1 step 4), so the mount cannot propagate to `/mnt/wsl`
+   or other distros. A test must show this too. §5's `nsswitch.conf` and
+   socket masks apply unchanged (whether systemd-resolved runs on Ubuntu's
+   WSL image is not confirmed; the masks handle both cases).
+3. **Kernel modules.** `vpncelld` checks at start that `wireguard` and
+   `tun` load (netlink autoload, or a `modules-load.d` file in the
+   package). If they don't, it fails with a message naming WSL's
+   `kernelModules` setting.
+4. **No NetworkManager, no portal, no snap Firefox in the distro.** The
+   NetworkManager drop-in, `import --from-nm`, the identity-conflict check
+   and the portal notes detect this and do nothing, as they already do on
+   a host without NetworkManager.
+5. **Network changes and sleep.** The host network watcher (§4.3 item 6)
+   gets events in mirrored mode. In NAT mode it gets none, and recovery
+   relies on WireGuard's keepalive (§12 item 15) and OpenVPN's
+   ping-restart. After a resume there is no `PrepareForSleep`, so the
+   daemon also treats a wall-clock jump as "resumed" and re-resolves
+   endpoints.
+6. **Networking mode.** NAT mode works for IPv4 endpoints. Mirrored
+   mode is needed for IPv6-only endpoints and for prompt reconnects, so the
+   docs recommend it, and `vpncell status` shows the mode and warns when
+   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode is
+   supported and tested first (decision 2026-11-29); NAT mode follows.
+   - **Not verified: kernel WireGuard in mirrored mode.** WireGuard's
+     UDP socket is a kernel socket in the distro's network namespace
+     (§4.3 step 2). WSL's port tracker learns the distro's ports from
+     `bind()` calls (inferred from `GnsPortTracker.cpp`), so it may never
+     see this socket, and mirrored mode may deliver the handshake replies
+     to Windows instead of the distro.
+   - The first spike on the Windows 11 VM checks this: does a kernel
+     WireGuard handshake reply reach the distro in mirrored mode? If not,
+     the fallback is NAT mode, or a WireGuard UDP socket opened from user
+     space with `bind()`, which the tracker sees (§17.13).
+7. **Lifetime.** While Firefox runs, its native messaging relay holds the
+   distro. A WSL terminal holds it too. Once neither is running, the
+   distro stops and every profile goes down (fail closed: nothing listens
+   and nothing is forwarded). For profiles that must stay up without
+   either, the companion can add a logon task that keeps one hidden
+   `wsl.exe` running, or the user sets `instanceIdleTimeout=-1`. The user
+   chooses; the docs explain both.
+8. **The Windows companion.** One Go program, `vpncell-native-wsl.exe`,
+   plus its manifest. It runs `wsl.exe -d <distro> --exec
+   /usr/lib/vpncell/vpncell-native` (distro name from its settings,
+   default `Ubuntu`) and copies the two pipes. If `wsl.exe`'s relay turns
+   out not to be binary-safe, the fallback is `wslg.exe` or a
+   length-preserving framing between the two halves.
+   - The `.deb` ships the relay, built with `GOOS=windows` for the
+     `.deb`'s CPU architecture, with the same `0.9.N` version. There is no
+     separate Windows package for the WSL2 setup.
+   - Per-user setup needs no admin: `vpncell windows-setup`, run inside
+     the distro, copies the relay from the `.deb` to
+     `%LOCALAPPDATA%\vpncell\` and registers it under `HKCU` through
+     interop (outside a profile session). It writes the current distro's
+     name (`$WSL_DISTRO_NAME`) into the relay's settings, and refuses when
+     that distro's `/etc/os-release` is not a supported release (Ubuntu
+     26.04).
+   - The Firefox policy (§17.10) needs `HKLM`, so the setup prints one
+     elevated command that adds it, and one that removes it.
+
+**What is weaker than on Linux:**
+
+- **The forwarded port on Windows.** In NAT mode `wslrelay.exe` binds
+  `127.0.0.1:<port>` with `SO_REUSEADDR`, not exclusively. A Windows
+  process that binds the port first takes it, and one that binds with
+  `SO_REUSEADDR` too may share it, with "non-deterministic" delivery
+  ([Winsock](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
+  - Such a process would receive a container's requests and the SOCKS
+    credentials. This is the Windows port-squatting risk of §17.8, and it
+    exists here even while vpncell runs.
+  - On a one-person machine it needs software already running as that
+    user, which can read the user's browser anyway. On a shared machine
+    it is a real limitation and is documented.
+  - Whether mirrored mode reserves the port exclusively on Windows is not
+    known (open item).
+  - The extension's Windows settings (no grace period, a fail-closed
+    target nobody can bind) apply as in §17.8.
+- **Access control inside the distro** (`[access]`, the `vpncell` group)
+  works as on Linux between the distro's users. But anyone who can run
+  `wsl.exe` as the owning Windows user is root in the distro. Other
+  distros of the same user share the network namespace, so they can reach
+  the SOCKS ports, though not the credentials. In practice vpncell on
+  WSL is a single-user tool.
+- **Profiles live only while the distro runs** (item 7). On Linux they
+  live from boot.
+- **Firefox inside WSL (WSLg)** also works. It is the Linux setup with
+  the Linux native host and no relay. But most users run Windows Firefox,
+  which is the case designed for here.
+
+**Why WSL2 first:** it gives Windows developers the property the product
+exists for, confined terminals, plus OpenVPN, without new isolation code.
+The daemon, backends and tests are the Linux ones; the Windows-specific
+code is one small relay program and its registration. The native design
+(§17.3 item 3) remains the fallback for Windows machines without WSL2
+(policy, no virtualization). It covers Firefox only and comes later, if
+at all.
+
+### 17.5 Backends: WireGuard
+
+On Windows with WSL2 the Linux backend (§4.3) applies unchanged. This
+section is about macOS and the native Windows fallback.
+
+- wireguard-go with `tun/netstack` in the worker: the spike's code path.
+  The profile file and the wg-quick importer are unchanged. `Address`,
+  `DNS` and `MTU` are applied to the stack. `AllowedIPs` work as on
+  Linux: the stack's default route goes into the device, and WireGuard
+  drops destinations without a peer.
+- A connect outside `AllowedIPs` times out (about 3 s in the spike)
+  instead of failing at once with `ENOKEY` as on Linux. The worker should
+  check `AllowedIPs` before dialing and answer SOCKS reply `0x02` at once.
+- Endpoint: resolved through the host resolver, as on Linux (§4.3). The
+  encrypted UDP goes out through the host's normal routes. If the user
+  runs another VPN with a full tunnel, these packets go through it,
+  already encrypted. As on Linux (§16 item 6), this is not a leak.
+- Network changes and resume: the daemon tells the workers, and each
+  worker resolves its endpoint again and rebinds its UDP socket
+  (`device.BindUpdate`). Windows: `SERVICE_CONTROL_POWEREVENT` /
+  `PBT_APMRESUMEAUTOMATIC` and `NotifyIpInterfaceChange`
+  ([svc](https://pkg.go.dev/golang.org/x/sys/windows/svc),
+  [PBT_APMRESUMEAUTOMATIC](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumeautomatic),
+  [NotifyIpInterfaceChange](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyipinterfacechange)).
+  macOS: `IORegisterForSystemPower` on a dispatch queue and
+  `SCDynamicStore` or `NWPathMonitor`
+  ([IORegisterForSystemPower](https://developer.apple.com/documentation/iokit/1557114-ioregisterforsystempower),
+  [NWPathMonitor](https://developer.apple.com/documentation/network/nwpathmonitor)).
+  WireGuard roams by itself for IP endpoints.
+- Health and status: as §4.3 item 5, read from the device (`IpcGet`).
+- ICMP: the stack supports ping sockets, but a SOCKS client cannot use
+  them. Not needed for Firefox.
+
+### 17.6 Backends: OpenVPN
+
+On Windows with WSL2 the Linux backend (§4.4) applies unchanged:
+`openvpn` 2.7 from the Ubuntu archive runs in the distro, and its tun is
+moved into the profile namespace. This section is about macOS and the
+native Windows fallback.
+
+OpenVPN 2.x has no data path except a tun/tap device:
+
+- On Windows, 2.7 uses the `ovpn-dco-win` driver by default and dropped
+  wintun
+  ([README.dco](https://github.com/OpenVPN/openvpn/blob/master/README.dco.md)).
+- On macOS it opens a utun
+  ([manual](https://raw.githubusercontent.com/OpenVPN/openvpn/release/2.6/doc/man-sections/vpn-network-options.rst)).
+- `--dev null` exists but carries no traffic.
+- Handing the tunnel to another program over the management interface
+  (`OPENTUN`, fd passing) exists only in Android builds
+  ([android.txt](https://github.com/OpenVPN/openvpn/blob/master/doc/android.txt)).
+
+So `openvpn` on these OSes always means an adapter in the host routing
+table: option (e), with its host changes and broken overlap.
+
+There is one exception. OpenVPN 2.7 added `--dev-node unix:<program>`
+("Support for tun/tap via unix domain socket",
+[Changes](https://raw.githubusercontent.com/OpenVPN/openvpn/v2.7.5/Changes.rst)):
+
+- `openvpn` creates an `AF_UNIX` datagram socketpair, starts the program
+  with the other end in `TUNTAP_SOCKET_FD`, and exchanges tun packets over
+  it instead of a device.
+- The driver is `#ifndef WIN32`; on Windows it reports "AF_UNIX socket
+  support not available on this platform"
+  ([tun_afunix.c](https://raw.githubusercontent.com/OpenVPN/openvpn/master/src/openvpn/tun_afunix.c)).
+- OpenVPN's reference consumer, lwipovpn, has no Windows port either
+  ([lwipovpn](https://github.com/OpenVPN/lwipovpn)).
+
+So on macOS, real OpenVPN can feed the worker's userspace stack with no
+utun and no routes. On Windows it cannot.
+
+| Option | What | Verdict |
+|---|---|---|
+| O1 Not supported | WireGuard only; the importer refuses `.ovpn` with a clear message | **chosen for the first macOS version** (on Windows, OpenVPN comes with WSL2) |
+| O2 macOS: `openvpn` 2.7 with `--dev-node unix:` | `openvpn` runs per profile under the worker. The "program" is a small vpncell helper that passes the socket to the worker (`SCM_RIGHTS`), and the worker attaches it to its gVisor stack. Addresses, routes and DNS come from the `--up` environment, as in §4.4. The same allowlist importer (§10.2) and forced options (`route-noexec`, `ifconfig-noexec`, no `dns-updown`) apply. | **chosen as the macOS OpenVPN path, after a spike** against the lab servers (tls-crypt). Needs an `openvpn` 2.7 binary: shipped in the `.pkg` (GPL-2.0, with the source offer) or taken from Homebrew. Not on Windows. |
+| O3 OpenVPN 3 Core library | C++ library. The embedding app can supply its own in-process tun through `ExternalTun::Factory`, with no fd, which also suits Windows ([ovpncli.hpp](https://raw.githubusercontent.com/OpenVPN/openvpn3/master/client/ovpncli.hpp)). Licence AGPL-3.0-only **or MPL-2.0** ([LICENSE.md](https://raw.githubusercontent.com/OpenVPN/openvpn3/master/LICENSE.md)). | the only Windows path without an adapter. Needs cgo, a C++ toolchain (CMake, vcpkg, asio, OpenSSL) per platform, and a wrapper (no official Go bindings). Large effort; a later decision. |
+| O4 `ooni/minivpn` (pure Go) | the OpenVPN protocol in Go, exposing tunnel packets as a `net.Conn` ([pkg](https://pkg.go.dev/github.com/ooni/minivpn/pkg/tunnel)) | rejected. tls-auth, tls-crypt and tls-crypt-v2 are TODO, it is IPv4 only, has no re-keying, says "Intended for research purposes only", and its last commit was 2024-10 ([README](https://github.com/ooni/minivpn)). |
+| O5 `openvpn` with an adapter and no routes (e) | real OpenVPN, bound sockets only; 2.7 on Windows uses `ovpn-dco-win` | rejected: host changes, no overlap for unbound programs |
+
+#### 17.6.1 Other backends: OpenConnect and IKEv2
+
+The Linux track adds OpenConnect (#81) and IPsec IKEv2 (#91). They are
+designed in §4.5 and §4.6 (PRs #100 and #101), not here.
+
+- **Windows with WSL2, OpenConnect:** `openconnect` uses a tun device,
+  like OpenVPN, so it should work in the distro as on Linux. Not tested.
+- **Windows with WSL2, IKEv2:** the Linux design needs XFRM interfaces
+  (`CONFIG_XFRM_INTERFACE`). Microsoft's WSL kernel
+  `linux-msft-wsl-6.18.64.1` (2026-11-23) builds it as a module for arm64
+  but not for x64: "`# CONFIG_XFRM_INTERFACE is not set`"
+  ([config-wsl](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/x86/configs/config-wsl#L1242),
+  [config-wsl-arm64](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/arm64/configs/config-wsl-arm64#L1206)).
+  So IKEv2 does not work on x64 Windows with Microsoft's kernel. On arm64
+  it may, but that is not tested. When the module is missing, the backend
+  fails with a clear message, as in §17.4 item 3. A later WSL kernel may
+  add it; check again on the Windows 11 VM (open item, §17.13).
+- **macOS and the native Windows fallback:** neither backend for now.
+  Both need a kernel device in the host routing table, like O5. Later
+  items, each after a spike.
+
+### 17.7 Terminal sessions: the guarantee
+
+Without namespaces, a shell cannot be put into a profile. These are the
+options, each with the exact guarantee it gives:
+
+| Option | Guarantee | Not guaranteed |
+|---|---|---|
+| T0 Not supported | `vpncell shell`/`run` refuse; nothing is claimed | – |
+| T1 `vpncell env <profile>` (best effort) | programs that honour `ALL_PROXY`/`HTTPS_PROXY`/`HTTP_PROXY` with `socks5h://` send their traffic, names included, through the profile | **everything else**: programs that ignore the variables connect directly over the host's normal connection and resolve names with the host resolver. Not fail-closed. The proxy credentials are visible to the user's other processes. |
+| T2 Enforced proxy (macOS (d), Windows (b1)) | processes in the session can open connections only to the profile's SOCKS port on 127.0.0.1; everything else fails. On macOS lookups through `mDNSResponder` are blocked too | names may still leak on Windows (`dnscache`). Work handed to an already-running process (XPC services, `open`, `start`, a running browser) escapes, as on Linux (§8.2). Programs that sandbox themselves fail on macOS. |
+| T3 Per-session routing (macOS (c), Windows (b2)) | session connections go into the profile's stack, without needing proxy support | names leak unless a DNS proxy or driver can attribute lookups (unconfirmed on macOS, not possible with `dnscache` on Windows). Needs a system extension or a kernel driver. |
+
+How much T1 covers, with `socks5h://` in `ALL_PROXY`, `HTTPS_PROXY` and
+`HTTP_PROXY`:
+
+- **Covered, with remote DNS:** curl and git over HTTPS (curl: `socks5h`
+  = "Proxy resolves URL hostname",
+  [CURLOPT_PROXY](https://raw.githubusercontent.com/curl/curl/master/docs/libcurl/opts/CURLOPT_PROXY.md)).
+  Go programs, through `HTTP(S)_PROXY` only; Go has no `ALL_PROXY` and
+  treats `socks5` like `socks5h`
+  ([ProxyFromEnvironment](https://pkg.go.dev/net/http#ProxyFromEnvironment),
+  [transport.go](https://raw.githubusercontent.com/golang/go/master/src/net/http/transport.go)).
+  PowerShell 7 and .NET 6 or later
+  ([DefaultProxy](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.defaultproxy),
+  [.NET 6](https://devblogs.microsoft.com/dotnet/dotnet-6-networking-improvements)).
+- **Covered only with an extra package:** Python requests, with PySocks
+  ([requests](https://requests.readthedocs.io/en/latest/user/advanced/)).
+- **Not covered:** Node.js (env proxies only behind a flag, and no SOCKS,
+  [http.md](https://raw.githubusercontent.com/nodejs/node/main/doc/api/http.md)),
+  ssh and git over ssh, Windows PowerShell 5.1 and WinHTTP tools (no
+  SOCKS,
+  [WinINet vs WinHTTP](https://learn.microsoft.com/windows/win32/wininet/wininet-vs-winhttp)),
+  macOS apps that use the global system proxy, and anything that opens
+  its own sockets or resolves names itself. These go **directly over the
+  host network, outside the VPN**.
+
+**Decision (2026-11-29): T0 + T1.**
+
+- **Windows: WSL shells are confined, as on Linux** (§17.4). This table
+  only matters for Windows programs outside WSL; they get T1, printed in
+  PowerShell syntax (`vpncell env --powershell`).
+- **macOS:** T0 for `shell` and `run`, plus T1 as a separately named
+  command. It must not look like the Linux `shell`. It prints a warning
+  on every use, and `VPNCELL_PROFILE` is not set, so prompts do not
+  suggest confinement. T2 with Seatbelt is the next step, after a spike.
+- T2 and T3 are later decisions, each after a spike.
+
+### 17.8 Daemon, control channel and authentication
+
+On Windows with WSL2 (§17.4) the daemon is the Linux `vpncelld` inside
+the distro, with the Linux control socket and `SO_PEERCRED` (§11)
+unchanged. The Windows column below is the native fallback for machines
+without WSL2 (§17.3 item 3).
+
+| | Windows without WSL2 (fallback) | macOS |
+|---|---|---|
+| Daemon | `vpncelld.exe` as a Windows service ([x/sys/windows/svc](https://pkg.go.dev/golang.org/x/sys/windows/svc)), automatic start, restart on failure. Runs as a virtual service account (`NT SERVICE\vpncelld`), not LocalSystem: (a) needs no privileges. (b1) would need LocalSystem. | `vpncelld` as a LaunchDaemon (`/Library/LaunchDaemons/io.github.gallbotond.vpncell.plist`, `KeepAlive`), as root: only root can bind 127.0.0.1 below 1024. Workers get their listener from the daemon and drop to `nobody`. |
+| Workers | child processes; a service restart must leave them running (the SCM stops the service process, not its children; to be verified on Windows); listening sockets handed over with `WSADuplicateSocket` ([doc](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaduplicatesocketw)) | child processes; listeners passed with `SCM_RIGHTS` |
+| Control channel | named pipe `\\.\pipe\vpncell`, created with `FILE_FLAG_FIRST_PIPE_INSTANCE` and an SDDL DACL: SYSTEM and Administrators full, the local group `vpncell` read/write ([go-winio ListenPipe](https://github.com/microsoft/go-winio/blob/main/pipe.go)) | Unix socket `/var/run/vpncell/control.sock`, `0660 root:vpncell`, in a root-owned directory |
+| Caller identity | `ImpersonateNamedPipeClient` after the first read, then the thread token's user and group SIDs; `GetNamedPipeClientProcessId` for the PID ([doc](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient), [doc](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeclientprocessid)). Admin = an elevated token in BUILTIN\Administrators (`import` from an elevated prompt or `sudo` on Windows 11). | `LOCAL_PEERCRED` (`xucred`: uid and groups) and `LOCAL_PEERPID` ([unix(4)](https://keith.github.io/xcode-man-pages/unix.4.html), [un.h](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/sys/un.h)); admin = uid 0 (`sudo vpncell import`) |
+| Server identity (for the native host) | the client checks that the pipe's server process (`GetNamedPipeServerProcessId`) runs as the service's SID, so a squatted pipe is refused | only root can create the socket in `/var/run/vpncell` |
+| Protocol | §11 unchanged except `exec` (no sessions) and descriptor passing; the `control.Transport` split from #68 is the seam | same |
+| Profiles and secrets | `%ProgramData%\vpncell\` with a DACL for SYSTEM, Administrators and the service SID only (the root-owner check of `profile` cannot run on Windows, §3; it is replaced by a DACL check) | `/Library/Application Support/vpncell/` (`0700 root`) |
+
+**SOCKS port squatting on Windows (native fallback).** Windows has no
+privileged ports. `SO_EXCLUSIVEADDRUSE` and "enhanced socket security"
+stop another user from taking a port the daemon holds, but nothing stops
+a user from binding it first while the daemon or a worker is not running
+([doc](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
+A squatter would receive a container's requests, hostnames included, and
+the SOCKS credentials. With WSL2 the Windows-side ports are
+`wslrelay.exe`'s forwards, not the daemon's; that case is in §17.4 ("What
+is weaker than on Linux"). Counter-measures for the native fallback (the
+two extension settings apply with WSL2 too):
+
+- The daemon binds every configured profile's port at start, before any
+  worker runs, and keeps it for the profile's whole life. Workers get
+  duplicates and survive daemon restarts.
+- The extension uses no grace period on Windows (Linux: 30 s, §9.2). As
+  soon as the native host loses the daemon (the pipe, or the control
+  socket in WSL2), mapped containers get the fail-closed proxy.
+- The fail-closed proxy (§9.2, `127.0.0.1:1`) is itself squattable on
+  Windows. It needs a target no user can bind, for example the unspecified
+  address. Which target fails at once on each OS without sending a packet
+  must be checked with captures (open item, §17.13).
+- Remaining risk, documented: on a machine with several local users,
+  another user can take a port while vpncell is stopped or not yet
+  started. A later option is an HTTPS proxy (Firefox supports TLS to the
+  proxy) with a certificate installed by policy, which authenticates the
+  daemon. That is a larger change.
+
+On macOS the Linux protection carries over (root-only ports on 127.0.0.1).
+launchd can also hold a listening socket across daemon restarts, but its
+`Sockets` are static in the plist. Workers holding their own listeners are
+simpler.
+
+### 17.9 DNS per profile
+
+On Windows with WSL2, §5 applies inside the distro, with the
+`resolv.conf` change of §17.4 item 2. The rest of this section is about
+macOS and the native fallback.
+
+- **SOCKS requests (Firefox): as on Linux.** `socks.Resolver` queries the
+  profile's servers (from `DNS =` in the wg-quick file, or set by hand)
+  through the worker's stack. The host resolver, `dnscache` and
+  `mDNSResponder` are never asked. The spike shows the same name getting a
+  different answer per profile.
+- Pushed DNS (OpenVPN) does not apply while OpenVPN is unsupported.
+- Firefox side: `proxyDNS: true` sends names to the SOCKS server, as on
+  Linux. The HTTPS-record leak of §12 item 26 also exists here. Firefox's
+  native HTTPS lookup has no proxy check before it, and it is on by
+  default on Windows 11 (`DnsQuery_A`) and macOS
+  (`DNSServiceQueryRecord`)
+  ([nsHostResolver.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/dns/nsHostResolver.cpp),
+  [PlatformDNSWin.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/dns/PlatformDNSWin.cpp),
+  [PlatformDNSMac.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/dns/PlatformDNSMac.cpp)).
+  This is inferred from the shared code and must be confirmed with a
+  capture. The same locked pref fixes it (§17.10).
+- Terminals: see §17.7. Only T2 on macOS blocks host lookups. Nothing
+  makes host lookups per profile on either OS. NRPT on Windows and
+  `/etc/resolver` on macOS are host-wide per domain
+  ([NRPT](https://learn.microsoft.com/en-us/powershell/module/dnsclient/add-dnsclientnrptrule),
+  [resolver(5)](https://keith.github.io/xcode-man-pages/resolver.5.html)),
+  so they would send *every* program's lookups for a domain to one
+  profile's server. Not used.
+
+### 17.10 Firefox containers
+
+The per-profile SOCKS model of §7 and §9 carries over unchanged. The
+extension and `vpncell-native` are the same code:
+
+- Native messaging host registration: Windows registry
+  (`HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell`, or `HKCU`
+  for one user); macOS `/Library/Application Support/Mozilla/NativeMessagingHosts/vpncell.json`
+  (or `~/Library/...` for one user)
+  ([MDN](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests)).
+  There is no snap or portal step (§9.4 is Linux only).
+- `proxy.onRequest`, SOCKS5 with username and password, `proxyDNS` and
+  `failoverTimeout` are documented without OS differences
+  ([ProxyInfo](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/ProxyInfo)).
+  HTTP/3 is not used through a SOCKS proxy
+  ([HttpBaseChannel.cpp](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/netwerk/protocol/http/HttpBaseChannel.cpp)),
+  and the WebRTC policy of §9.6 is shared code.
+- **System proxy fallback.** Firefox's default `network.proxy.type` is 5
+  (use the system proxy)
+  ([StaticPrefList](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/modules/libpref/init/StaticPrefList.yaml)).
+  MDN says a request "fails over to any browser-defined proxy" unless the
+  listener's answer ends in `null`
+  ([onRequest](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/onRequest)).
+  Corporate Windows and macOS machines often set a system proxy or PAC
+  file. Then a failing vpncell proxy could fall over to the corporate
+  proxy. The Linux tests (§15.4) had no system proxy. A test with a
+  system proxy configured must show that a mapped container never reaches
+  it. This also applies to Linux and should be checked there too (open
+  item).
+- **Firefox policy for the HTTPS-record lookup** (§12 item 26). The
+  `Preferences` policy may lock `network.dns.native_https_query`, because
+  `network.` is an allowed prefix
+  ([Policies.sys.mjs](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/browser/components/enterprisepolicies/Policies.sys.mjs)).
+  - Windows: registry policy under `HKLM\SOFTWARE\Policies\Mozilla\Firefox`
+    ([EnterprisePoliciesParent.sys.mjs](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs)).
+  - macOS: `/Library/Preferences/org.mozilla.firefox.plist`, which takes
+    effect only with `EnterprisePoliciesEnabled`
+    ([admin docs](https://firefox-admin-docs.mozilla.org/reference/policies/enterprisepoliciesenabled/)).
+    A `policies.json` inside `Firefox.app` would be replaced by Firefox
+    updates, so it is not used.
+  - The packages install the policy by default and remove it on
+    uninstall, as the `.deb` does. With WSL2, `vpncell windows-setup`
+    prints the elevated commands for it (§17.4 item 8).
+
+Changes for these platforms:
+
+1. The native messaging manifest is registered per OS (§17.11). On
+   Windows with WSL2 it points to the relay `vpncell-native-wsl.exe`
+   (§17.4 item 8).
+2. The extension reads `runtime.getPlatformInfo().os` and uses a
+   different grace period and fail-closed target on Windows (§17.8).
+3. The "no host or LAN access" property (§15.4) holds by construction.
+   Inside a profile's stack, `127.0.0.1` is not the host, and the spike's
+   `TestNoHostAccess` checks this. LAN addresses go into the tunnel or are
+   dropped.
+
+### 17.11 Packaging, services and signing (#70; plan only)
+
+**Windows with WSL2 (primary)**: the Ubuntu `.deb` inside the distro.
+The `.deb` also ships the Windows relay `vpncell-native-wsl.exe`, with
+the same `0.9.N` version, and `vpncell windows-setup` installs it
+(§17.4 item 8). No MSI is needed. The MSI below is only for the native
+fallback, later.
+
+**Windows: MSI**, built with WiX on the `windows-latest` runner. WiX v7.0.1
+is current; organisations with more than $10,000 annual revenue must pay
+the Open Source Maintenance Fee, and v7 makes you accept its EULA
+([releases](https://github.com/wixtoolset/wix/releases),
+[OSMF](https://docs.firegiant.com/wix/osmf/)). `wixl` from msitools runs
+on Linux but implements only part of WiX
+([msitools](https://wiki.gnome.org/msitools)), so CI builds on Windows.
+
+- Files: `C:\Program Files\vpncell\` (`vpncelld.exe`, `vpncell.exe`,
+  `vpncell-native.exe`, `vpncell-native.json`); `vpncell.exe` on the
+  system `PATH`. One MSI per architecture (x64, arm64).
+- Service: `ServiceInstall` (`Type="ownProcess"`, `Start="auto"`, virtual
+  account) and `ServiceControl` to stop and remove it on uninstall
+  ([ServiceInstall](https://docs.firegiant.com/wix/schema/wxs/serviceinstall/)).
+- The local group `vpncell` is created by a custom action that calls the
+  service binary (`vpncelld install-group`), and removed on uninstall.
+- Native messaging: `HKLM\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell`,
+  default value = path to the manifest
+  ([MDN](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_manifests)).
+  Firefox checks the 32-bit registry view first and then the 64-bit one.
+- Firefox policy (installed by default, §17.10): registry values under
+  `HKLM\SOFTWARE\Policies\Mozilla\Firefox`, removed on uninstall.
+- Uninstall removes only the MSI's components, the service, the group,
+  the registry values and runtime files. `%ProgramData%\vpncell\`
+  (profiles and secrets) stays unless the user ticks "remove profiles",
+  like `apt purge`.
+
+**macOS: `.pkg`**, built with `pkgbuild` and `productbuild` on the
+`macos-latest` runner. These ship only with Xcode; `rcodesign` can sign
+and notarize a finished `.pkg` from Linux but cannot build one
+([rcodesign](https://gregoryszorc.com/docs/apple-codesign/main/apple_codesign.html)).
+
+- Universal binaries: `GOARCH=amd64` and `arm64` builds merged with `lipo`
+  ([Apple](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary)).
+- Files: `/usr/local/vpncell/` (binaries), a `/usr/local/bin/vpncell`
+  symlink, `/Library/LaunchDaemons/io.github.gallbotond.vpncell.plist`,
+  and `/Library/Application Support/Mozilla/NativeMessagingHosts/vpncell.json`
+  (MDN as above).
+- `postinstall`: create the group `vpncell` (`dseditgroup`), then
+  `launchctl bootstrap system <plist>`; an upgrade boots out and bootstraps
+  again
+  ([launchctl](https://keith.github.io/xcode-man-pages/launchctl.1.html)).
+  Workers survive (§17.3 item 2).
+- Uninstall: macOS has no package uninstaller, and `pkgutil --forget`
+  only drops the receipt
+  ([pkgutil](https://keith.github.io/xcode-man-pages/pkgutil.1.html)). The
+  package ships `vpncell-uninstall`. It boots out the daemon, stops the
+  workers, and deletes exactly the files listed by `pkgutil --files` for
+  vpncell's package ID, the manifest and the group. Profiles stay unless
+  `--purge` is given.
+- If (c) is ever chosen, the daemon must ship as an app bundle in
+  `/Applications` with the system extension inside, a Developer ID
+  provisioning profile and user approval. `SMAppService` can register the
+  daemon from that bundle
+  ([SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)).
+
+**Signing.** Decision (2026-11-29): unsigned builds only, for now. The
+accounts and certificates below are a later decision.
+
+What unsigned means for users:
+
+- Windows: with Smart App Control on, Windows blocks the unsigned relay
+  `vpncell-native-wsl.exe`. Windows Firefox containers then do not work
+  on that machine until builds are signed. WSL shells are not affected.
+- macOS: Gatekeeper warns about the unsigned `.pkg`. The user must allow
+  it in System Settings (Privacy & Security).
+
+Unsigned artefacts come from CI. Signing is a script the user
+runs on their own machine, like `packaging/amo-sign.sh`. Keys and
+credentials are never committed, and they go into CI secrets only if the
+user decides so.
+
+- `packaging/sign-windows.sh`: Authenticode with `jsign` from Linux
+  (PE and MSI; key stores for Artifact Signing, Azure Key Vault, PKCS#11
+  and YubiKey) ([jsign](https://ebourg.github.io/jsign/)) or
+  `osslsigncode`. It signs the `.exe` files, the MSI is built from them,
+  then the MSI is signed. Always with a timestamp.
+- Certificate options for an individual in Hungary (prices seen
+  2026-11-28):
+  - Microsoft Artifact Signing (formerly Trusted Signing), $9.99 a month.
+    Individuals must be in the US or Canada, so in the EU only a legal
+    entity can use it
+    ([quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart),
+    [SKUs](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-change-sku)).
+  - Certum Open Source Code Signing in the cloud, €49
+    ([Certum](https://shop.certum.eu/open-source-code-signing-on-simplysign.html)).
+    jsign does not list Certum's SimplySign, so the script may need
+    `osslsigncode` with PKCS#11.
+  - A standard OV certificate, from about $129 to €209 a year. Since 2023
+    every code signing key must be in a hardware module
+    ([CA/B Forum](https://cabforum.org/working-groups/code-signing/requirements/)).
+  - EV is not worth it: "EV certificates no longer bypass SmartScreen".
+    Every new certificate builds reputation over weeks, and Smart App
+    Control blocks unsigned files
+    ([Microsoft](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)).
+- `packaging/sign-macos.sh`: `codesign --options runtime --timestamp`
+  with a Developer ID Application certificate on each binary; build the
+  `.pkg`; `productsign` with Developer ID Installer; `xcrun notarytool
+  submit --wait`; `xcrun stapler staple`. From Linux, `rcodesign` does the
+  same steps with an App Store Connect API key.
+  - Apple Developer Program: 99 USD a year. An individual enrols under
+    their legal name; an organisation needs a D-U-N-S number
+    ([enrol](https://developer.apple.com/programs/enroll/)).
+  - Notarization requires the hardened runtime and a secure timestamp
+    ([notarizing](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)).
+  - The NE entitlement is needed only for (c).
+- The Firefox extension stays one `.xpi` for all platforms, signed with
+  `amo-sign.sh` as today.
+
+**Release builds in CI.** A workflow builds unsigned MSIs (x64, arm64)
+and the `.pkg` on tags and on demand, and uploads them as artefacts. It
+uses no secrets.
+
+**Version numbers.** Today agents pick the next free `0.9.N` when they
+build a `.deb` (AGENTS.md "Parallel work"). Format limits: MSI
+`ProductVersion` is `major.minor.build` with major and minor ≤ 255 and
+build ≤ 65535
+([ProductVersion](https://learn.microsoft.com/en-us/windows/win32/msi/productversion)).
+`CFBundleShortVersionString` is three integers
+([Apple](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleshortversionstring)).
+`0.9.N` fits all three formats.
+
+| Option | How | Effect on the Linux `.deb` | Effect on "pick the next free number" |
+|---|---|---|---|
+| V1 One shared version | every build on any platform takes the next `0.9.N`, reserved by pushing a git tag `v0.9.N` (a tag push is atomic, so two agents cannot take the same number) | format unchanged, but Linux numbers get gaps when Windows or macOS builds take numbers. Debian only needs them to increase, so gaps are fine. | the rule changes for Linux too: "free" means "no tag exists", not "no local `.deb`". AGENTS.md would say so. |
+| V2 One version per platform (**chosen**) | Linux keeps `0.9.N`, and so does the WSL2 relay shipped in the `.deb`. The native Windows fallback and macOS start at `0.1.N`, each with its own counter, recorded in its progress file and tagged `windows/v0.1.N`, `macos/v0.1.N` | none | unchanged for Linux; the same rule per track for Windows and macOS. Compatibility between components is the control protocol's `hello {version}` (§11), not the package number. |
+| V3 Shared release line, per-platform patch | one shared `major.minor` that moves together (e.g. `1.0`), patch numbers per platform | the Linux version jumps once when the line changes (`0.9.N` to `1.0.0`) | per-track counter within a line; changing the line is a user decision |
+
+V2 needs no change to the Linux scheme now. V3 fits a joint 1.0 release
+later. This section does not change the Linux scheme.
+
+### 17.12 Tests and where they run
+
+**Windows with WSL2.** The Linux integration suite (§15.4) runs inside the
+distro almost unchanged: namespaces, the local lab, captures with
+`AF_PACKET` and the Firefox tests with Linux Firefox. On top of it, a
+WSL-specific set:
+
+| Test | How |
+|---|---|
+| Interop blocked | from a profile shell, running `cmd.exe /c echo` and a `.exe` under `/mnt/c` fails; from a normal WSL shell it works |
+| vsock blocked | from a profile shell, `socket(AF_VSOCK, …)` fails with `EPERM`; from a normal WSL shell it succeeds |
+| Mirrored mode and kernel WireGuard (first spike) | in mirrored mode, a kernel WireGuard handshake with a lab peer outside the VM completes; a capture in the distro shows the reply arriving (§17.4 item 6) |
+| `resolv.conf` stays private | during a profile session, `/mnt/wsl/resolv.conf` and another distro's `/etc/resolv.conf` are unchanged |
+| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`) |
+| Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
+| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays |
+| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
+| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk |
+
+**macOS and the native Windows fallback.** The Linux tests map like this.
+"Lab" means in-process WireGuard server peers on their own userspace
+stacks, as in the spike, which need no host networking:
+
+| Linux test | macOS and native Windows |
+|---|---|
+| Isolation / overlap | two and four profiles against lab peers with the same `10.99.0.0/24` and names; real server: `free-vm` from a VM with IPv6 |
+| Fail closed | profile down, worker killed, tunnel closed, peer gone, destination outside `AllowedIPs`, IPv6 without an address: SOCKS requests and container loads fail. A capture on the physical interface (Windows: `pktmon`; macOS: `tcpdump`) shows only UDP to the endpoint, and no test marker. |
+| DNS | marker names resolve only through the profile; they never appear in a capture outside the tunnel, nor in the host resolver cache (Windows: `Get-DnsClientCache`) |
+| Thread safety | the spike's concurrent test, scaled up across four profiles and workers |
+| Browser | geckodriver with the installed Firefox (161 on `windows-latest`, 160 on `macos-latest`, [runner images](https://github.com/actions/runner-images)); exit/identity per container, default tabs direct, daemon stopped means error page and no direct packets |
+| No host or LAN access | host `127.0.0.1` listener, host LAN address, gateway: unreachable through a profile |
+| Access control | a second local user (created on the runner) in and out of the `vpncell` group; pipe/socket refused, `socks` refused |
+| Import safety | the importer's unit and fuzz tests already run on all platforms (CI `cross-compile` vets them; native runs to be added) |
+| Daemon restart | restart the service / `launchctl kickstart -k` during a page-load loop; workers keep serving |
+| `down` with sessions | not applicable while terminals are not confined |
+| Port squatting (new) | Windows: with the daemon stopped, a second user binds a profile port; the extension shows the fail-closed state and the squatter receives nothing |
+
+Where they run:
+
+- **GitHub-hosted runners** (`windows-latest`: Windows Server 2025, admin,
+  UAC off; `macos-latest`: macOS 26 arm64 with passwordless sudo; free for
+  a public repository,
+  [runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)):
+  unit tests, lab tests, service/LaunchDaemon install from the built
+  package, browser tests, captures. Runners have no IPv6, so they cannot
+  reach `free-vm` (IPv6-only endpoints, §15.1;
+  [runner-images#668](https://github.com/actions/runner-images/issues/668)). No secrets and no `.env`.
+  The runner is disposable, so the tests may install, uninstall and
+  create users. This needs no hard limits beyond "no secrets".
+- **WSL2 on the runners:** `windows-latest` (Windows Server 2025) has
+  WSL 3.0.5 with WSL2 preinstalled
+  ([runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-VS2026-Readme.md)),
+  so the WSL suite in NAT mode can run in CI. About 1 % of WSL2 jobs
+  freeze there
+  ([runner-images#14938](https://github.com/actions/runner-images/issues/14938)),
+  and Server 2025 is not Windows 11, so mirrored mode may differ.
+- **A Windows 11 VM** on the user's Proxmox (90-day Enterprise evaluation
+  ISO, OVMF with Secure Boot, vTPM;
+  [evaluation](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-11-enterprise),
+  [Proxmox](https://pve.proxmox.com/wiki/Windows_11_guest_best_practices)).
+  It needs nested virtualization for WSL2: CPU type `host` and nested
+  KVM on the Proxmox host
+  ([WSL FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
+  [Proxmox](https://pve.proxmox.com/wiki/Nested_Virtualization)).
+  It runs the WSL suite in mirrored mode against `free-vm` over IPv6,
+  with a desktop Windows Firefox. Microsoft's free developer VMs are no
+  longer offered. This VM is a shared resource, like `free-vm` (one
+  agent at a time).
+- **macOS:** the licence allows macOS VMs only on Apple hardware ("up to
+  two (2) additional copies… on each Apple-branded computer",
+  [macOS Tahoe SLA](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf)).
+  Options: a Mac the user owns, or a cloud Mac for a day when needed
+  (Scaleway Mac mini M4 about €0.22 an hour with a 24-hour minimum, seen
+  in search results only; AWS EC2 Mac has a 24-hour minimum host
+  allocation,
+  [FAQ](https://aws.amazon.com/ec2/instance-types/mac/faqs/)). Real-server
+  tests and the (c)/(d) spikes need one of these. Decision
+  (2026-11-29): no Mac for now. macOS runs on the GitHub runners only,
+  so real-server and IPv6 tests and the (c)/(d) spikes wait until a Mac
+  is available.
+- **This Linux host:** cross-compiling only. It never runs Windows or
+  macOS tests, and the hard limits in AGENTS.md stay as they are.
+- AGENTS.md gets each platform's test host, commands and shared resources
+  once the hosts exist. The Windows 11 VM is the first.
+
+### 17.13 Decisions (approved 2026-11-29), and open items
+
+The user decided these on 2026-11-29:
+
+1. **Isolation approach per OS:** Windows runs the Linux package in WSL2
+   (§17.4). macOS uses (a), a userspace stack behind SOCKS (§17.3).
+2. **Windows without WSL2:** the native fallback is built later, and only
+   if users ask for it.
+3. **Terminal guarantee outside WSL and on macOS:** T0 + T1 (§17.7).
+   T2 and T3 are later decisions.
+4. **OpenVPN:** on Windows it comes with WSL2. On macOS: O1, not in the
+   first version; then a spike of O2 (`openvpn` 2.7 over `unix:`)
+   (§17.6). Whether the `.pkg` ships `openvpn` or uses Homebrew is
+   decided with that spike.
+5. **Ubuntu on WSL2 is a supported Linux variant:** the same 26.04
+   package, with the WSL changes of §17.4. Mirrored networking mode is
+   supported and tested first; NAT mode follows. This depends on the
+   first Windows spike: a kernel WireGuard handshake reply must reach
+   the distro in mirrored mode (§17.4 item 6). If it does not, NAT mode
+   comes first, or WireGuard uses a UDP socket opened from user space.
+6. **Signing:** unsigned builds only, for now. The Apple Developer
+   Program and a Windows certificate are a later decision (§17.11).
+   Until then, Smart App Control blocks the unsigned relay `.exe`, so
+   Windows Firefox containers do not work where it is on, and Gatekeeper
+   warns about the unsigned macOS `.pkg`.
+7. **Version scheme:** V2 (§17.11). Linux keeps `0.9.N`, and the WSL2
+   relay `.exe` ships in the `.deb` with the same version. The native
+   Windows fallback (MSI) and macOS start at `0.1.N`, each with its own
+   counter.
+8. **Test hosts:** a Windows 11 VM on the homelab with nested
+   virtualization, for WSL2. No Mac for now: macOS runs on the GitHub
+   runners only (§17.12).
+
+Open items (to settle during implementation, not decisions):
+
+- Native Windows throughput (fallback only): 18.5 MB/s on the runner
+  over loopback. Measure against a real server; check the RIO bind and
+  the UDP buffer sizes.
+- The fail-closed proxy target on Windows (and macOS), checked with
+  captures; and whether a non-admin can bind `127.0.0.1:700` on Windows
+  (no privileged range is documented) (§17.8).
+- System proxy fallback when the vpncell proxy fails (§17.10), on all
+  three platforms.
+- WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
+  replies in mirrored mode (§17.4 item 6).
+- WSL2: binary safety of the `wsl.exe` relay; interop blocking by hiding
+  `/run/WSL`; whether a session can reach any Windows-side hvsocket
+  listener (the vsock filter is defence in depth); whether mirrored mode
+  reserves forwarded ports exclusively on Windows; scopes and the fd
+  store under WSL's systemd (§17.4).
+- WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
+  needs `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does
+  not build. Check again on the Windows 11 VM, and arm64 when possible.
+- `socks.errCode` maps Linux errnos; with gVisor errors (macOS, native
+  Windows) it needs its own mapping (deferred from #80).
+- README: a per-OS support matrix, written when a platform ships, not
+  before.

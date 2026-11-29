@@ -11,7 +11,8 @@ test` and a Windows/macOS cross-compile check on every PR; `main` requires
 them. Progress is tracked per platform (`docs/progress/`). The shared
 packages build for Windows and macOS (DESIGN.md §3). Package 0.9.24 is
 installed; its full integration suite passes. Next for Windows and macOS:
-the design, #69 (needs the user's approval). Linux continues below.
+the design, #69, is merged (PR #99); platform work follows it. Linux
+continues below.
 
 **Issue run of 2026-11-28 done.** The open PRs #29 and #33 were merged,
 and every open issue was fixed and merged: #16, #31, #30, #19, #18, #36,
@@ -80,12 +81,16 @@ that order, before the Windows and macOS design (#69).
 | #68b portable `control` (Transport interface; SCM_RIGHTS and peer credentials in `_linux.go`), `client`, `cmd/vpncell`, `cmd/vpncell-native`; package 0.9.23, itest pass | `chore/portable-control` | [#78](https://github.com/gallbotond/vpncell/pull/78) | merged |
 | #68c portable `socks` (`Dialer` injected; netns parts in `socks_linux.go`); #68d needs no split (no portable package imports `platform` or `session`); package 0.9.24, itest pass | `chore/portable-socks` | [#79](https://github.com/gallbotond/vpncell/pull/79) | merged |
 | Post-merge review of #74–#79: root-owner check on macOS too (`stat_unix.go`), `t.Fatal` off the test goroutine, DNS test server start race, one CI package list, AGENTS.md order of work. Deferred to #69: native tests on Windows/macOS, Windows errno mapping in `socks` | `fix/review-groundwork` | [#80](https://github.com/gallbotond/vpncell/pull/80) | merged |
+| #69 spike: userspace WireGuard + gVisor stack per profile behind the unchanged `internal/socks` (own module `test/spikes/wgnetstack`; overlap, no cross-talk, fail closed, no host access, real UDP); passes on ubuntu, windows and macOS runners (`spike-wgnetstack` workflow, not required). Design: #99 (approved 2026-11-29) | `chore/spike-wg-netstack` | [#98](https://github.com/gallbotond/vpncell/pull/98) | merged |
+| #69/#70 design: Windows via WSL2 (relay `vpncell-native-wsl.exe`), macOS userspace stack + SOCKS, packaging plan (DESIGN.md §17, decisions §17.13, DECISIONS.md "Supported platform"); approved 2026-11-29, review fixes af802c5 | `docs/design-windows-macos` | [#99](https://github.com/gallbotond/vpncell/pull/99) | merged |
 
 ## Next backends: planning (2026-11-28)
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | test lab plan and shopping list for #58–#64 | `chore/backend-test-lab-plan` | [#66](https://github.com/gallbotond/vpncell/pull/66) | merged |
+| Lab setup for the OpenConnect and IKEv2 layers (#82–#97): `test/scripts/lab-setup.sh` (and `--check`) installs ocserv 1.6.0 with OIDC, Dex v2.45.1, openconnect 9.12's fake servers and an unpacked libreswan 5.2 under `/opt/vpncell-lab/`, pinned versions and checksums; host routes, rules, nftables, XFRM, DNS and running services unchanged (DESIGN.md §15.5). Open: Dex v2.46 needs Go 1.27; `libnss3-tools` for IK5 | `chore/lab-setup` | [#102](https://github.com/gallbotond/vpncell/pull/102) | merged |
+| Homelab VM `lab-idp` (#63, for OC9 #90): Debian 13 (`20261123-2671`), Keycloak 26.8.2 under a Podman quadlet, HTTPS with a lab CA, realm `vpncell-lab` with TOTP test user and OIDC client `ocserv` (PKCE, redirect URIs for OC9); checks and reboot pass, snapshot `clean-setup`. Notes: `test/lab/README.md`; values in `~/.config/vpncell-lab/lab-idp.env` | `chore/homelab-lab-idp` | [#103](https://github.com/gallbotond/vpncell/pull/103) | merged |
 
 ## New backends, layer 0 (2026-11-28)
 
@@ -663,7 +668,8 @@ have the ping fix; new ones do.
    status` now warns when NetworkManager's `sonrisa` and the vpncell
    profile use the same certificate (#19).
 10. **Homelab VMs for interop tests** (#63, DESIGN.md §15.5): `lab-idp`
-    (Keycloak; recommended), `cisco-asav` and `win-ikev2` (optional). Sizes
+    (Keycloak) exists since 2026-11-29 (`test/lab/README.md`); give it a
+    DHCP reservation. `cisco-asav` and `win-ikev2` (optional) remain. Sizes
     and sources are in the shopping list. Create them when convenient and
     keep their addresses and test accounts outside the repository. The
     gcloud vendor checks in #64 cost money; decide case by case.
