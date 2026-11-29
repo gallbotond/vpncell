@@ -27,8 +27,8 @@ as separate platform tracks.
 4. Then the platform tracks, in parallel: Linux issues, Windows, macOS.
    Packaging for Windows and macOS is #70.
 
-No Windows or macOS platform code before the #69 design (DESIGN.md §17)
-is merged to `main`.
+The #69 design (DESIGN.md §17) was merged to `main` on 2026-11-29
+(PR #99), so Windows and macOS platform code may start.
 
 ## All platforms
 
@@ -129,19 +129,53 @@ docs/progress/linux.md conflicts are expected; rebase after the other PR merges.
 
 ## Windows
 
-Placeholder. The design (DESIGN.md §17, #69) was approved on
-2026-11-29: Windows runs the Ubuntu package inside WSL2. No Windows
-platform code until that design is merged to `main`. Until then, Windows work is limited to keeping the portable
-packages building (CI `cross-compile`).
+The design (DESIGN.md §17, #69) was approved on 2026-11-29 and is
+merged to `main` (PR #99): Windows runs the Ubuntu package inside WSL2
+(§17.4). Windows platform code may be written now.
 
 - Progress: [docs/progress/windows.md](docs/progress/windows.md).
-- Test host, commands, shared resources and hard limits: to be defined with
-  #69 and #70. The test host is a Windows 11 VM on the homelab
-  (DESIGN.md §17.12), one agent at a time. Its tests use `free-vm`, so
-  the one-at-a-time lock on `free-vm` ("Parallel work") applies to the
-  Windows track too. Until its details are written here, do not use a
-  Windows host.
 - Branches: `feat/win-…`, `fix/win-…`. Label: `windows`.
+
+### Test host: `lab-win11`
+
+A Windows 11 VM on the homelab Proxmox (DESIGN.md §17.12). Details,
+rebuild steps and the env file: [test/lab/README.md](test/lab/README.md),
+"lab-win11".
+
+- Proxmox VMID 134, tag `vpncell-lab`, not started at boot. Windows 11
+  Pro 25H2, unactivated. WSL 3.0.5 in **mirrored** networking mode,
+  distro `Ubuntu-26.04`, user `vpncell` with passwordless sudo.
+- Reach it from the dev host with SSH (key only) as `vpncell`. The
+  address and the account are in `~/.config/vpncell-lab/lab-win11.env`,
+  never in the repository.
+- `test/lab/win11/win.sh` runs a PowerShell script on the VM;
+  `test/lab/win11/wsl.sh [user]` runs a bash script in the distro. Both
+  read the script from stdin.
+- Start and stop it on the Proxmox host (`LAB_WIN11_PVE_HOST` in the
+  env file): `qm start 134`, `qm shutdown 134`. Stop it when you are
+  done; it holds 12 GB RAM.
+
+### Shared resources
+
+- `lab-win11` is shared: one agent at a time, like `free-vm`. Its
+  tests use `free-vm`, so the one-at-a-time lock on `free-vm`
+  ("Parallel work") applies to the Windows track too.
+- The GitHub `windows-latest` runner (WSL2 in NAT mode) is disposable
+  and not shared.
+
+### Hard limits
+
+- On the Proxmox host, touch only VM 134: start, stop, snapshot, roll
+  back. Never change other VMs, the Proxmox host's network, firewall or
+  storage, or the ISO library.
+- Never delete the snapshot `clean-setup`. Name your own snapshots and
+  delete them when you are done.
+- Inside `lab-win11` and its distro you may install packages, change
+  `.wslconfig`, add distros, reboot, and roll back to `clean-setup`.
+  Record lasting changes in test/lab/README.md.
+- Never put the env file's values into code, logs, commits, PRs or test
+  fixtures.
+- The Linux hard limits still apply to the dev host.
 
 ## macOS
 

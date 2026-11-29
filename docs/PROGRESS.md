@@ -6,7 +6,7 @@ so parallel tracks do not conflict:
 | Track | File | State |
 |---|---|---|
 | Linux (Ubuntu 26.04, the shipped product) | [progress/linux.md](progress/linux.md) | released as `.deb`; build history, open items for the user |
-| Windows | [progress/windows.md](progress/windows.md) | design pending ([#69](https://github.com/gallbotond/vpncell/issues/69)) |
+| Windows | [progress/windows.md](progress/windows.md) | design approved (DESIGN.md §17.4, WSL2); test host `lab-win11` ready; no platform code yet |
 | macOS | [progress/macos.md](progress/macos.md) | design pending ([#69](https://github.com/gallbotond/vpncell/issues/69)) |
 
 Cross-platform work (CI, portable packages: #67, #68, #71) is recorded in

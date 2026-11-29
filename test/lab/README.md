@@ -232,3 +232,121 @@ login.
 - If the VM's address changes: issue a new server certificate from the lab
   CA for the new address, and change `KC_HOSTNAME` in the quadlet and
   `LAB_IDP_URL` in both env files.
+
+## lab-win11 (Windows 11 + WSL2)
+
+Test host of the Windows track (DESIGN.md §17.12; rules in AGENTS.md,
+"Windows"). It runs the Linux package inside WSL2 in mirrored networking
+mode, with a desktop Windows Firefox later. Created on 2026-11-29. One
+agent at a time.
+
+| Item | Value |
+|---|---|
+| Place | Proxmox homelab, VMID 134, tag `vpncell-lab`, not started at boot |
+| Size | 6 vCPU (`host`, `+nested-virt`), 12 GB RAM (no ballooning), 80 GB disk on ZFS, one virtio NIC on the LAN bridge |
+| Firmware | OVMF with Secure Boot (Microsoft keys enrolled), vTPM 2.0 |
+| Windows | Windows 11 Pro 25H2, build 26200.8037, from Microsoft's ISO `Win11_25H2_English_x64_v2.iso`. **Not activated**: it was installed with Microsoft's generic installation key, which only selects the edition. Activate it with your own key if you need to. |
+| WSL | WSL 3.0.5 (MSI from the `microsoft/WSL` GitHub release, Authenticode signature checked), kernel 6.18.58.1, `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` |
+| Distro | `Ubuntu-26.04` (26.04.1 LTS), systemd on, default user `vpncell` with passwordless sudo (`/etc/sudoers.d/90-vpncell-lab`) |
+| Address | DHCP on the LAN, IPv4 and IPv6. In mirrored mode the distro has the same addresses. A DHCP reservation keeps the env file valid. |
+| Login | Local admin `vpncell`. SSH (OpenSSH Server, PowerShell as the default shell) with the dev host's key only; the password is for the console |
+| Snapshot | `clean-setup`: state after the checks below |
+
+### How it was built
+
+The install is unattended, from two files in `test/lab/win11/`:
+
+- `autounattend.xml.in`: wipes disk 0, installs Windows 11 Pro, skips
+  OOBE, creates the local admin `vpncell` and signs in once.
+  `__PASSWORD__` is replaced with the generated password at build time.
+- `lab-setup.ps1`: runs at first logon. Installs the virtio guest tools
+  and QEMU guest agent, OpenSSH Server with the dev host's key in
+  `administrators_authorized_keys`, allows SSH from the local subnet only
+  (any network profile; the LAN comes up as Public), allows ping, turns
+  off sleep, and enables the `Microsoft-Windows-Subsystem-Linux` and
+  `VirtualMachinePlatform` features. Then it reboots.
+
+Steps on the Proxmox host:
+
+1. Make a build directory with `autounattend.xml` (password filled in),
+   `lab-setup.ps1`, `authorized_keys` (the dev host's public key), and
+   a `$WinPEDriver$` directory with `vioscsi\w11\amd64` and
+   `NetKVM\w11\amd64` from the virtio-win ISO. Setup loads drivers from
+   that directory by itself.
+2. `genisoimage -J -r -V UNATTEND -o lab-win11-unattend.iso <dir>`.
+3. `qm create` with the settings in the table, the Windows ISO on `ide2`,
+   the unattend ISO on `ide0`, the virtio-win ISO on `ide3`, boot order
+   `ide2;scsi0`. Start it and send Enter a few times (`qm sendkey 134
+   ret`) to get past "Press any key to boot from CD".
+4. After the first logon script, over SSH:
+   - WSL: the inbox `wsl.exe --install` does not work over SSH. Install
+     the x64 MSI from the latest `microsoft/WSL` release with `msiexec
+     /i … /qn` after checking its signature.
+   - `.wslconfig` with `networkingMode=mirrored`, then `wsl --install -d
+     Ubuntu-26.04 --web-download --no-launch`.
+   - As root in the distro: user `vpncell`, sudoers file, and
+     `[user] default=vpncell` in `/etc/wsl.conf`.
+5. Shut down, remove the three CD drives, boot order `scsi0`, delete the
+   unattend ISO and build directory (they hold the password), take the
+   snapshot `clean-setup`.
+
+### Env file on the dev host
+
+`~/.config/vpncell-lab/lab-win11.env` (mode 0600):
+
+| Key | Meaning |
+|---|---|
+| `LAB_WIN11_PVE_HOST` | Proxmox host that runs the VM (SSH as root, key auth) |
+| `LAB_WIN11_VMID` | Proxmox VMID |
+| `LAB_WIN11_NAME` | Proxmox VM name |
+| `LAB_WIN11_ADDR` | IPv4 address on the LAN |
+| `LAB_WIN11_USER`, `LAB_WIN11_PASSWORD` | Local admin account |
+| `LAB_WIN11_SSH_KEY` | Private key on the dev host for SSH |
+
+### Use it from the dev host
+
+```bash
+set -a; . ~/.config/vpncell-lab/lab-win11.env; set +a
+ssh "root@$LAB_WIN11_PVE_HOST" qm start "$LAB_WIN11_VMID"
+test/lab/win11/win.sh <<'PS'
+wsl.exe --version
+PS
+test/lab/win11/wsl.sh <<'SH'
+systemctl is-system-running; ip -br addr
+SH
+ssh "root@$LAB_WIN11_PVE_HOST" qm shutdown "$LAB_WIN11_VMID"
+```
+
+`win.sh` sends the PowerShell script over stdin, because sshd's
+PowerShell default shell mangles double quotes in a command-line
+argument. `wsl.sh` passes the bash script base64-encoded for the same
+reason (Windows PowerShell 5.1 and arguments to native programs). Set
+`WSL_UTF8=1` (the helper does) or `wsl.exe` prints UTF-16.
+
+### Checks done at creation
+
+- SSH with the key works; the VM boots from its disk, and SSH and the
+  distro answer within 15 s.
+- In the distro: systemd is PID 1 and `running`; `modprobe wireguard`
+  and `modprobe tun` work. The kernel config has `NET_NS`, `VETH`,
+  `NF_TABLES` built in and `WIREGUARD`, `TUN` as modules.
+  **`CONFIG_XFRM_INTERFACE` is not set** (kernel 6.18.58.1, x64), so the
+  IKEv2 backend cannot run in WSL2 here (DESIGN.md §17.6.1).
+- Mirrored mode: the distro's `eth0` has the VM's LAN IPv4 and global
+  IPv6 addresses; HTTPS over IPv4 and IPv6 works from the distro.
+  `/etc/resolv.conf` links to `/mnt/wsl/resolv.conf` (`10.255.255.254`,
+  DNS tunnelling).
+- `wsl.exe` prints "Nested virtualization is not supported on this
+  machine". That is about VMs inside WSL, not WSL2 itself, and does not
+  matter here.
+
+Not checked yet: kernel WireGuard handshake replies in mirrored mode (the
+first Windows spike, DESIGN.md §17.4 item 6), reaching `free-vm` over
+IPv6, Windows Firefox.
+
+### Change or rebuild
+
+- Take a named snapshot before a risky change; roll back with `qm
+  rollback 134 clean-setup`.
+- Windows Update may restart the VM. That is fine for a lab VM.
+- If the address changes, update `LAB_WIN11_ADDR` in the env file.
