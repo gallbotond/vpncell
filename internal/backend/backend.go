@@ -23,6 +23,10 @@ type Status struct {
 	PushedDNS     []netip.Addr
 	PushedSearch  []string
 	Present       bool // the tunnel interface exists in the namespace
+	// Terminal: the tunnel failed in a way that is not retried until the
+	// next `vpncell up` (OpenConnect: a hook failure, a refused login, a
+	// pin mismatch; DESIGN.md §4.5.3). The supervisor leaves it alone.
+	Terminal bool
 
 	// Why the tunnel is not (or was not) connected (issue #14). Set by
 	// backends that know; empty otherwise.

@@ -77,6 +77,7 @@ func (d *Daemon) registerExtensions() {
 	d.socks = sm
 	d.exts = append(d.exts, sm)
 	d.registerOpenVPN()
+	d.registerOpenConnect()
 }
 
 func (sm *socksManager) profileUp(p *profile.Profile, rt *rtProfile) {

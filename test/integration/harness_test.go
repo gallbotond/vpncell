@@ -172,7 +172,7 @@ func setup() error {
 	if !otherProfiles() {
 		sh("systemctl clean --what=fdstore vpncelld 2>/dev/null")
 	}
-	sh("systemctl stop 'vpncell-openvpn@t-*' 'vpncell-openvpn@vm-*' 2>/dev/null")
+	sh("systemctl stop 'vpncell-openvpn@t-*' 'vpncell-openvpn@vm-*' 'vpncell-openconnect@t-*' 'vpncell-openconnect@vm-*' 2>/dev/null")
 	sh(`for n in /run/netns/vpncell-t-* /run/netns/vpncell-vm-*; do [ -e "$n" ] && umount -l "$n"; rm -f "$n"; done; rm -rf /run/vpncell/profiles/t-* /run/vpncell/profiles/vm-*`)
 	sh("rm -f /etc/vpncell/profiles.d/t-*.toml /etc/vpncell/profiles.d/vm-*.toml; rm -rf /etc/vpncell/secrets/t-* /etc/vpncell/secrets/vm-*")
 	if out, err := sh("systemctl start vpncelld"); err != nil {
@@ -189,6 +189,9 @@ func setup() error {
 		}
 	}
 	if err := setupOpenVPNLab(); err != nil {
+		return err
+	}
+	if err := setupOpenConnectLab(); err != nil {
 		return err
 	}
 	if useVM {
@@ -411,7 +414,7 @@ func tunnelIf(t testing.TB, profile string) string {
 		f := strings.Fields(line)
 		if len(f) > 1 {
 			n := strings.TrimSuffix(strings.Split(f[1], "@")[0], ":")
-			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") {
+			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") || strings.HasPrefix(n, "vpnoc") {
 				return n
 			}
 		}

@@ -1,0 +1,47 @@
+[Unit]
+Description=vpncell OpenConnect tunnel for profile %i
+Documentation=https://github.com/gallbotond/vpncell
+After=network-online.target
+Wants=network-online.target
+# Started and stopped by vpncelld; not part of vpncelld.service, so the
+# tunnel keeps running while the daemon restarts (DESIGN.md §4.5.3).
+# No start limit: RestartSteps below slows retries down instead.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@DAEMON@ oc-exec %i
+Restart=on-failure
+RestartSec=5s
+# 5 s, growing to 5 min between retries.
+RestartSteps=10
+RestartMaxDelaySec=5min
+# 2: login needed (no cookie, or the gateway refused it)
+# 3: login refused or not understood; 4: server certificate does not match;
+# 5: profile error. Never retried: a refused password retried could lock
+# the account, and a certificate mismatch could be an impostor.
+RestartPreventExitStatus=2 3 4 5
+# SIGTERM to oc-exec only; it forwards it to openconnect, which logs the
+# session off at the gateway.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+# oc-exec runs openconnect, which runs vpncell's hook (`vpncelld oc-hook
+# %i`); the hook moves the tun device into the profile namespace: it needs
+# CAP_NET_ADMIN and, for setns, CAP_SYS_ADMIN.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+DeviceAllow=/dev/vhost-net rw
+ProtectSystem=strict
+ReadWritePaths=/run/vpncell/profiles/%i
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+SyslogIdentifier=vpncell-openconnect@%i

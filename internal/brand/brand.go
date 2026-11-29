@@ -5,25 +5,29 @@ package brand
 import "os"
 
 const (
-	Name          = "vpncell"
-	Daemon        = "vpncelld"
-	Group         = "vpncell"
-	NativeHost    = "vpncell"
-	ExtensionID   = "vpncell@gallbotond.github.io"
-	EnvProfile    = "VPNCELL_PROFILE"
-	EnvSession    = "VPNCELL_SESSION"
-	NetnsPrefix   = "vpncell-"
-	WGIfPrefix    = "vpnwg"
-	TunIfPrefix   = "vpntun"
-	SessionSlice  = "vpncell-sessions.slice"
-	ScopePrefix   = "vpncell-s-"
-	OpenVPNUnit   = "vpncell-openvpn@"
-	DaemonUnit    = "vpncelld.service"
-	NftTable      = "vpncell"
-	DaemonBinary  = "/usr/sbin/vpncelld"
-	NativeBinary  = "/usr/lib/vpncell/vpncell-native"
-	SystemNMHDir  = "/usr/lib/mozilla/native-messaging-hosts"
-	ProtocolMajor = 1
+	Name         = "vpncell"
+	Daemon       = "vpncelld"
+	Group        = "vpncell"
+	NativeHost   = "vpncell"
+	ExtensionID  = "vpncell@gallbotond.github.io"
+	EnvProfile   = "VPNCELL_PROFILE"
+	EnvSession   = "VPNCELL_SESSION"
+	NetnsPrefix  = "vpncell-"
+	WGIfPrefix   = "vpnwg"
+	TunIfPrefix  = "vpntun"
+	OcIfPrefix   = "vpnoc"
+	SessionSlice = "vpncell-sessions.slice"
+	ScopePrefix  = "vpncell-s-"
+	OpenVPNUnit  = "vpncell-openvpn@"
+	// OpenConnectUnit is the templated unit of the OpenConnect backend
+	// (DESIGN.md §4.5.3).
+	OpenConnectUnit = "vpncell-openconnect@"
+	DaemonUnit      = "vpncelld.service"
+	NftTable        = "vpncell"
+	DaemonBinary    = "/usr/sbin/vpncelld"
+	NativeBinary    = "/usr/lib/vpncell/vpncell-native"
+	SystemNMHDir    = "/usr/lib/mozilla/native-messaging-hosts"
+	ProtocolMajor   = 1
 )
 
 func env(key, def string) string {

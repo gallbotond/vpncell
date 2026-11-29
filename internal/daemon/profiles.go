@@ -328,7 +328,7 @@ func (d *Daemon) supervise() {
 				continue
 			}
 			st := d.refreshStatus(p, rt)
-			if !st.Present || !netns.Exists(n) {
+			if !st.Terminal && (!st.Present || !netns.Exists(n)) {
 				rt.mu.Lock()
 				due := time.Now().After(rt.retryAt)
 				rt.mu.Unlock()
@@ -536,7 +536,7 @@ func removeHostLinks(log *slog.Logger) {
 	}
 	for _, l := range links {
 		n := l.Attrs().Name
-		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) {
+		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) || strings.HasPrefix(n, brand.OcIfPrefix) {
 			log.Info("removing stale host link", "link", n)
 			netlink.LinkDel(l)
 		}

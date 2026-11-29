@@ -38,6 +38,7 @@ Profiles:
 
 Administration (root):
   import [options] <name> <wg.conf|file.ovpn>
+  import <name> --openconnect URL [options]  (see README "OpenConnect profiles")
   remove [--force|--kill] <profile> take a profile down and delete its files
   reload                            re-read /etc/vpncell/profiles.d
 
@@ -254,14 +255,21 @@ func cmdUpDown(op string, args []string) error {
 		// Another connection with the same identity (issue #19).
 		printWarnings(os.Stderr, r.Status[0].Warnings, "")
 	}
-	if op == "up" && len(r.Status) == 1 && r.Status[0].Backend == "openvpn" && r.Status[0].State != "up" {
-		// The daemon waited 20 s for OpenVPN to connect, without success.
+	if op == "up" && len(r.Status) == 1 && (r.Status[0].Backend == "openvpn" || r.Status[0].Backend == "openconnect") && r.Status[0].State != "up" {
+		// The daemon waited 20 s for OpenVPN or OpenConnect to connect,
+		// without success.
 		// (WireGuard has no connection step: it is "connecting" until the
 		// first handshake, which needs traffic.)
 		s := r.Status[0]
-		fmt.Printf("profile %s is not connected yet; vpncell keeps trying in the background\n", s.Name)
+		if s.Backend == "openconnect" && strings.HasPrefix(s.State, "failed") {
+			// Not retried (DESIGN.md §4.5.3): a refused login, a pin
+			// mismatch, a hook failure.
+			fmt.Printf("profile %s did not connect; vpncell does not retry this failure\n", s.Name)
+		} else {
+			fmt.Printf("profile %s is not connected yet; vpncell keeps trying in the background\n", s.Name)
+		}
 		fmt.Printf("  state:          %s\n", stateLine(s))
-		if s.Reason == "" && strings.HasPrefix(s.State, "connecting") {
+		if s.Reason == "" && strings.HasPrefix(s.State, "connecting") && s.Backend == "openvpn" {
 			fmt.Println("  no attempt has failed yet (OpenVPN gives up on a TLS handshake after 60 s)")
 		}
 		printReason(os.Stdout, s, "  ")
@@ -518,26 +526,34 @@ func cmdImport(args []string) error {
 	replace := fs.Bool("replace", false, "replace an existing profile's config (it must be down); its settings are kept unless a flag says otherwise")
 	tlsAuth := fs.Bool("tls-auth", false, "OpenVPN: use the config's tls-crypt key as tls-auth with key-direction 1 (only for servers that use tls-auth; README \"OpenVPN profiles\")")
 	fromNM := fs.Bool("from-nm", false, "import from a NetworkManager connection: --from-nm <connection> <name>; without arguments, list them")
-	if err := fs.Parse(args); err != nil {
+	oc := addOCFlags(fs)
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
-	if *fromNM && fs.NArg() == 0 {
+	if *fromNM && len(pos) == 0 {
 		return listNM()
 	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: sudo vpncell import [--user u] [--group g] [--auth-file f] [--autostart a] [--replace] [--tls-auth] <name> <wg.conf|file.ovpn>\n       sudo vpncell import --from-nm [options] [<connection> <name>]")
+	if oc.url != "" {
+		if len(pos) != 1 || *fromNM || *authFile != "" || *tlsAuth {
+			return fmt.Errorf("usage: sudo vpncell import NAME --openconnect URL [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U] [--password-file F] [--no-dtls] [--reconnect-timeout S] [--user u] [--group g] [--autostart a] [--replace]")
+		}
+	} else if oc.used() {
+		return fmt.Errorf("--servercert, --login-user, --password-file and the other OpenConnect options need --openconnect URL")
+	} else if len(pos) != 2 {
+		return fmt.Errorf("usage: sudo vpncell import [--user u] [--group g] [--auth-file f] [--autostart a] [--replace] [--tls-auth] <name> <wg.conf|file.ovpn>\n       sudo vpncell import NAME --openconnect URL [options]\n       sudo vpncell import --from-nm [options] [<connection> <name>]")
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("import needs root: sudo vpncell import ...")
 	}
-	var (
-		req *control.ImportRequest
-		err error
-	)
-	if *fromNM {
-		req, err = buildImportNM(fs.Arg(1), fs.Arg(0), *authFile, *tlsAuth)
-	} else {
-		req, err = buildImport(fs.Arg(0), fs.Arg(1), *authFile, *tlsAuth)
+	var req *control.ImportRequest
+	switch {
+	case oc.url != "":
+		req, err = oc.build(pos[0])
+	case *fromNM:
+		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth)
+	default:
+		req, err = buildImport(pos[0], pos[1], *authFile, *tlsAuth)
 	}
 	if err != nil {
 		return err

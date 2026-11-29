@@ -1,6 +1,7 @@
 // vpncelld is the privileged vpncell daemon. The same binary has internal
 // modes for work that must happen between fork and exec or outside the
-// daemon process: session-helper, session-exec and ovpn-hook.
+// daemon process: session-helper, session-exec, ovpn-hook, oc-exec and
+// oc-hook.
 package main
 
 import (
@@ -35,6 +36,10 @@ func main() {
 			os.Exit(session.RunExec(os.Args[2:]))
 		case "ovpn-hook":
 			os.Exit(runOVPNHook(os.Args[2:]))
+		case "oc-exec":
+			os.Exit(runOCExec(os.Args[2:]))
+		case "oc-hook":
+			os.Exit(runOCHook(os.Args[2:]))
 		case "teardown":
 			// Used by the package's prerm on removal.
 			log := slog.New(daemon.NewJournalHandler(os.Stderr, slog.LevelInfo))
