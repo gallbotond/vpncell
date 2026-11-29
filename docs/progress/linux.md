@@ -11,7 +11,8 @@ test` and a Windows/macOS cross-compile check on every PR; `main` requires
 them. Progress is tracked per platform (`docs/progress/`). The shared
 packages build for Windows and macOS (DESIGN.md §3). Package 0.9.24 is
 installed; its full integration suite passes. Next for Windows and macOS:
-the design, #69 (needs the user's approval). Linux continues below.
+the design, #69, is merged (PR #99); platform work follows it. Linux
+continues below.
 
 **Issue run of 2026-11-28 done.** The open PRs #29 and #33 were merged,
 and every open issue was fixed and merged: #16, #31, #30, #19, #18, #36,
@@ -80,7 +81,8 @@ that order, before the Windows and macOS design (#69).
 | #68b portable `control` (Transport interface; SCM_RIGHTS and peer credentials in `_linux.go`), `client`, `cmd/vpncell`, `cmd/vpncell-native`; package 0.9.23, itest pass | `chore/portable-control` | [#78](https://github.com/gallbotond/vpncell/pull/78) | merged |
 | #68c portable `socks` (`Dialer` injected; netns parts in `socks_linux.go`); #68d needs no split (no portable package imports `platform` or `session`); package 0.9.24, itest pass | `chore/portable-socks` | [#79](https://github.com/gallbotond/vpncell/pull/79) | merged |
 | Post-merge review of #74–#79: root-owner check on macOS too (`stat_unix.go`), `t.Fatal` off the test goroutine, DNS test server start race, one CI package list, AGENTS.md order of work. Deferred to #69: native tests on Windows/macOS, Windows errno mapping in `socks` | `fix/review-groundwork` | [#80](https://github.com/gallbotond/vpncell/pull/80) | merged |
-| #69 spike: userspace WireGuard + gVisor stack per profile behind the unchanged `internal/socks` (own module `test/spikes/wgnetstack`; overlap, no cross-talk, fail closed, no host access, real UDP); passes on ubuntu, windows and macOS runners (`spike-wgnetstack` workflow, not required). Design proposal: #99 (not merged, needs approval) | `chore/spike-wg-netstack` | [#98](https://github.com/gallbotond/vpncell/pull/98) | merged |
+| #69 spike: userspace WireGuard + gVisor stack per profile behind the unchanged `internal/socks` (own module `test/spikes/wgnetstack`; overlap, no cross-talk, fail closed, no host access, real UDP); passes on ubuntu, windows and macOS runners (`spike-wgnetstack` workflow, not required). Design: #99 (approved 2026-11-29) | `chore/spike-wg-netstack` | [#98](https://github.com/gallbotond/vpncell/pull/98) | merged |
+| #69/#70 design: Windows via WSL2 (relay `vpncell-native-wsl.exe`), macOS userspace stack + SOCKS, packaging plan (DESIGN.md §17, decisions §17.13, DECISIONS.md "Supported platform"); approved 2026-11-29, review fixes af802c5 | `docs/design-windows-macos` | [#99](https://github.com/gallbotond/vpncell/pull/99) | merged |
 
 ## Next backends: planning (2026-11-28)
 
