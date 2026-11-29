@@ -13,7 +13,6 @@ cmd=${1:?up|down}; dir=${2:?work dir}
 S=vcspike-ocsrv H=vcspike-ochost P=vcspike-ocprof
 
 down() {
-  [ -f "$dir/ocserv.pid" ] && kill "$(cat "$dir/ocserv.pid")" 2>/dev/null || true
   for n in $S $H $P; do ip netns pids $n 2>/dev/null | xargs -r kill 2>/dev/null || true; done
   sleep 0.5
   for n in $S $H $P; do ip netns del $n 2>/dev/null || true; done
@@ -85,6 +84,7 @@ deny-roaming = false
 rekey-time = 172800
 rekey-method = ssl
 use-occtl = true
+use-utmp = false
 pid-file = $dir/ocserv.pid
 device = vpns
 predictable-ips = true

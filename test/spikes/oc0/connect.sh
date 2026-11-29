@@ -9,6 +9,7 @@ dir=$1 auth=$2; shift 2
 val() { sed -n "s/^$1='\([^']*\)'\$/\1/p" "$auth"; }
 CONNECT_URL=$(val CONNECT_URL) FINGERPRINT=$(val FINGERPRINT) RESOLVE=$(val RESOLVE)
 [ -n "$CONNECT_URL" ] && [ -n "$FINGERPRINT" ] && [ -n "$RESOLVE" ] || { echo "no CONNECT_URL/FINGERPRINT/RESOLVE in $auth" >&2; exit 1; }
+umask 077  # oc.log and hook.log (the whole hook environment) stay 0600
 rm -f "$dir/hook.log" "$dir/oc.log" "$dir/oc.rc"
 cp "$(dirname "$0")/hook.sh" "$dir/hook.sh"
 export OC_SPIKE_LOG=$dir/hook.log
