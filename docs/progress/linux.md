@@ -223,7 +223,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 | #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#104](https://github.com/gallbotond/vpncell/pull/104) | merged |
 | #92 IK1: strongSwan lab responder (`AddStrongSwan`, `StartCharon`), self-test `TestLabStrongSwan` | `chore/ik1-strongswan-lab` | [#105](https://github.com/gallbotond/vpncell/pull/105) | merged |
 | Review follow-ups for #104 and #105: CA pin negative tests, `CheckNetns`, larger `HostState` | `fix/lab-review-followups` | [#106](https://github.com/gallbotond/vpncell/pull/106) | merged |
-| Decisions before OC2: `Recommends: openconnect` (4.5.11 item 8), the IK2 loopback relay (4.6.10 item 6, open item 12) | `chore/record-oc2-ik2-decisions` | [#PRNUM](https://github.com/gallbotond/vpncell/pull/PRNUM) | merged |
+| Decisions before OC2: `Recommends: openconnect` (4.5.11 item 8), the IK2 loopback relay (4.6.10 item 6, open item 12) | `chore/record-oc2-ik2-decisions` | [#108](https://github.com/gallbotond/vpncell/pull/108) | merged |
 
 ### #82 OC1 (test lab only)
 
