@@ -1,7 +1,8 @@
 # Test lab
 
 This directory holds the Go helpers for the integration tests' local lab
-(`lab.go`, `openvpn.go`, `ocserv.go`, `forward.go`, `hoststate.go`). This
+(`lab.go`, `openvpn.go`, `ocserv.go`, `strongswan.go`, `forward.go`,
+`hoststate.go`). This
 file also records the homelab VMs that the interop tests use (DESIGN.md
 §15.5, #63). Nothing in `make itest` depends on them.
 
@@ -21,6 +22,7 @@ the repository.
 | `AddWireGuard` | kernel WireGuard; the device is created in the host namespace and moved into the lab namespace | `127.0.0.1:51900+index` (UDP) | 1–6 |
 | `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
+| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500, from the lab namespace `vclab-<name>-h` only (not from the host yet) | 31 |
 
 `Lab.Remove(name)` stops one server and deletes its namespace;
 `Lab.Close` stops all of them; `Cleanup` removes what an aborted run left
@@ -75,6 +77,63 @@ the same before, while the server runs, and after `Remove`.
 Addresses, accounts and secrets are never in the repository. Each VM has an
 env file on the dev host under `~/.config/vpncell-lab/` (folder mode 0700,
 file mode 0600), and a root-only copy on the VM itself.
+
+### strongSwan (`AddStrongSwan`)
+
+IKEv2 responder for the IKEv2 backend (DESIGN.md §4.6, layer IK1):
+
+- Two lab namespaces per server: `vclab-<name>` (the responder and the
+  services) and `vclab-<name>-h`, the "host side" where a client's charon
+  runs (it stands in for the host namespace, as in the IK0 spike). A veth
+  pair `ike0` joins them: responder `198.51.100.1/24`, host side
+  `198.51.100.2/24`. IPv4 only. The responder's namespace has a route to
+  the pool via the host side (charon installs no routes).
+- `StartCharon(ns, dir, name, port, portNATT)` runs `/usr/sbin/charon-systemd`
+  (strongSwan 6.0.4) with `ip netns exec` and `STRONGSWAN_CONF` pointing
+  to its own `strongswan.conf` in `dir`: the configuration of DESIGN.md
+  §4.6.3 (explicit plugin list without `resolve`, `install_routes = no`,
+  `install_virtual_ip = no`, `routing_table = 0`, `updown.dns_handler =
+  yes`), its own vici socket and log file in `dir`, no journal. It writes
+  no pid file and uses nothing under the default piddir (`/run`);
+  the lab writes `<name>.pid` itself. It refuses a namespace that is not a
+  lab namespace. The responder uses UDP 500/4500 in its namespace; the
+  client's charon (the self-test's) uses random ports.
+  **Never run `charon-systemd` any other way**, not even with
+  `--version`: it ignores its arguments and starts a charon with
+  `/etc/strongswan.conf` in the calling namespace (on the host: `ip rule
+  … lookup 220`, UDP 500/4500, `resolve`, `xfrm_acq_expires`). Use
+  `dpkg-query -W charon-systemd` for the version.
+- `strongswan*.service` and `ipsec.service` stay masked; the self-test
+  checks it before and after.
+- Certificates, generated at runtime (ECDSA P-256, identities as DNS
+  SANs): a CA, the gateway's `gw.<name>.lab.test` and the client's
+  `client.<name>.lab.test`. The client's files are in `clients/<name>/`
+  (`ca.pem`, `client.pem`, `client.key`). The responder pins the CA for
+  its connection with `remote.cacerts`, as vpncell's client will.
+- Virtual IPv4 pool `10.203.<index>.0/24`; DNS `10.99.0.53` through the
+  configuration payload; full tunnel (`local_ts = 0.0.0.0/0`).
+- `Server.Responder` is the responder's charon (vici `Call`), for tests
+  that read its SAs.
+
+Self-test: `make itest RUN='^TestLabStrongSwan$' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
+VPNCELL_TEST_VM=0'` (`test/integration/lab_strongswan_test.go`). A client
+charon in the host side creates an XFRM interface with an `if_id`, moves it
+into a third lab namespace (the profile stand-in), loads the client
+certificate and the pinned CA over vici and initiates. The test checks: a
+virtual IP from the pool and the default route on the interface (set by
+the client's `updown` hook), `PLUTO_DNS4_1=10.99.0.53` in the hook,
+`http://10.99.0.10/` answered by this server from the virtual IP, DNS
+`web.lab.test` through the tunnel; ESP SAs in the responder's and the host
+side's namespaces, every host-side policy with the interface's `if_id`
+apart from charon's socket policies, nothing in the profile namespace, no
+`ip rule … lookup 220`; both charons outside the host namespace; no
+`/run/charon*` files; and `HostState` the same before, during and after.
+
+Not covered yet: reaching the responder from the real host namespace,
+where vpncell's charon runs in IK2 (#93). The lab has no veth into the
+host namespace (it would add routes), and a host-loopback forwarder like
+ocserv's needs UDP encapsulation (NAT-T) for ESP. IK2 decides; see
+`docs/progress/linux.md`.
 
 ## lab-idp (Keycloak)
 

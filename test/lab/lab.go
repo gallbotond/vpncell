@@ -41,7 +41,7 @@ const NetnsPrefix = "vclab-"
 // Server is one lab VPN server.
 type Server struct {
 	Name     string
-	Kind     string // "wireguard" | "openvpn" | "ocserv"
+	Kind     string // "wireguard" | "openvpn" | "ocserv" | "strongswan"
 	Index    int
 	Port     int
 	SvcIP    netip.Addr // server-specific service address 10.99.0.(100+i)
@@ -64,6 +64,19 @@ type Server struct {
 	Password     string
 	PasswordFile string
 
+	// strongSwan (IKEv2) servers: Gateway is the responder's IKE address
+	// (IKEServerAddr), reached from HostSideNS (full namespace name), the
+	// lab namespace where a client's charon runs. Pool4 is the virtual IP
+	// pool; ServerID and ClientID the certificate identities; ClientDir
+	// holds ca.pem, client.pem and client.key. Responder is the
+	// responder's charon (vici).
+	HostSideNS string
+	Pool4      netip.Prefix
+	ServerID   string
+	ClientID   string
+	ClientDir  string
+	Responder  *Charon
+
 	lab       *Lab
 	listeners []net.Listener
 	udp       []net.PacketConn
@@ -71,6 +84,8 @@ type Server struct {
 	ovpn      *os.Process
 	procs     []*proc
 	fwd       []*forwarder
+	charons   []*Charon
+	extraNS   []string // more lab namespaces (short names) of this server
 }
 
 // proc is a server process the lab started and stops in Close.
@@ -395,6 +410,9 @@ func (s *Server) close() {
 	for _, p := range s.procs {
 		p.stop()
 	}
+	for _, c := range s.charons {
+		c.Stop()
+	}
 	for _, f := range s.stop {
 		f()
 	}
@@ -407,6 +425,10 @@ func (s *Server) close() {
 	if s.ovpn != nil {
 		s.ovpn.Kill()
 		s.ovpn.Wait()
+	}
+	for _, n := range s.extraNS {
+		killNS(n)
+		deleteNS(n)
 	}
 	killNS(s.Name)
 	deleteNS(s.Name)

@@ -1,0 +1,310 @@
+//go:build integration
+
+package integration
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gallbotond/vpncell/test/lab"
+	"github.com/miekg/dns"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+// ikHook is the client's updown script in TestLabStrongSwan (as in the IK0
+// spike): it logs charon's PLUTO_* variables and configures the virtual
+// IP, MTU and default route on the XFRM interface in the profile
+// namespace.
+const ikHook = `#!/bin/sh
+ns=$1 dev=$2 log=$3
+{ echo "=== $PLUTO_VERB"; env | grep -E '^PLUTO_' | sort; } >> "$log"
+case "$PLUTO_VERB" in
+up-client)
+  ip -n "$ns" link set "$dev" mtu 1400 up
+  for v in $(env | sed -n 's/^PLUTO_MY_SOURCEIP4_[0-9]*=//p'); do
+    ip -n "$ns" addr replace "$v/32" dev "$dev"
+  done
+  ip -n "$ns" route replace default dev "$dev"
+  ;;
+esac
+exit 0
+`
+
+var (
+	ifIDRE      = regexp.MustCompile(`if_id 0x([0-9a-f]+)`)
+	policyStart = regexp.MustCompile(`(?m)^src `)
+)
+
+func nsOut(t *testing.T, ns string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("ip", append([]string{"netns", "exec", ns}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s in %s: %v\n%s", strings.Join(args, " "), ns, err, out)
+	}
+	return string(out)
+}
+
+// strongswanUnitsMasked fails the test unless the system strongSwan units
+// are masked (DESIGN.md §4.6.4; lab-setup.sh masks them).
+func strongswanUnitsMasked(t *testing.T) {
+	t.Helper()
+	for _, u := range []string{"strongswan.service", "strongswan-starter.service", "strongswan-swanctl.service", "ipsec.service"} {
+		out, _ := exec.Command("systemctl", "is-enabled", u).Output()
+		if s := strings.TrimSpace(string(out)); s != "masked" {
+			t.Errorf("%s is %q, not masked", u, s)
+		}
+		if exec.Command("systemctl", "is-active", "--quiet", u).Run() == nil {
+			t.Errorf("%s is active", u)
+		}
+	}
+}
+
+// runCharonFiles lists files in /run that a charon with default paths
+// would create (pid file, vici and stroke sockets).
+func runCharonFiles() []string {
+	var f []string
+	for _, g := range []string{"/run/charon*", "/run/strongswan*", "/run/starter*", "/var/run/charon*"} {
+		m, _ := filepath.Glob(g)
+		f = append(f, m...)
+	}
+	return f
+}
+
+// TestLabStrongSwan is the IK1 harness self-test (#92, DESIGN.md §4.6.9):
+// a client charon in the responder's host-side lab namespace connects with
+// the test client certificate (CA pinned), its XFRM interface in a profile
+// namespace gets a virtual IP and the pushed DNS server, and reaches the
+// lab responder's services. The SAs and policies are only in lab
+// namespaces; the host's routes, rules, nftables, XFRM state and policies
+// and DNS are the same before, during and after.
+func TestLabStrongSwan(t *testing.T) {
+	strongswanUnitsMasked(t)
+	before, err := lab.HostState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runBefore := runCharonFiles()
+	const name, index = "ik1", 31
+	const prof = "ik1-p" // profile namespace stand-in: lo + the XFRM interface
+	const ifname = "vclabik0"
+	const ifID = 0x6c610000 + index
+	s, err := theLab.AddStrongSwan(name, index)
+	if err != nil {
+		theLab.Remove(name)
+		t.Fatal(err)
+	}
+	removed := false
+	defer func() {
+		lab.DeleteNamespace(prof)
+		if !removed {
+			theLab.Remove(name)
+		}
+	}()
+	if err := lab.CreateNamespace(prof); err != nil {
+		t.Fatal(err)
+	}
+	profNS := lab.NetnsPrefix + prof
+	srvNS := lab.NetnsPrefix + name
+	// Never run CharonBin to ask for its version: it has no --version
+	// and would start a charon in the host namespace (lab.CharonBin).
+	out, _ := exec.Command("dpkg-query", "-W", "-f", "${Version}", "charon-systemd").Output()
+	t.Logf("responder %s (charon-systemd %s) on %s, pool %s, CA %s/ca.pem", name, out, s.Gateway, s.Pool4, s.ClientDir)
+
+	// The XFRM interface: created in the host side, moved into the profile
+	// namespace before any SA exists (DESIGN.md §4.6.2).
+	err = lab.InNS(name+"-h", func() error {
+		l := &netlink.Xfrmi{LinkAttrs: netlink.LinkAttrs{Name: ifname}, Ifid: ifID}
+		if err := netlink.LinkAdd(l); err != nil {
+			return err
+		}
+		fd, err := unix.Open("/run/netns/"+profNS, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(fd)
+		return netlink.LinkSetNsFd(l, fd)
+	})
+	if err != nil {
+		t.Fatalf("XFRM interface: %v", err)
+	}
+
+	// The client: charon in the host side, random IKE ports, the CA pinned
+	// for this connection (remote.cacerts), certificate inline.
+	dir := t.TempDir()
+	os.Chmod(dir, 0o700)
+	read := func(f string) string {
+		b, err := os.ReadFile(filepath.Join(s.ClientDir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	hook := filepath.Join(dir, "hook.sh")
+	hookLog := filepath.Join(dir, "hook.log")
+	if err := os.WriteFile(hook, []byte(ikHook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cli, err := lab.StartCharon(s.HostSideNS, dir, "client", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Stop()
+	must := func(m *lab.ViciMessage, err error) *lab.ViciMessage {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	call := func(c *lab.Charon, cmd string, kv ...any) *lab.ViciMessage {
+		t.Helper()
+		return must(c.Call(cmd, must(lab.Msg(kv...))))
+	}
+	call(cli, "load-key", "type", "ecdsa", "data", read("client.key"))
+	call(cli, "load-conn", "lab", must(lab.Msg(
+		"version", "2",
+		"remote_addrs", []string{s.Gateway},
+		"vips", []string{"0.0.0.0"},
+		"local", must(lab.Msg("auth", "pubkey", "id", s.ClientID, "certs", []string{read("client.pem")})),
+		"remote", must(lab.Msg("auth", "pubkey", "id", s.ServerID, "cacerts", []string{read("ca.pem")})),
+		"children", must(lab.Msg("lab", must(lab.Msg(
+			"remote_ts", []string{"0.0.0.0/0"},
+			"if_id_in", fmt.Sprint(ifID),
+			"if_id_out", fmt.Sprint(ifID),
+			"updown", fmt.Sprintf("%s %s %s %s", hook, profNS, ifname, hookLog),
+			"start_action", "none",
+		)))),
+	)))
+	call(cli, "initiate", "child", "lab", "ike", "lab", "timeout", "20000")
+
+	// Virtual IP and default route in the profile namespace.
+	var vip string
+	deadline := time.Now().Add(10 * time.Second)
+	for vip == "" && time.Now().Before(deadline) {
+		f := strings.Fields(nsOut(t, profNS, "ip", "-4", "-br", "addr", "show", "dev", ifname))
+		if len(f) >= 3 && strings.Contains(nsOut(t, profNS, "ip", "route", "show", "default"), "dev "+ifname) {
+			vip = strings.Split(f[2], "/")[0]
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if vip == "" {
+		log, _ := os.ReadFile(cli.LogPath())
+		t.Fatalf("no virtual IP on %s in %s\nclient log:\n%s", ifname, profNS, log)
+	}
+	if a := net.ParseIP(vip); a == nil || !s.Pool4.Contains(mustAddr(t, vip)) {
+		t.Errorf("virtual IP %s not in the pool %s", vip, s.Pool4)
+	}
+	hl, _ := os.ReadFile(hookLog)
+	if !strings.Contains(string(hl), "PLUTO_DNS4_1=10.99.0.53") {
+		t.Errorf("the updown hook got no DNS 10.99.0.53 from the configuration payload:\n%s", hl)
+	}
+	t.Logf("virtual IP %s on %s (if_id %#x) in %s; pushed DNS 10.99.0.53", vip, ifname, ifID, profNS)
+
+	// The profile namespace reaches the responder's services through the
+	// tunnel, from its virtual IP.
+	body := nsOut(t, profNS, "curl", "-sS", "-m", "10", "http://10.99.0.10/")
+	if !strings.Contains(body, "lab-server "+name) || !strings.Contains(body, "client "+vip) {
+		t.Errorf("http://10.99.0.10/ from %s: want lab-server %s, client %s; got:\n%s", profNS, name, vip, body)
+	}
+	var answer string
+	err = lab.InNS(prof, func() error {
+		m := new(dns.Msg)
+		m.SetQuestion("web.lab.test.", dns.TypeA)
+		r, _, err := (&dns.Client{Timeout: 5 * time.Second}).Exchange(m, "10.99.0.53:53")
+		if err != nil {
+			return err
+		}
+		for _, rr := range r.Answer {
+			if a, ok := rr.(*dns.A); ok {
+				answer = a.A.String()
+			}
+		}
+		return nil
+	})
+	if err != nil || answer != s.SvcIP.String() {
+		t.Errorf("DNS web.lab.test through the tunnel: %q, %v; want %s", answer, err, s.SvcIP)
+	}
+	t.Logf("from %s: http://10.99.0.10/ answered by lab-server %s, DNS web.lab.test = %s", profNS, name, answer)
+
+	// SAs and policies: in the responder's and the host side's namespaces
+	// only. The host side's policies all carry the interface's if_id,
+	// apart from charon's per-socket bypass policies (DESIGN.md §4.6.1).
+	for _, ns := range []string{srvNS, s.HostSideNS} {
+		st := nsOut(t, ns, "ip", "xfrm", "state")
+		if strings.Count(st, "proto esp") < 2 {
+			t.Errorf("%s: want the two ESP SAs, got:\n%s", ns, st)
+		}
+	}
+	pol := nsOut(t, s.HostSideNS, "ip", "xfrm", "policy")
+	n, sock := len(policyStart.FindAllStringIndex(pol, -1)), strings.Count(pol, "\tsocket ")
+	ids := ifIDRE.FindAllStringSubmatch(pol, -1)
+	if len(ids) != n-sock || n-sock == 0 {
+		t.Errorf("host side: %d policies, %d socket policies, %d with an if_id:\n%s", n, sock, len(ids), pol)
+	}
+	for _, m := range ids {
+		if m[1] != fmt.Sprintf("%x", ifID) {
+			t.Errorf("host side: policy with if_id 0x%s, want %#x", m[1], ifID)
+		}
+	}
+	if st := nsOut(t, profNS, "ip", "xfrm", "state") + nsOut(t, profNS, "ip", "xfrm", "policy"); strings.TrimSpace(st) != "" {
+		t.Errorf("XFRM state visible in the profile namespace:\n%s", st)
+	}
+	for _, out := range []string{nsOut(t, s.HostSideNS, "ip", "rule"), nsOut(t, srvNS, "ip", "rule")} {
+		if strings.Contains(out, "lookup 220") {
+			t.Errorf("charon added ip rule 220 (routing_table = 0 missing):\n%s", out)
+		}
+	}
+	t.Logf("SAs and policies only in %s and %s (%d policies with if_id %#x, %d socket policies)", srvNS, s.HostSideNS, n-sock, ifID, sock)
+
+	// The charons run in lab namespaces, with their files in the lab
+	// directories.
+	hostNS, _ := os.Readlink("/proc/1/ns/net")
+	for _, c := range []*lab.Charon{s.Responder, cli} {
+		ns, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", c.PID()))
+		if err != nil || ns == hostNS {
+			t.Errorf("charon %s (pid %d) not in a lab namespace: %q %v", c.Name, c.PID(), ns, err)
+		}
+	}
+	if d := lab.DiffState(before, mustHostState(t)); len(d) > 0 {
+		t.Errorf("the host namespace changed while the tunnel was up:\n%s", strings.Join(d, "\n"))
+	}
+
+	call(cli, "terminate", "ike", "lab", "timeout", "10000")
+	cli.Stop()
+	theLab.Remove(name)
+	removed = true
+	lab.DeleteNamespace(prof)
+	for _, ns := range []string{srvNS, s.HostSideNS, profNS} {
+		if _, err := os.Stat("/run/netns/" + ns); err == nil {
+			t.Errorf("%s still there", ns)
+		}
+	}
+	if after := runCharonFiles(); strings.Join(after, " ") != strings.Join(runBefore, " ") {
+		t.Errorf("charon files in /run: before %v, after %v", runBefore, after)
+	}
+	if d := lab.DiffState(before, mustHostState(t)); len(d) > 0 {
+		t.Errorf("the host namespace changed:\n%s", strings.Join(d, "\n"))
+	} else {
+		t.Logf("host namespace unchanged during and after: %s", strings.Join(lab.HostStateKeys(), ", "))
+	}
+	strongswanUnitsMasked(t)
+}
+
+func mustAddr(t *testing.T, s string) netip.Addr {
+	t.Helper()
+	a, err := netip.ParseAddr(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
