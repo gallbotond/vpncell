@@ -2654,16 +2654,20 @@ not change:
    docs recommend it, and `vpncell status` shows the mode and warns when
    a profile's endpoint is IPv6-only in NAT mode. Mirrored mode is
    supported and tested first (decision 2026-11-29); NAT mode follows.
-   - **Not verified: kernel WireGuard in mirrored mode.** WireGuard's
-     UDP socket is a kernel socket in the distro's network namespace
-     (§4.3 step 2). WSL's port tracker learns the distro's ports from
-     `bind()` calls (inferred from `GnsPortTracker.cpp`), so it may never
-     see this socket, and mirrored mode may deliver the handshake replies
+   - **Kernel WireGuard in mirrored mode: verified (2026-11-29).**
+     WireGuard's UDP socket is a kernel socket in the distro's network
+     namespace (§4.3 step 2). WSL's port tracker learns the distro's
+     ports from `bind()` calls (inferred from `GnsPortTracker.cpp`), so
+     there was a risk that mirrored mode delivers the handshake replies
      to Windows instead of the distro.
-   - The first spike on the Windows 11 VM checks this: does a kernel
-     WireGuard handshake reply reach the distro in mirrored mode? If not,
-     the fallback is NAT mode, or a WireGuard UDP socket opened from user
-     space with `bind()`, which the tracker sees (§17.13).
+   - The first spike (`test/spikes/wslwg`, on `lab-win11`: WSL 3.0.5,
+     kernel 6.18.58.1, Windows 11 25H2) shows it does not: with the
+     device created in the distro and moved into a test namespace, as
+     vpncelld does, the handshake with `free-vm` over IPv6 completes, the
+     replies arrive on the distro's `eth0`, and ping, HTTP and internet
+     exit (IPv4 and IPv6) work through the tunnel. In NAT mode the same
+     run sends nothing: the distro has no IPv6 route, as expected. The
+     user-space socket fallback is not needed.
 7. **Lifetime.** While Firefox runs, its native messaging relay holds the
    distro. A WSL terminal holds it too. Once neither is running, the
    distro stops and every profile goes down (fail closed: nothing listens
@@ -3249,10 +3253,10 @@ The user decided these on 2026-11-29:
    decided with that spike.
 5. **Ubuntu on WSL2 is a supported Linux variant:** the same 26.04
    package, with the WSL changes of §17.4. Mirrored networking mode is
-   supported and tested first; NAT mode follows. This depends on the
+   supported and tested first; NAT mode follows. This depended on the
    first Windows spike: a kernel WireGuard handshake reply must reach
-   the distro in mirrored mode (§17.4 item 6). If it does not, NAT mode
-   comes first, or WireGuard uses a UDP socket opened from user space.
+   the distro in mirrored mode (§17.4 item 6). The spike passed on
+   2026-11-29, so mirrored mode comes first, with kernel WireGuard.
 6. **Signing:** unsigned builds only, for now. The Apple Developer
    Program and a Windows certificate are a later decision (§17.11).
    Until then, Smart App Control blocks the unsigned relay `.exe`, so
@@ -3276,8 +3280,9 @@ Open items (to settle during implementation, not decisions):
   (no privileged range is documented) (§17.8).
 - System proxy fallback when the vpncell proxy fails (§17.10), on all
   three platforms.
-- WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
-  replies in mirrored mode (§17.4 item 6).
+- ~~WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
+  replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
+  the distro (`test/spikes/wslwg`).
 - WSL2: binary safety of the `wsl.exe` relay; interop blocking by hiding
   `/run/WSL`; whether a session can reach any Windows-side hvsocket
   listener (the vsock filter is defence in depth); whether mirrored mode

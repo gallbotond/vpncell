@@ -42,8 +42,9 @@ merged to `main`, no Windows or macOS platform code is written.
   native messaging relay. Windows programs outside WSL are not confined:
   `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
   get. Mirrored networking mode is supported and tested first; NAT mode
-  follows. Mirrored mode first depends on a spike: kernel WireGuard
-  handshake replies must reach the distro in that mode (§17.4 item 6).
+  follows. The spike behind mirrored mode first passed on 2026-11-29:
+  kernel WireGuard handshake replies reach the distro in that mode
+  (§17.4 item 6, `test/spikes/wslwg`).
 - **OpenConnect and IKEv2 off Linux** (§17.6.1): in WSL2, OpenConnect
   should work as on Linux (tun device; not tested). IKEv2 needs
   `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does not

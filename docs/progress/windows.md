@@ -12,9 +12,12 @@ merged on 2026-11-29.
 DECISIONS.md "Supported platform"). The spike behind it is
 `test/spikes/wgnetstack`. The test host `lab-win11` (Windows 11 + WSL2
 in mirrored mode, Proxmox VMID 134) is set up; AGENTS.md "Windows" has
-its rules and test/lab/README.md "lab-win11" its details. Next: the
-first spike on it, kernel WireGuard handshake replies in mirrored mode
-(DESIGN.md §17.4 item 6).
+its rules and test/lab/README.md "lab-win11" its details. The first
+spike passed: kernel WireGuard handshake replies reach the distro in
+mirrored mode (`test/spikes/wslwg`; DESIGN.md §17.4 item 6), so
+mirrored mode comes first with kernel WireGuard. Next: issues for the
+§17.4 work (WSL changes in `internal/platform`, the relay
+`vpncell-native-wsl.exe`, `vpncell windows-setup`); none exist yet.
 
 Found on `lab-win11` (WSL kernel 6.18.58.1, x64): `CONFIG_XFRM_INTERFACE`
 is not set, so IKEv2 does not run in WSL2 (DESIGN.md §17.6.1). WireGuard
@@ -25,3 +28,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #70 (test hosts) | `feat/win-test-vm` | [#107](https://github.com/gallbotond/vpncell/pull/107) | `lab-win11` test VM; AGENTS.md Windows rules; helpers `test/lab/win11/` |
+| §17.4 item 6 (first spike) | `feat/win-spike-mirrored-wg` | [#109](https://github.com/gallbotond/vpncell/pull/109) | kernel WireGuard in mirrored mode works; NAT mode has no IPv6 |
