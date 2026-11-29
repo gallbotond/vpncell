@@ -39,6 +39,11 @@ type Pushed struct {
 	// RoutesKnown: written by a hook that records routes (older hooks
 	// did not; their tunnels show no route information until reconnect).
 	RoutesKnown bool `json:"routes_known,omitempty"`
+	// OpenConnect: the gateway's split exclude routes and split DNS
+	// domains (reported only; DESIGN.md §4.5.4). RedirectGateway there
+	// means "no split include routes: the gateway tunnels everything".
+	Excluded []string `json:"excluded,omitempty"`
+	SplitDNS []string `json:"split_dns,omitempty"`
 }
 
 func runDir(p string) string     { return brand.ProfileRunDir(p) }

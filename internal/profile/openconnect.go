@@ -49,7 +49,7 @@ const (
 
 // supportedLogins are the login methods this build implements; the others
 // come with later layers (DESIGN.md §4.5.10).
-var supportedLogins = map[string]bool{LoginPasswordFile: true}
+var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true}
 
 // supportedProtocols: anyconnect first; OC8 adds the others.
 var supportedProtocols = map[string]bool{ProtocolAnyConnect: true}
@@ -107,7 +107,7 @@ func (o *OpenConnect) validate() error {
 		return fmt.Errorf("login is required")
 	}
 	if !supportedLogins[o.Login] {
-		return fmt.Errorf("login: %q is not supported by this version (supported: %s)", o.Login, LoginPasswordFile)
+		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s)", o.Login, LoginPasswordFile, LoginCertificate)
 	}
 	if o.User != "" {
 		if err := CheckLoginName(o.User); err != nil {
@@ -127,14 +127,30 @@ func (o *OpenConnect) validate() error {
 		if err := checkAbsPath(o.PasswordFile); err != nil {
 			return fmt.Errorf("password_file: %w", err)
 		}
+	case LoginCertificate:
+		if o.Cert == "" {
+			return fmt.Errorf("cert is required with login = %q", LoginCertificate)
+		}
+		fallthrough
 	default:
 		if o.PasswordFile != "" {
 			return fmt.Errorf("password_file is only for login = %q", LoginPasswordFile)
 		}
 	}
-	if o.Cert != "" || o.Key != "" {
-		// Client certificates come with OC3 (DESIGN.md §4.5.10).
-		return fmt.Errorf("cert/key: client certificates are not supported by this version")
+	// A client certificate can go with any login (some gateways ask for
+	// both; DESIGN.md §4.5.2).
+	if o.Cert != "" {
+		if err := checkAbsPath(o.Cert); err != nil {
+			return fmt.Errorf("cert: %w", err)
+		}
+	}
+	if o.Key != "" {
+		if o.Cert == "" {
+			return fmt.Errorf("key needs cert")
+		}
+		if err := checkAbsPath(o.Key); err != nil {
+			return fmt.Errorf("key: %w", err)
+		}
 	}
 	if o.ReconnectTimeout != 0 && (o.ReconnectTimeout < 10 || o.ReconnectTimeout > 86400) {
 		return fmt.Errorf("reconnect_timeout: %d out of range (10–86400 s)", o.ReconnectTimeout)

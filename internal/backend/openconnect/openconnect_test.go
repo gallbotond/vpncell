@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gallbotond/vpncell/internal/backend"
+	"github.com/gallbotond/vpncell/internal/backend/openvpn"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/ocauth"
 	"github.com/gallbotond/vpncell/internal/profile"
@@ -274,5 +276,33 @@ func TestStatusTable(t *testing.T) {
 		if st.State != c.state || st.Present != c.present || st.Terminal != c.terminal || st.Reason != c.reason {
 			t.Errorf("%s: got %q present=%v terminal=%v reason=%q", c.name, st.State, st.Present, st.Terminal, st.Reason)
 		}
+	}
+}
+
+func TestPushedStatus(t *testing.T) {
+	var st backend.Status
+	pushedStatus(&st, openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, Addresses: []string{"10.202.31.2/32", "fd00:202:31::2/128"},
+		DNS: []string{"10.99.0.53"}, Search: []string{"lab.test"}, Excluded: []string{"10.99.0.200/32"}})
+	if fmt.Sprint(st.Routes) != "[10.202.31.2/32 fd00:202:31::2/128 0.0.0.0/0 ::/0]" || st.RoutesSource != "pushed" ||
+		fmt.Sprint(st.ExcludedRoutes) != "[10.99.0.200/32]" || fmt.Sprint(st.PushedSearch) != "[lab.test]" {
+		t.Errorf("%+v", st)
+	}
+	st = backend.Status{}
+	pushedStatus(&st, openvpn.Pushed{RoutesKnown: true, Addresses: []string{"10.202.31.2/32"}, Routes: []string{"10.99.0.0/24"}})
+	if fmt.Sprint(st.Routes) != "[10.202.31.2/32 10.99.0.0/24]" || st.RedirectGateway {
+		t.Errorf("split: %+v", st)
+	}
+}
+
+func TestCertArgs(t *testing.T) {
+	o := &profile.OpenConnect{Gateway: "https://g/", Protocol: "anyconnect", ServerCert: []string{"pin-sha256:a"},
+		Login: profile.LoginCertificate, Cert: "/s/cert.pem", Key: "/s/key.pem"}
+	la := LoginArgs(o)
+	if !slices.Contains(la, "--certificate=/s/cert.pem") || !slices.Contains(la, "--sslkey=/s/key.pem") || slices.Contains(la, "--passwd-on-stdin") {
+		t.Errorf("%q", la)
+	}
+	ta := TunnelArgs("p", o, "vpnoc1", "/h", ocauth.Checked{ConnectURL: "https://g/"})
+	if !slices.Contains(ta, "--certificate=/s/cert.pem") {
+		t.Errorf("%q", ta)
 	}
 }
