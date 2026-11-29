@@ -1096,11 +1096,15 @@ or a Go HTTP client; nothing more is installed for it.
 | VM | Where | Size | For | Needed? |
 |---|---|---|---|---|
 | `free-vm` (existing) | gcloud | e2-micro, unchanged | ocserv + strongSwan containers (#61, #62) | yes |
-| `lab-idp` | homelab | 2 vCPU, 2–4 GB RAM, 10 GB, Debian 13 | Keycloak: SSO + MFA, SAML for the ASAv | recommended |
+| `lab-idp` | homelab | 2 vCPU, 2–4 GB RAM, 10 GB, Debian 13 | Keycloak: SSO + MFA, SAML for the ASAv | recommended; created 2026-11-29, setup notes in [test/lab/README.md](../test/lab/README.md#lab-idp-keycloak) |
 | `cisco-asav` | homelab | 1 vCPU, 2 GB RAM, 8 GB (qcow2) | Real AnyConnect headend: Cisco login forms, DTLS, SAML | optional; needs a Cisco account with download rights; 100 kbps without a license, AnyConnect sessions without a license uncertain |
 | `win-ikev2` | homelab | 2 vCPU, 4 GB RAM, 40 GB | Windows Server 2025 evaluation (180 days, free) with RRAS: IKEv2 interop | optional |
 | FortiGate pay-as-you-go | gcloud, on demand | about 2 vCPU / 4 GB | Fortinet IKEv2 dial-up interop | only if a user asks |
 | Palo Alto VM-Series pay-as-you-go | gcloud, on demand | at least 2 vCPU / 6.5 GB | GlobalProtect interop | only if a user asks |
+
+**Homelab VMs as built:** [test/lab/README.md](../test/lab/README.md)
+records each homelab VM (versions, contents, checks). Addresses and test
+accounts stay in env files outside the repository.
 
 **Not on the list:** FortiGate-VM's free trial (low encryption only:
 neither SSL VPN nor AES IPsec works, so it tests nothing useful); Ivanti

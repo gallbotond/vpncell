@@ -88,6 +88,7 @@ that order, before the Windows and macOS design (#69).
 |---|---|---|---|
 | test lab plan and shopping list for #58–#64 | `chore/backend-test-lab-plan` | [#66](https://github.com/gallbotond/vpncell/pull/66) | merged |
 | Lab setup for the OpenConnect and IKEv2 layers (#82–#97): `test/scripts/lab-setup.sh` (and `--check`) installs ocserv 1.6.0 with OIDC, Dex v2.45.1, openconnect 9.12's fake servers and an unpacked libreswan 5.2 under `/opt/vpncell-lab/`, pinned versions and checksums; host routes, rules, nftables, XFRM, DNS and running services unchanged (DESIGN.md §15.5). Open: Dex v2.46 needs Go 1.27; `libnss3-tools` for IK5 | `chore/lab-setup` | [#102](https://github.com/gallbotond/vpncell/pull/102) | merged |
+| Homelab VM `lab-idp` (#63, for OC9 #90): Debian 13 (`20261123-2671`), Keycloak 26.8.2 under a Podman quadlet, HTTPS with a lab CA, realm `vpncell-lab` with TOTP test user and OIDC client `ocserv` (PKCE, redirect URIs for OC9); checks and reboot pass, snapshot `clean-setup`. Notes: `test/lab/README.md`; values in `~/.config/vpncell-lab/lab-idp.env` | `chore/homelab-lab-idp` | PR | merged |
 
 ## Issue run (2026-11-28)
 
@@ -556,7 +557,8 @@ have the ping fix; new ones do.
    status` now warns when NetworkManager's `sonrisa` and the vpncell
    profile use the same certificate (#19).
 10. **Homelab VMs for interop tests** (#63, DESIGN.md §15.5): `lab-idp`
-    (Keycloak; recommended), `cisco-asav` and `win-ikev2` (optional). Sizes
+    (Keycloak) exists since 2026-11-29 (`test/lab/README.md`); give it a
+    DHCP reservation. `cisco-asav` and `win-ikev2` (optional) remain. Sizes
     and sources are in the shopping list. Create them when convenient and
     keep their addresses and test accounts outside the repository. The
     gcloud vendor checks in #64 cost money; decide case by case.
