@@ -216,7 +216,7 @@ management /run/vpncell/<profile>/mgmt.sock unix
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
 
-### 4.5 OpenConnect (design for #81; OC2 built 2026-11-30)
+### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30)
 
 Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
 4.5.11). Layers
@@ -519,7 +519,10 @@ firewall or DNS, and it never runs vpnc-script.
   by itself. `login_command` (§11) is set only for `interactive`/`sso`.
 - **Bytes** from the tun's netlink statistics inside the namespace.
 - **Reason** (#14 style): from the exit code and the last openconnect
-  lines in the unit's journal, classified as in 4.5.6. `LogHint`:
+  lines in the unit's journal, classified as in 4.5.6. (Since the review
+  of OC2: oc-exec classifies the lines it copies, logs `oc-exec: result
+  reason=R exit=N` and records the reason in `oc-state.json` (4.5.7);
+  the daemon reads it from there.) `LogHint`:
   `journalctl -u vpncell-openconnect@<p>`.
 - **Login expiry** in `vpncell status`: "login expires in 7 h 12 min" from
   `login_expires`.
@@ -1586,6 +1589,9 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
 - `--cert`/`--key`: PEM or PKCS#12, copied to `secrets/<name>/`.
   Encrypted keys and PKCS#12 with a passphrase are rejected (nothing could
   type the passphrase), as for OpenVPN. PKCS#11 and TPM keys: later.
+  (OC3: both are stored as `cert.pem` and `key.pem`; a PKCS#12 file is
+  converted at import, after the key is checked against the certificate,
+  so openconnect never meets a passphrase prompt.)
 - `--login interactive|sso` stores no secret at all.
 - **Never accepted** (no flag exists for them; `--from-nm` in OC7 rejects
   them with the reason): `--script`, `--script-tun`, `--csd-wrapper` and

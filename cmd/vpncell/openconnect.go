@@ -30,6 +30,7 @@ type ocFlags struct {
 	usergroup    string
 	loginUser    string
 	passwordFile string
+	cert, key    string
 	login        string
 	noDTLS       bool
 	reconnect    int
@@ -44,7 +45,9 @@ func addOCFlags(fs *flag.FlagSet) *ocFlags {
 	fs.StringVar(&o.usergroup, "usergroup", "", "OpenConnect: user group (authgroup)")
 	fs.StringVar(&o.loginUser, "login-user", "", "OpenConnect: the user name to log in to the gateway with")
 	fs.StringVar(&o.passwordFile, "password-file", "", "OpenConnect: file whose first line is the gateway password (stored root-only)")
-	fs.StringVar(&o.login, "login", "", "OpenConnect: login method (password-file)")
+	fs.StringVar(&o.cert, "cert", "", "OpenConnect: client certificate, PEM (may include the key) or PKCS#12 without a passphrase")
+	fs.StringVar(&o.key, "key", "", "OpenConnect: the client certificate's private key (PEM, not encrypted)")
+	fs.StringVar(&o.login, "login", "", "OpenConnect: login method (password-file, certificate; default from the other options)")
 	fs.BoolVar(&o.noDTLS, "no-dtls", false, "OpenConnect: TLS only, no DTLS")
 	fs.IntVar(&o.reconnect, "reconnect-timeout", 0, "OpenConnect: seconds openconnect keeps reconnecting before it gives up (default 300)")
 	return o
@@ -52,7 +55,7 @@ func addOCFlags(fs *flag.FlagSet) *ocFlags {
 
 func (o *ocFlags) used() bool {
 	return o.protocol != "" || len(o.servercert) > 0 || len(o.allowHosts) > 0 || o.usergroup != "" ||
-		o.loginUser != "" || o.passwordFile != "" || o.login != "" || o.noDTLS || o.reconnect != 0
+		o.loginUser != "" || o.passwordFile != "" || o.login != "" || o.noDTLS || o.reconnect != 0 || o.cert != "" || o.key != ""
 }
 
 func (o *ocFlags) build(name string) (*control.ImportRequest, error) {
@@ -67,6 +70,19 @@ func (o *ocFlags) build(name string) (*control.ImportRequest, error) {
 			return nil, err
 		}
 		in.Password, in.HasPassword = pw, true
+	}
+	for _, f := range []struct {
+		path string
+		dst  *[]byte
+	}{{o.cert, &in.Cert}, {o.key, &in.Key}} {
+		if f.path == "" {
+			continue
+		}
+		b, err := readLimited(f.path)
+		if err != nil {
+			return nil, err
+		}
+		*f.dst = []byte(b)
 	}
 	if len(in.ServerCert) == 0 {
 		pin, err := trustOnFirstUse(o.url)

@@ -50,6 +50,11 @@ type Status struct {
 	Routes          []netip.Prefix
 	RoutesSource    string
 	RedirectGateway bool
+	// ExcludedRoutes: OpenConnect's split exclude routes (the gateway does
+	// not carry them; vpncell still sends them into the tunnel, so they
+	// fail). SplitDNS: domains the gateway wants resolved through it.
+	ExcludedRoutes []netip.Prefix
+	SplitDNS       []string
 }
 
 const (

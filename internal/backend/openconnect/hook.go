@@ -356,33 +356,40 @@ func configure(name string, e *HookEnv, deps HookDeps) error {
 			return fmt.Errorf("move %s: %w", e.TunDev, err)
 		}
 	}
-	// IPv4 only in this layer (OC2); IPv6 addresses come with OC3, so an
-	// IPv6 address the gateway pushes is not configured and IPv6 stays
-	// fail-closed (no IPv6 route).
+	// The profile's routes; "::/0" only with an IPv6 address (IPv6 fails
+	// closed otherwise). The gateway's split routes are only reported.
 	var addrs []netip.Prefix
-	if e.Addr4.IsValid() {
-		addrs = append(addrs, e.Addr4)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("INTERNAL_IP4_ADDRESS: missing")
+	for _, a := range []netip.Prefix{e.Addr4, e.Addr6} {
+		if a.IsValid() {
+			addrs = append(addrs, a)
+		}
 	}
 	if err := wireguard.ConfigureInside(p, e.TunDev, addrs, e.MTU); err != nil {
 		return fmt.Errorf("configure %s: %w", e.TunDev, err)
 	}
-	pu := openvpn.Pushed{Time: time.Now().Unix()}
+	pu := openvpn.Pushed{Time: time.Now().Unix(), Search: e.Search, RoutesKnown: true,
+		// No split include routes: the gateway tunnels everything.
+		RedirectGateway: len(e.SplitInc) == 0}
 	for _, d := range e.DNS {
 		pu.DNS = append(pu.DNS, d.String())
 	}
 	for _, a := range addrs {
 		pu.Addresses = append(pu.Addresses, a.String())
 	}
+	for _, r := range e.SplitInc {
+		pu.Routes = append(pu.Routes, r.String())
+	}
+	for _, r := range e.SplitExc {
+		pu.Excluded = append(pu.Excluded, r.String())
+	}
+	pu.SplitDNS = e.SplitDNS
 	out, _ := json.Marshal(pu)
 	tmp := PushedPath(name) + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o644); err == nil {
 		os.Rename(tmp, PushedPath(name))
 	}
 	if deps.WriteDNS != nil {
-		if err := deps.WriteDNS(p, e.DNS, nil); err != nil {
+		if err := deps.WriteDNS(p, e.DNS, e.Search); err != nil {
 			fmt.Fprintln(os.Stderr, "oc-hook: dns files:", err)
 		}
 	}
