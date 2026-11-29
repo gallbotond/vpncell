@@ -87,7 +87,7 @@ that order, before the Windows and macOS design (#69).
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | test lab plan and shopping list for #58–#64 | `chore/backend-test-lab-plan` | [#66](https://github.com/gallbotond/vpncell/pull/66) | merged |
-| Lab setup for the OpenConnect and IKEv2 layers (#82–#97): `test/scripts/lab-setup.sh` (and `--check`) installs ocserv 1.6.0 with OIDC, Dex v2.45.1, openconnect 9.12's fake servers and an unpacked libreswan 5.2 under `/opt/vpncell-lab/`, pinned versions and checksums; host routes, rules, nftables, XFRM, DNS and running services unchanged (DESIGN.md §15.5). Open: Dex v2.46 needs Go 1.27; `libnss3-tools` for IK5 | `chore/lab-setup` | PR_LINK | merged |
+| Lab setup for the OpenConnect and IKEv2 layers (#82–#97): `test/scripts/lab-setup.sh` (and `--check`) installs ocserv 1.6.0 with OIDC, Dex v2.45.1, openconnect 9.12's fake servers and an unpacked libreswan 5.2 under `/opt/vpncell-lab/`, pinned versions and checksums; host routes, rules, nftables, XFRM, DNS and running services unchanged (DESIGN.md §15.5). Open: Dex v2.46 needs Go 1.27; `libnss3-tools` for IK5 | `chore/lab-setup` | [#102](https://github.com/gallbotond/vpncell/pull/102) | merged |
 
 ## Issue run (2026-11-28)
 
