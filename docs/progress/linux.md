@@ -12,7 +12,7 @@ lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
 IK2 (#93) waits for OC5 (#86). During IK1 a stray charon ran in the host
 namespace for 10 minutes (my mistake, repaired; open item 11). See "New
 backends, layer 1". The post-merge review notes on #104 and #105 are
-fixed in PR PRNUM (CA pin negative tests, stronger charon guard, larger
+fixed in PR #106 (CA pin negative tests, stronger charon guard, larger
 host-state check).
 
 **Cross-platform groundwork of 2026-11-28 done** (#67, #71, #68; PRs
@@ -222,6 +222,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 |---|---|---|---|
 | #82 OC1: ocserv 1.3.0 lab server (`AddOcserv`), self-test `TestLabOcserv`; `lab.HostState` shared with the IK0 spike | `chore/oc1-ocserv-lab` | [#104](https://github.com/gallbotond/vpncell/pull/104) | merged |
 | #92 IK1: strongSwan lab responder (`AddStrongSwan`, `StartCharon`), self-test `TestLabStrongSwan` | `chore/ik1-strongswan-lab` | [#105](https://github.com/gallbotond/vpncell/pull/105) | merged |
+| Review follow-ups for #104 and #105: CA pin negative tests, `CheckNetns`, larger `HostState` | `fix/lab-review-followups` | [#106](https://github.com/gallbotond/vpncell/pull/106) | merged |
 
 ### #82 OC1 (test lab only)
 
@@ -306,7 +307,7 @@ them with `ITEST_ENV='VPNCELL_TEST_INSTALLED=1 VPNCELL_TEST_VM=0'` (no
 ### Review follow-ups for #104 and #105 (test lab only)
 
 Post-merge review notes on #104 and #105 (2026-11-29). Branch
-`fix/lab-review-followups`, PR PRNUM.
+`fix/lab-review-followups`, PR #106.
 
 - `HostState` also compares links (names and flags), addresses (lifetimes
   masked), the forwarding sysctls and UDP listeners on 500/4500, so a
