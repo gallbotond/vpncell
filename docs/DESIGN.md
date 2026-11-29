@@ -215,7 +215,8 @@ management /run/vpncell/<profile>/mgmt.sock unix
 
 ### 4.5 OpenConnect (design for #81, not built yet)
 
-Status: **proposed** (OC0, #81), waiting for the user's approval. Layers
+Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
+4.5.11). Layers
 OC1–OC9 (#82–#90) build it; the table at the end of this section says what
 each one ships. Background: #58, #59, #72.
 
@@ -522,8 +523,8 @@ uses a cookie and so cannot lock an account.
   `failed` phase). `SIGTERM` logs the session off at the gateway
   (4.5.1), and the daemon forgets the cookie, so an `interactive`/`sso`
   profile needs a new login after `down`. This is deliberate: `down` means
-  the session is over. (`SIGHUP` would keep the gateway session; see the
-  open question about a "pause".)
+  the session is over. (`SIGHUP` would keep the gateway session; a
+  "pause" that uses it was considered and not chosen, 4.5.11.)
 - **Daemon restart:** the unit is not part of `vpncelld.service`, so the
   tunnel keeps running; `Adopt` finds the active unit and reads
   `oc-state.json`, and the profile shows `up` (4.5.5: an active unit with
@@ -605,7 +606,7 @@ uses a cookie and so cannot lock an account.
   profile's pins (openconnect checks the `--servercert` list on each
   connection). A redirect to a host that is not listed fails the login
   with a message that names the host, so an admin can add it (and its pin,
-  if it uses another key). Proposed in open question 7; OC8 tests the
+  if it uses another key). Decided in 4.5.11 item 7; OC8 tests the
   GlobalProtect portal → gateway step and OC9 a load-balanced ASA.
 
 - **SSO port 29786:** openconnect listens on this fixed local port for the
@@ -655,32 +656,25 @@ new portable package.
 Until OC7, clients that do not know `login-needed` show it like a failure:
 the popup's state pill is red and the badge shows `!` (fail closed).
 
-#### 4.5.11 Open questions (for the user, #81)
+#### 4.5.11 Decisions (approved by the user, 2026-11-29)
 
-1. **Server certificate trust.** Pins only (trust on first use at import,
-   as proposed), or also "trust the system CAs" for gateways with public
-   certificates? A pin breaks when the gateway gets a new key; system
-   trust accepts any certificate a public CA issues for the name.
-2. **`down` logs the session off** (`SIGTERM`), so `interactive`/`sso`
-   profiles need a new login after every `down`. Alternative: a `pause`
-   that uses `SIGHUP` and keeps the gateway session until its timeout.
-3. **Cookie across daemon restarts.** Memory only (proposed: after a
-   daemon restart a running tunnel keeps working, but a later openconnect
-   restart needs a new login), or a sealed `memfd` in the daemon's fd
-   store (memory, never on disk; survives daemon restarts, not reboots).
-4. **`vpncell up` and `vpncell shell` prompt for a login** when the
-   profile needs one and stdin is a terminal (proposed), or only
-   `vpncell login` does.
-5. **vhost-net:** allowed in the unit (proposed; verified to work after
-   the move) or not (less kernel surface, less throughput).
-6. **Hook failure** stops the tunnel and is not retried (proposed), or
-   systemd retries it.
+1. **Server certificate trust: pins only**, with trust on first use at
+   import. No "trust the system CAs" option. A gateway with a new key
+   needs a new pin.
+2. **`down` logs the session off** (`SIGTERM`). `interactive`/`sso`
+   profiles need a new login after every `down`. There is no `pause`.
+3. **Cookie across daemon restarts: memory only.** After a daemon
+   restart a running tunnel keeps working; a later openconnect restart
+   needs a new login. No `memfd` in the fd store.
+4. **`vpncell up` and `vpncell shell` prompt for the login** when the
+   profile needs one and stdin is a terminal. Otherwise they fail with
+   `login-needed`.
+5. **vhost-net is allowed** in the unit.
+6. **A hook failure stops the tunnel** and is not retried.
 7. **Redirected logins** (load-balanced ASA/FTD, GlobalProtect portal →
-   gateway). Proposed: an explicit `allowed_hosts` list in the profile
+   gateway): an explicit `allowed_hosts` list in the profile
    (`--allow-host`), with every host's certificate checked against the
-   pins (4.5.8). Alternatives: accept any host whose certificate matches
-   a pin (no list; a pin then vouches for every name that key serves), or
-   no redirects at all (such deployments are not supported).
+   pins (4.5.8).
 
 ## 5. DNS per profile
 
@@ -1109,8 +1103,8 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
   certificate (subject, issuer, validity, SANs) and its `pin-sha256:`, and
   asks for confirmation (trust on first use). Non-interactive imports must
   pass `--servercert`. Pins must be complete (openconnect also accepts a
-  4-character prefix; vpncell does not). Whether to also allow "trust the
-  system CAs" (no pin) is an open question of #81.
+  4-character prefix; vpncell does not). There is no "trust the system
+  CAs" option (no pin; 4.5.11 item 1).
 - `--allow-host H`: a host name (no scheme, port or path) the login may
   be redirected to (load balancing, portal → gateway; §4.5.8). Its
   certificate must match one of the pins too: if it uses another key, add
