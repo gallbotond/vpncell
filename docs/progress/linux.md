@@ -102,6 +102,7 @@ them on 2026-11-29: #100 first, then #101.
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #81 OC0: OpenConnect design (DESIGN.md §4.5, §10, §11), openconnect 9.12 and ocserv 1.3.0 behaviour verified in test namespaces (`test/spikes/oc0`) | `feat/oc0-openconnect-design` | [#100](https://github.com/gallbotond/vpncell/pull/100) | merged |
+| #91 IK0: IKEv2 spike (`test/ikspike`, `make spike-ikev2`) and design (DESIGN.md §4.6, §10) | `feat/ik0-ikev2-spike` | [#101](https://github.com/gallbotond/vpncell/pull/101) | merged |
 
 **Host packages (2026-11-28).** Installed for layer 0 with
 `--no-install-recommends` (ocserv recommends `dnsmasq`, which runs a DNS
@@ -158,6 +159,47 @@ was needed (the spikes drive charon over vici, not with swanctl).
   Spike: `lab.sh` no longer kills the PID from a stale pid file and sets
   `use-utmp = false`; `connect.sh` uses `umask 077`. Not re-run (docs and
   small script changes only). #100 merges before #101.
+
+### #91 IK0 (spike and docs)
+
+- Packages: `charon-systemd`, `strongswan-swanctl`,
+  `libcharon-extra-plugins`, `libcharon-extauth-plugins`,
+  `libstrongswan-standard-plugins` 6.0.4, installed with
+  `--no-install-recommends` after `systemctl mask strongswan.service
+  strongswan-starter.service ipsec.service strongswan-swanctl.service`
+  (none was active afterwards; keep them masked). Host state (`ip rule`,
+  `ip -6 rule`, routes of all tables, `nft list ruleset`, `ip xfrm
+  state/policy`) compared before and after the install and every run:
+  unchanged. No AppArmor change: the spike drives charon over vici, not
+  with the enforced `swanctl`; `charon-systemd`'s profile is in complain
+  mode.
+- `test/ikspike` passed 3 of 3 runs (DESIGN.md §4.6.1): XFRM interfaces
+  with `if_id` 42 and 43 moved into two profile namespaces carry IPv4 and
+  IPv6; nothing visible from inside; all SPD policies in the host
+  stand-in carry an `if_id`; the stand-in's own traffic stays plaintext;
+  rekey keeps the `if_id`; terminate fails closed; no routes, rules or
+  addresses.
+- Surprises: `install_routes = no` alone still adds `ip rule … lookup
+  220` (`routing_table = 0` needed); DNS from the configuration payload
+  reaches `updown` only with `updown.dns_handler = yes`; `ip xfrm policy`
+  also lists charon's per-socket policies (no `if_id`); a killed charon
+  leaves working SAs and policies that a new charon ignores; the
+  `resolve` plugin would reach the host's systemd-resolved even from a
+  test namespace.
+- Harness note: a goroutine locked to Go's main thread that enters a
+  namespace leaves that thread there (Go never destroys the main
+  thread). The spike locks the main thread in `init` and reads host state
+  through `nsenter --net=/proc/1/ns/net`.
+- Decision for the user: host XFRM state (DESIGN.md §4.6.5); open
+  questions §4.6.10.
+- Review changes (2026-11-29): `Suggests: charon-systemd` (its postinst
+  starts `strongswan.service`), the daemon refuses IKEv2 while a system
+  strongSwan unit is active, the AppArmor include gets a dpkg file
+  trigger and a check before up (decision 3's reason changed); CA pinned
+  per connection with `remote.cacerts`; `ProtectKernelTunables=yes`
+  against charon's `xfrm_acq_expires` write. The spike checks the CA pin
+  and the host's `xfrm_acq_expires`; it passed again. `make test` vets
+  `test/ikspike` with `-tags integration`.
 
 ## Issue run (2026-11-28)
 
