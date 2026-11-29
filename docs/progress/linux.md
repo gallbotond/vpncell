@@ -131,6 +131,14 @@ before installing them: see #81's row (PR #100).
   through `nsenter --net=/proc/1/ns/net`.
 - Decision for the user: host XFRM state (DESIGN.md §4.6.5); open
   questions §4.6.10.
+- Review changes (2026-11-29): `Suggests: charon-systemd` (its postinst
+  starts `strongswan.service`), the daemon refuses IKEv2 while a system
+  strongSwan unit is active, the AppArmor include gets a dpkg file
+  trigger and a check before up (decision 3's reason changed); CA pinned
+  per connection with `remote.cacerts`; `ProtectKernelTunables=yes`
+  against charon's `xfrm_acq_expires` write. The spike checks the CA pin
+  and the host's `xfrm_acq_expires`; it passed again. `make test` vets
+  `test/ikspike` with `-tags integration`.
 
 ## Issue run (2026-11-28)
 

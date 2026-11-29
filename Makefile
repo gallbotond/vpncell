@@ -19,6 +19,7 @@ extension:
 test:
 	cd extension && (test -d node_modules || npm ci --no-audit --no-fund) && npm test --silent
 	$(GO) vet ./...
+	$(GO) vet -tags integration ./test/ikspike/
 	$(GO) test ./internal/... ./cmd/...
 
 # Root integration tests (DESIGN.md §15.4). RUN=regexp selects tests.
@@ -29,10 +30,11 @@ itest: build extension
 # IK0 spike (#91, DESIGN.md §4.6.1): an XFRM interface moved into a
 # namespace, IKEv2 with strongSwan's charon. Root; test namespaces only; no
 # daemon, profiles or test VM. Needs charon-systemd and the strongSwan
-# plugins (see docs/progress/linux.md before installing them).
+# plugins (see docs/progress/linux.md before installing them). A timeout
+# or a signal skips the test's cleanups; the next run removes what is left.
 spike-ikev2:
 	$(GO) test -c -tags integration -o $(BIN)/ikspike ./test/ikspike
-	sudo $(BIN)/ikspike -test.v
+	sudo $(BIN)/ikspike -test.v -test.timeout 5m
 
 clean:
 	rm -rf $(BIN)

@@ -102,7 +102,11 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 	if _, err := os.Stat(charonBin); err != nil {
-		fmt.Fprintln(os.Stderr, "ikspike needs charon-systemd (apt install charon-systemd libcharon-extra-plugins)")
+		// charon-systemd's postinst enables and starts strongswan.service,
+		// which adds "ip rule ... lookup 220" on the host: mask it first.
+		fmt.Fprintln(os.Stderr, "ikspike needs charon-systemd. Mask the system units first, then install it:\n"+
+			"  sudo systemctl mask strongswan.service strongswan-starter.service ipsec.service strongswan-swanctl.service\n"+
+			"  sudo apt install --no-install-recommends charon-systemd")
 		os.Exit(2)
 	}
 	os.Exit(m.Run())
@@ -124,6 +128,8 @@ func hostState(t *testing.T) map[string]string {
 		"nft list ruleset":           {"nft", "list", "ruleset"},
 		"ip xfrm state":              {"ip", "xfrm", "state"},
 		"ip xfrm policy":             {"ip", "xfrm", "policy"},
+		// charon's kernel-netlink writes it at start (per namespace)
+		"xfrm_acq_expires": {"cat", "/proc/sys/net/core/xfrm_acq_expires"},
 	}
 	st := map[string]string{}
 	for k, c := range cmds {
@@ -191,20 +197,29 @@ func inNS(ns string, fn func() error) error {
 	return <-errc
 }
 
-func cleanupNamespaces() {
-	for _, n := range []string{nsResp, nsHost, nsProf1, nsProf2} {
-		if pids, err := exec.Command("ip", "netns", "pids", n).Output(); err == nil {
-			for _, p := range strings.Fields(string(pids)) {
-				// Not this test: a goroutine locked to Go's main thread
-				// that entered a namespace leaves the thread there (Go
-				// never destroys the main thread), and "ip netns pids"
-				// then lists this process.
-				if p != fmt.Sprint(os.Getpid()) {
-					exec.Command("kill", "-9", p).Run()
-				}
+// tableNS are TestRoutingTableRule's scratch namespaces.
+var tableNS = []string{"vcspike-iktable0", "vcspike-iktable1"}
+
+// delNS kills the processes in ns (charon left by an aborted run) and
+// deletes it.
+func delNS(ns string) {
+	if pids, err := exec.Command("ip", "netns", "pids", ns).Output(); err == nil {
+		for _, p := range strings.Fields(string(pids)) {
+			// Never this test. It cannot be listed: init keeps the main
+			// thread, the one "ip netns pids" looks at, out of namespaces.
+			if p != fmt.Sprint(os.Getpid()) {
+				exec.Command("kill", "-9", p).Run()
 			}
 		}
-		exec.Command("ip", "netns", "del", n).Run()
+	}
+	exec.Command("ip", "netns", "del", ns).Run()
+}
+
+// cleanupNamespaces removes every namespace of this spike, also those of
+// an earlier run that a timeout or a signal stopped before its cleanups.
+func cleanupNamespaces() {
+	for _, n := range append([]string{nsResp, nsHost, nsProf1, nsProf2}, tableNS...) {
+		delNS(n)
 	}
 }
 
@@ -244,10 +259,10 @@ type pki struct {
 	cert  *x509.Certificate
 }
 
-func newCA(t *testing.T) *pki {
+func newCA(t *testing.T, cn string) *pki {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "vcspike IKEv2 CA"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
@@ -404,16 +419,25 @@ func msg(t *testing.T, kv ...any) *vici.Message {
 
 func (c *charon) call(t *testing.T, cmd string, in *vici.Message) *vici.Message {
 	t.Helper()
+	out, err := c.try(cmd, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// try is call without t.Fatal, for commands that are expected to fail.
+func (c *charon) try(cmd string, in *vici.Message) (*vici.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := c.sess.Call(ctx, cmd, in)
 	if err != nil {
-		t.Fatalf("%s %s: %v", c.name, cmd, err)
+		return out, fmt.Errorf("%s %s: %v", c.name, cmd, err)
 	}
 	if out != nil && out.Get("success") == "no" {
-		t.Fatalf("%s %s: %v", c.name, cmd, out.Get("errmsg"))
+		return out, fmt.Errorf("%s %s: %v", c.name, cmd, out.Get("errmsg"))
 	}
-	return out
+	return out, nil
 }
 
 func (c *charon) loadCert(t *testing.T, pemData []byte, ca bool) {
@@ -690,27 +714,28 @@ exit 0
 `
 
 func TestXFRMInterfaceInNamespace(t *testing.T) {
-	before := hostState(t)
-	t.Cleanup(func() {
-		// Runs after the namespaces are gone (cleanups run in reverse order).
-		if d := diffState(before, hostState(t)); len(d) > 0 {
-			t.Errorf("the real host namespace changed:\n%s", strings.Join(d, "\n"))
-		} else {
-			t.Log("real host namespace unchanged: ip rule, ip -6 rule, ip route/-6 route show table all, nft list ruleset, ip xfrm state/policy")
-		}
-	})
-
 	dir, err := os.MkdirTemp("", "vcspike-ik-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.Chmod(dir, 0o711)
+	// Registered first, so it runs last (cleanups run in reverse order):
+	// after the host-state check below, so a failure there keeps the logs.
 	t.Cleanup(func() {
 		if t.Failed() || os.Getenv("IKSPIKE_KEEP") != "" {
 			t.Logf("logs kept in %s", dir)
 			return
 		}
 		os.RemoveAll(dir)
+	})
+	before := hostState(t)
+	t.Cleanup(func() {
+		// Runs after the namespaces are gone.
+		if d := diffState(before, hostState(t)); len(d) > 0 {
+			t.Errorf("the real host namespace changed:\n%s", strings.Join(d, "\n"))
+		} else {
+			t.Log("real host namespace unchanged: ip rule, ip -6 rule, ip route/-6 route show table all, nft list ruleset, ip xfrm state/policy, xfrm_acq_expires")
+		}
 	})
 	hook := filepath.Join(dir, "hook.sh")
 	os.WriteFile(hook, []byte(hookScript), 0o700)
@@ -754,7 +779,7 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 	}
 
 	// PKI and the responder.
-	ca := newCA(t)
+	ca := newCA(t, "vcspike IKEv2 CA")
 	gwCert, gwKey := ca.issue(t, "gw.vcspike.test", true)
 	resp := startCharon(t, "responder", nsResp, dir, 500, 4500)
 	resp.loadCert(t, ca.caPEM, true)
@@ -771,20 +796,24 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 		"children", msg(t, "gw", msg(t, "local_ts", []string{"10.99.0.0/24", "fd99::/64", "0.0.0.0/0", "::/0"})),
 	)))
 
-	// The client: one charon for all profiles, random IKE ports.
+	// The client: one charon for all profiles, random IKE ports. As in
+	// DESIGN.md §4.6.2, no global CA (no load-cert with the CA flag): each
+	// connection pins its CA with remote.cacerts and carries its own
+	// certificate in local.certs, both inline; only the key is loaded.
+	acqBefore := strings.TrimSpace(nsRun(t, nsHost, "cat", "/proc/sys/net/core/xfrm_acq_expires"))
 	cli := startCharon(t, "client", nsHost, dir, 0, 0)
-	cli.loadCert(t, ca.caPEM, true)
+	t.Logf("host stand-in xfrm_acq_expires: %s before the client charon, %s after it started (kernel-netlink writes it; DESIGN.md §4.6.5)",
+		acqBefore, strings.TrimSpace(nsRun(t, nsHost, "cat", "/proc/sys/net/core/xfrm_acq_expires")))
 	for _, p := range profiles {
 		cert, key := ca.issue(t, p.clientID, false)
-		cli.loadCert(t, cert, false)
 		cli.loadKey(t, key)
 		cli.call(t, "load-conn", msg(t, p.name, msg(t,
 			"version", "2",
 			"remote_addrs", []string{respAddr4},
 			"vips", []string{"0.0.0.0", "::"},
 			"dpd_delay", "10s",
-			"local", msg(t, "auth", "pubkey", "id", p.clientID),
-			"remote", msg(t, "auth", "pubkey", "id", "gw.vcspike.test"),
+			"local", msg(t, "auth", "pubkey", "id", p.clientID, "certs", []string{string(cert)}),
+			"remote", msg(t, "auth", "pubkey", "id", "gw.vcspike.test", "cacerts", []string{string(ca.caPEM)}),
 			"children", msg(t, p.name, msg(t,
 				"remote_ts", []string{"0.0.0.0/0", "::/0"},
 				"if_id_in", fmt.Sprint(p.ifID),
@@ -930,6 +959,42 @@ func TestXFRMInterfaceInNamespace(t *testing.T) {
 	}
 	t.Logf("vici list-sas p1: %s", sas["p1"])
 
+	// 6b. The CA pin holds across connections in the one charon: a
+	//     connection that pins another CA refuses the gateway, although
+	//     the gateway's CA is in charon's memory (p1 and p2 pinned it).
+	rogueCA := newCA(t, "vcspike other CA")
+	rCert, rKey := ca.issue(t, "client3.vcspike.test", false)
+	cli.loadKey(t, rKey)
+	cli.call(t, "load-conn", msg(t, "pin", msg(t,
+		"version", "2",
+		"remote_addrs", []string{respAddr4},
+		"local", msg(t, "auth", "pubkey", "id", "client3.vcspike.test", "certs", []string{string(rCert)}),
+		"remote", msg(t, "auth", "pubkey", "id", "gw.vcspike.test", "cacerts", []string{string(rogueCA.caPEM)}),
+		"children", msg(t, "pin", msg(t,
+			"remote_ts", []string{"10.99.0.0/24"},
+			"if_id_in", "44",
+			"if_id_out", "44",
+			"start_action", "none",
+		)),
+	)))
+	if _, err := cli.try("initiate", msg(t, "child", "pin", "ike", "pin", "timeout", "10000")); err == nil {
+		t.Errorf("a connection pinned to another CA accepted the gateway's certificate")
+	} else {
+		t.Logf("connection pinned to another CA: refused (%v)", err)
+	}
+	if log, err := os.ReadFile(cli.logPath()); err == nil {
+		t.Logf("client charon on the pinned connection:\n%s", grepLines(string(log), "constraint check failed"))
+	}
+	if _, ok := listSAs(t, cli)["pin"]; ok {
+		t.Errorf("an IKE_SA for the pinned connection is left")
+	}
+	cli.call(t, "unload-conn", msg(t, "name", "pin"))
+	// The responder had accepted client3 and installed its side; the
+	// client's AUTHENTICATION_FAILED must make it delete that again.
+	waitFor(t, 10*time.Second, "the responder to drop client3's IKE_SA", func() bool {
+		return !hasRemoteID(t, resp, "client3.vcspike.test")
+	})
+
 	// 7. Rekey keeps the if_id and the traffic.
 	cli.call(t, "rekey", msg(t, "child", "p1"))
 	time.Sleep(time.Second)
@@ -1022,10 +1087,10 @@ func TestRoutingTableRule(t *testing.T) {
 		{"# routing_table not set (default 220)", true},
 		{"routing_table = 0", false},
 	} {
-		ns := fmt.Sprintf("vcspike-iktable%d", i)
-		exec.Command("ip", "netns", "del", ns).Run()
+		ns := tableNS[i]
+		delNS(ns)
 		sh(t, "ip", "netns", "add", ns)
-		t.Cleanup(func() { exec.Command("ip", "netns", "del", ns).Run() })
+		t.Cleanup(func() { delNS(ns) })
 		for _, fam := range []string{"-4", "-6"} {
 			if r := nsRun(t, ns, "ip", fam, "rule"); strings.Contains(r, "lookup 220") {
 				t.Fatalf("%s: ip %s rule has a table 220 rule before charon started:\n%s", ns, fam, r)
@@ -1060,6 +1125,24 @@ func listSAs(t *testing.T, c *charon) map[string]string {
 		}
 	}
 	return res
+}
+
+// hasRemoteID reports whether c has an IKE_SA with that remote identity.
+func hasRemoteID(t *testing.T, c *charon, id string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	found := false
+	for m, err := range c.sess.CallStreaming(ctx, "list-sas", "list-sa", vici.NewMessage()) {
+		if err != nil {
+			t.Fatalf("list-sas: %v", err)
+		}
+		for _, k := range m.Keys() {
+			if sa, ok := m.Get(k).(*vici.Message); ok && sa.Get("remote-id") == id {
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func childSummary(sa *vici.Message) string {

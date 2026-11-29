@@ -231,9 +231,11 @@ interface was created, so processes in the profile cannot see them.
 
 `test/ikspike` (run with `make spike-ikev2`, root, test namespaces only)
 was run on 2026-11-28 with strongSwan 6.0.4 (`charon-systemd`) and the
-7.0 kernel, three times, all passing. A lab responder namespace and a
-"host stand-in" namespace are joined by a veth pair; the stand-in plays
-the host namespace, so the real host namespace is only read (its `ip
+7.0 kernel, three times, all passing, and once more on 2026-11-29 after
+the review of #101 (CA pin and `xfrm_acq_expires` added): passed. A lab
+responder namespace and a "host stand-in" namespace are joined by a veth
+pair; the stand-in plays the host namespace, so the real host namespace
+is only read (its `ip
 rule`, `ip -6 rule`, `ip route`/`ip -6 route show table all`, `nft list
 ruleset`, `ip xfrm state` and `ip xfrm policy` are compared before and
 after: unchanged). Two profile namespaces connect at the same time.
@@ -256,6 +258,8 @@ after: unchanged). Two profile namespaces connect at the same time.
 | Plugins | an explicit `load` list (`load_modular = no`) loads exactly those plugins. Both charons ran with exactly the §4.6.3 list (the responder's pools come over vici, so it needs no `attr`); the spike's conf differs from §4.6.3 only in logging (a file instead of the journal) and the vici socket path. `resolve` must never load: `/sbin/resolvconf` is `resolvectl` on Ubuntu 26.04, so it would change the host's DNS through systemd-resolved over D-Bus, even from a test namespace. |
 | AppArmor | Ubuntu's `/usr/sbin/charon-systemd` profile is in **complain** mode; charon's own config, log and vici socket outside `/etc` were logged as ALLOWED. `/usr/sbin/swanctl` is **enforced** (only `/etc/swanctl`, `/run/charon.vici`), so vpncell drives charon over vici from Go (`govici`, MIT) instead of `swanctl`. |
 | Two charons | the responder's and the client's, in different namespaces, ran side by side. |
+| CA pin | the client loads no global CA: each connection carries its CA in `remote.cacerts` and its certificate in `local.certs`, inline over vici. A third connection that pins another CA is refused by the same charon (`constraint check failed: peer not authenticated by CA 'CN=vcspike other CA'`), although the gateway's CA is in charon's memory from the other two; the responder drops its half again. |
+| `xfrm_acq_expires` | the real host's value is part of the compared host state: unchanged. |
 
 Not covered by the spike: NAT-T through a NAT, MOBIKE and host network
 changes, DPD timeouts (IK4); PSK and EAP (IK3); libreswan and Windows
@@ -291,10 +295,24 @@ vpncelld ── vici (/run/vpncell/charon.vici) ──▶ vpncell-charon.service
   `if_id_in`/`if_id_out`, `updown = "/usr/sbin/vpncelld ik-hook
   <profile>"`, `start_action = none`, `dpd_action = restart`,
   `close_action = none`. Then `initiate`.
-- **Credentials** go to charon over vici (`load-cert`, `load-key`,
-  `load-shared` for PSK and EAP secrets), read by the daemon from the
+- **Credentials** go to charon over vici, read by the daemon from the
   root-only files under `secrets/<name>/`. charon never reads key files
   itself, and nothing is written for it.
+  - **CA:** each `load-conn` pins the profile's own CA with
+    `remote.cacerts`, the PEM data inline (vici parses it as data, not
+    as a file name). charon then accepts only gateway certificates that
+    chain to that CA for this connection. vpncell never loads a CA with
+    `load-cert` and the `CA` flag: that would make it a trust anchor for
+    every connection in the shared charon (review of #101).
+  - **Client certificate and key:** `local.certs` inline in `load-conn`;
+    the key with `load-key`, which returns its `id`.
+  - **PSK and EAP secrets:** `load-shared` with an `id`
+    (`vpncell-<profile>-…`) and `owners` set to that profile's
+    identities, so a secret never matches another profile's connection.
+  - **On down:** `unload-conn`, `unload-key` and `unload-shared` by `id`.
+    vici has no `unload-cert`: the inline certificates (the CA too) stay
+    in charon's memory until it restarts. That is harmless, because every
+    vpncell connection pins its own CA.
 - **Hook** `vpncelld ik-hook <profile>`, the `updown` script (root, host
   namespace, child of charon). It checks `PLUTO_CONNECTION` and
   `PLUTO_IF_ID_OUT` against the profile.
@@ -374,6 +392,8 @@ ReadWritePaths=/run/vpncell
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
+# kernel-netlink writes /proc/sys/net/core/xfrm_acq_expires at start (4.6.5)
+ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
@@ -383,6 +403,18 @@ UMask=0077
   as it does the OpenVPN units, and stops it when no IKEv2 profile is up.
   It is not part of `vpncelld.service`, so tunnels survive daemon
   restarts.
+- **Package:** vpncell has `Suggests: charon-systemd`, not `Depends` or
+  `Recommends` (apt installs Recommends by default). charon-systemd's
+  postinst enables and starts the system `strongswan.service`, which reads
+  `/etc/strongswan.conf`: it adds `ip rule … lookup 220` on the host,
+  binds UDP 500/4500 and loads `resolve` (checked on this host, review of
+  #101). IKEv2 works once the admin installs charon-systemd. The README
+  tells them to run `sudo systemctl mask strongswan.service` first.
+- **No system strongSwan:** the daemon refuses to bring up an IKEv2
+  profile while `strongswan.service`, `strongswan-starter.service` or
+  `ipsec.service` is active, with an error that names the unit and says
+  to stop and mask it. Coexistence with a system strongSwan is IK4's
+  question (4.6.5).
 - **AppArmor:** the `charon-systemd` profile attaches by path, so it
   confines vpncell's charon too. Today it is in complain mode. So that an
   enforcing profile does not break vpncell later, vpncell adds rules for
@@ -402,10 +434,16 @@ UMask=0077
     (`apparmor_parser -r`) if AppArmor is enabled. postrm `remove` and
     `purge` delete only that line and reload. Other lines in the file stay
     as the admin wrote them.
-  - vpncell depends on `charon-systemd`, so strongSwan cannot be purged
-    while vpncell is installed; the include cannot go missing that way.
-    An upgrade of either package keeps the line (postinst checks it on
-    every configure).
+  - charon-systemd is only suggested, so it may be installed after
+    vpncell, upgraded, or purged and installed again (its postrm deletes
+    the local file on purge). vpncell has a dpkg file trigger,
+    `interest-noawait /etc/apparmor.d/usr.sbin.charon-systemd`: when that
+    package installs or upgrades the profile, vpncell's postinst runs
+    (`triggered`), creates the local file if it is missing (as
+    charon-systemd's postinst would) and re-adds the line. postinst also
+    checks the line on every configure.
+  - Before every IKEv2 up, the daemon checks that the local file has the
+    line. If not, it refuses with "run `sudo dpkg-reconfigure vpncell`".
   - Checked on this host: a copy of the profile whose local file includes
     an absolute-path snippet compiles (`apparmor_parser -QK -S`, nothing
     loaded).
@@ -440,7 +478,16 @@ But they are host state:
   state flush`, another IPsec daemon's start-up) ends vpncell's tunnels
   (vpncell then sees the CHILD_SA go down and initiates again); two
   charons allocate `reqid`s independently. IK4 tests coexistence with a
-  system strongSwan in a test namespace.
+  system strongSwan in a test namespace. Until then the daemon refuses
+  IKEv2 while a system strongSwan unit is active (4.6.4).
+- One more host write, not XFRM state: charon's `kernel-netlink` plugin
+  writes `/proc/sys/net/core/xfrm_acq_expires` (per network namespace;
+  165 by default, the kernel's is 30) when it starts; the AppArmor
+  profile allows it. `vpncell-charon.service` has
+  `ProtectKernelTunables=yes`, so the write fails and the host value
+  stays. vpncell installs no trap policies (`start_action = none`), so the
+  acquire lifetime does not matter to it. The spike reads the host's
+  value with the rest of the host state (review of #101).
 
 Options:
 
@@ -499,7 +546,7 @@ in charon's and the daemon's memory only (IK6, after OC5).
 | `internal/importer` | `ikev2.go`: the TOML import file (4.6.10), proposals, identities, files (pure functions, fuzzed) | portable |
 | `internal/backend/ikev2` (new) | XFRM interface, vici client (`github.com/strongswan/govici`), `ik-hook`, status, stale-entry cleanup | Linux only |
 | `internal/daemon` | wiring, charon unit start/stop, vici events | Linux only |
-| `packaging/` | `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf`, the AppArmor local override, the NetworkManager drop-in gets `interface-name:vpnik*` | Linux only |
+| `packaging/` | `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf`, `Suggests: charon-systemd`, the AppArmor include and its dpkg file trigger, the NetworkManager drop-in gets `interface-name:vpnik*` | Linux only |
 | `internal/brand` | `IkIfPrefix = "vpnik"`, `CharonUnit`, `CharonVici`, the `if_id` base | portable |
 
 `govici` is pure Go; only the Linux-only backend imports it.
@@ -510,7 +557,7 @@ in charon's and the daemon's memory only (IK6, after OC5).
 |---|---|---|
 | IK0 #91 | this design; `test/ikspike` | the spike (4.6.1), repeatable with `make spike-ikev2` |
 | IK1 #92 | strongSwan responder in `test/lab` (certificates, virtual IP pools, DNS through the configuration payload), from the spike's responder | harness self-test: a lab-namespace client connects |
-| IK2 #93 | `backend = "ikev2"`, certificate login, IPv4, full tunnel; `vpncell-charon.service`, strongswan.conf, `ik-hook`, status from vici, stale-entry cleanup | isolation; fail closed; leak capture: only UDP 500/4500 (or ESP) to the gateway; host routes, rules, nftables unchanged; host SPD policies only with vpncell `if_id`s (plus charon's socket policies) |
+| IK2 #93 | `backend = "ikev2"`, certificate login (CA pinned per connection), IPv4, full tunnel; `vpncell-charon.service`, strongswan.conf, `ik-hook`, status from vici, stale-entry cleanup; `Suggests: charon-systemd` and the README's mask step; the AppArmor include (postinst, dpkg file trigger) and the daemon's checks for it and for an active system strongSwan (4.6.4) | isolation; fail closed; leak capture: only UDP 500/4500 (or ESP) to the gateway; host routes, rules, nftables and `xfrm_acq_expires` unchanged; host SPD policies only with vpncell `if_id`s (plus charon's socket policies); a gateway certificate from another profile's CA is refused; up refused while `strongswan.service` is active or the include is missing |
 | IK3 #94 | PSK, EAP-MSCHAPv2 (password file), EAP-TLS; IPv6 inside and outside; split routes from narrowed selectors; search domains (`INTERNAL_DNS_DOMAIN` through `PLUTO_*` if charon exports it, else the Unity attribute; to verify); failure reasons | one lab variant each |
 | IK4 #95 | rekey, DPD, NAT-T through a lab NAT, MOBIKE and host network changes, `Adopt`, charon restart; strongSwan on `free-vm`; coexistence with a system strongSwan in a test namespace (4.6.5) | overlap, real IPv6 path, leak capture on `ens18`, restarts during traffic |
 | IK5 #96 | libreswan responder; Windows RRAS (manual) | libreswan in `make itest`; Windows checklist |
@@ -523,10 +570,15 @@ in charon's and the daemon's memory only (IK6, after OC5).
    the coexistence test in IK4.
 2. **One vpncell charon** for all profiles (as verified in the spike).
 3. **The package ships the AppArmor local override** for
-   `charon-systemd` now (4.6.4).
+   `charon-systemd` now (4.6.4). Changed in the review of #101: vpncell
+   only suggests charon-systemd, so the include no longer relies on a
+   dependency; a dpkg file trigger re-adds it and the daemon checks it
+   before IKEv2 up.
 4. **Import format:** a small TOML file (§10.2).
 5. **Server certificate:** a CA file per profile only. The system CAs
-   are never trusted for a gateway.
+   are never trusted for a gateway. Each connection pins its CA with
+   `remote.cacerts` (4.6.2), never a global `load-cert` with the `CA`
+   flag.
 
 ## 5. DNS per profile
 
@@ -1469,7 +1521,7 @@ Cisco ASA or FTD gateway of a volunteer user.
 | Backend | Test | How |
 |---|---|---|
 | Both | Isolation and overlap | New profiles together with WireGuard and OpenVPN profiles on `10.99.0.0/24`; each sees its own server. |
-| Both | Host unchanged | `ip rule`, `ip route show table all` and `nft list ruleset` in the host namespace are the same before, during and after; for IKEv2 also every SPD policy in `ip xfrm policy` has a vpncell `if_id`, apart from charon's per-socket policies on its own IKE sockets (`socket in/out`; §4.6.1). |
+| Both | Host unchanged | `ip rule`, `ip route show table all` and `nft list ruleset` in the host namespace are the same before, during and after; for IKEv2 also `/proc/sys/net/core/xfrm_acq_expires`, with charon-systemd installed and `strongswan.service` masked (4.6.4), and every SPD policy in `ip xfrm policy` has a vpncell `if_id`, apart from charon's per-socket policies on its own IKE sockets (`socket in/out`; §4.6.1). |
 | Both | Leaks | Capture as in §15.3: to the gateway only TCP/UDP 443 (OpenConnect) or UDP 500/4500 or ESP (IKEv2); test markers never outside the tunnel. |
 | Both | Daemon restart | Restart and `kill -9` of `vpncelld` during traffic; the tunnel stays, the daemon adopts it. |
 | OpenConnect | Hook | The tun is moved into the namespace and stays there across reconnects; IPv4 and IPv6 addresses, split include and exclude routes, pushed DNS and search domain. |
