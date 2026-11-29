@@ -30,4 +30,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 |---|---|---|---|
 | #70 (test hosts) | `feat/win-test-vm` | [#107](https://github.com/gallbotond/vpncell/pull/107) | `lab-win11` test VM; AGENTS.md Windows rules; helpers `test/lab/win11/` |
 | §17.4 item 6 (first spike) | `feat/win-spike-mirrored-wg` | [#109](https://github.com/gallbotond/vpncell/pull/109) | kernel WireGuard in mirrored mode works; NAT mode has no IPv6 |
-| #110 (layer plan) | `chore/win-issue-plan` | PR_TBD | issues #110–#120 linked from the progress files |
+| #110 (layer plan) | `chore/win-issue-plan` | [#121](https://github.com/gallbotond/vpncell/pull/121) | issues #110–#120 linked from the progress files |
