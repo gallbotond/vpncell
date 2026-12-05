@@ -622,6 +622,20 @@ func printReach(s control.ProfileStatus) {
 	case "allowed-ips":
 		fmt.Printf("  reaches:        %s\n", s.Reaches)
 	case "pushed":
+		if s.Backend == "openconnect" {
+			kind := "split tunnel"
+			if s.RedirectGateway {
+				kind = "full tunnel"
+			}
+			fmt.Printf("  gateway routes: %s (%s)\n", s.Reaches, kind)
+			if len(s.ExcludedRoutes) > 0 {
+				fmt.Printf("  excludes:       %s (the gateway does not carry them)\n", strings.Join(s.ExcludedRoutes, " "))
+			}
+			if len(s.SplitDNS) > 0 {
+				fmt.Printf("  split DNS:      %s (the gateway's DNS is for these domains)\n", strings.Join(s.SplitDNS, " "))
+			}
+			break
+		}
 		rg := "no redirect-gateway"
 		if s.RedirectGateway {
 			rg = "redirect-gateway"

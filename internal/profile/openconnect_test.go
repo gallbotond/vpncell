@@ -49,7 +49,8 @@ func TestOpenConnectProfile(t *testing.T) {
 		{"protocol", `"gp"`},
 		{"reconnect_timeout", `5`},
 		{"allowed_hosts", `["https://x"]`},
-		{"cert", `"/x.pem"`},
+		{"cert", `"relative.pem"`},
+		{"key", `"/k.pem"`},
 	} {
 		text := ocProfile("")
 		lines := strings.Split(text, "\n")

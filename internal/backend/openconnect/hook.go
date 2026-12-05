@@ -47,6 +47,10 @@ type HookEnv struct {
 	SplitDNS []string
 	SplitInc []netip.Prefix
 	SplitExc []netip.Prefix
+	// Full4 and Full6: the gateway tunnels every address of that family:
+	// there is an address of that family and no split include route for
+	// it, or one that is the default route (vpnc-script's rule).
+	Full4, Full6 bool
 	// SessionRemaining is X-CSTP-Session-Timeout-Remaining in seconds; -1
 	// when absent, 0 or "none".
 	SessionRemaining int64
@@ -151,6 +155,8 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.Full4 = e.Addr4.IsValid() && fullFamily(e.SplitInc)
+	e.Full6 = e.Addr6.IsValid() && fullFamily(inc6)
 	e.SplitInc, e.SplitExc = append(e.SplitInc, inc6...), append(e.SplitExc, exc6...)
 	switch v := get("X-CSTP-Session-Timeout-Remaining"); v {
 	case "", "0", "none":
@@ -230,6 +236,20 @@ func splitRoutes(get func(string) string, k string, v6 bool) ([]netip.Prefix, er
 		out = append(out, netip.PrefixFrom(a, bits).Masked())
 	}
 	return out, nil
+}
+
+// fullFamily: no split include route of the family, or one that covers it
+// all (a /0 entry).
+func fullFamily(inc []netip.Prefix) bool {
+	if len(inc) == 0 {
+		return true
+	}
+	for _, r := range inc {
+		if r.Bits() == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // maskBits returns the prefix length of a contiguous IPv4 netmask, or -1.
@@ -356,33 +376,39 @@ func configure(name string, e *HookEnv, deps HookDeps) error {
 			return fmt.Errorf("move %s: %w", e.TunDev, err)
 		}
 	}
-	// IPv4 only in this layer (OC2); IPv6 addresses come with OC3, so an
-	// IPv6 address the gateway pushes is not configured and IPv6 stays
-	// fail-closed (no IPv6 route).
+	// The profile's routes; "::/0" only with an IPv6 address (IPv6 fails
+	// closed otherwise). The gateway's split routes are only reported.
 	var addrs []netip.Prefix
-	if e.Addr4.IsValid() {
-		addrs = append(addrs, e.Addr4)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("INTERNAL_IP4_ADDRESS: missing")
+	for _, a := range []netip.Prefix{e.Addr4, e.Addr6} {
+		if a.IsValid() {
+			addrs = append(addrs, a)
+		}
 	}
 	if err := wireguard.ConfigureInside(p, e.TunDev, addrs, e.MTU); err != nil {
 		return fmt.Errorf("configure %s: %w", e.TunDev, err)
 	}
-	pu := openvpn.Pushed{Time: time.Now().Unix()}
+	pu := openvpn.Pushed{Time: time.Now().Unix(), Search: e.Search, RoutesKnown: true,
+		RedirectGateway: e.Full4, RedirectGateway6: e.Full6}
 	for _, d := range e.DNS {
 		pu.DNS = append(pu.DNS, d.String())
 	}
 	for _, a := range addrs {
 		pu.Addresses = append(pu.Addresses, a.String())
 	}
+	for _, r := range e.SplitInc {
+		pu.Routes = append(pu.Routes, r.String())
+	}
+	for _, r := range e.SplitExc {
+		pu.Excluded = append(pu.Excluded, r.String())
+	}
+	pu.SplitDNS = e.SplitDNS
 	out, _ := json.Marshal(pu)
 	tmp := PushedPath(name) + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o644); err == nil {
 		os.Rename(tmp, PushedPath(name))
 	}
 	if deps.WriteDNS != nil {
-		if err := deps.WriteDNS(p, e.DNS, nil); err != nil {
+		if err := deps.WriteDNS(p, e.DNS, e.Search); err != nil {
 			fmt.Fprintln(os.Stderr, "oc-hook: dns files:", err)
 		}
 	}

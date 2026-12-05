@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gallbotond/vpncell/internal/backend"
+	"github.com/gallbotond/vpncell/internal/backend/openvpn"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/ocauth"
 	"github.com/gallbotond/vpncell/internal/profile"
@@ -143,6 +145,12 @@ func TestClassifyLogin(t *testing.T) {
 			"Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
 		{[]string{"POST https://x.invalid/", "getaddrinfo failed for host 'x.invalid': Name or service not known",
 			"Failed to open HTTPS connection to x.invalid", "Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
+		// A client certificate the gateway refuses: seen with openconnect
+		// 9.12 against ocserv; the server certificate line comes first.
+		{[]string{"POST https://127.0.99.39/", "Connected to 127.0.99.39:443", "Client certificate expires soon at: Mon, 07 Dec 2026 20:54:50 GMT",
+			"Using client certificate 'vclab-414bec24'", "SSL negotiation with 127.0.99.39", "Server certificate verify failed: signer not found",
+			"SSL connection failure: The TLS connection was non-properly terminated.", "Failed to open HTTPS connection to 127.0.99.39",
+			"Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
 		// A second factor on a password-file profile.
 		{[]string{"Connected to HTTPS on 127.0.99.21 with ciphersuite (TLS1.2)", "XML POST enabled", "Please enter your username.",
 			"Please enter your password.", "Please enter your OTP password.", "Password:", "***", "User input required in non-interactive mode",
@@ -274,5 +282,89 @@ func TestStatusTable(t *testing.T) {
 		if st.State != c.state || st.Present != c.present || st.Terminal != c.terminal || st.Reason != c.reason {
 			t.Errorf("%s: got %q present=%v terminal=%v reason=%q", c.name, st.State, st.Present, st.Terminal, st.Reason)
 		}
+	}
+}
+
+func TestPushedStatus(t *testing.T) {
+	routes := func(pu openvpn.Pushed) (string, backend.Status) {
+		var st backend.Status
+		pushedStatus(&st, pu)
+		return fmt.Sprint(st.Routes), st
+	}
+	a4, a6 := "10.202.31.2/32", "fd00:202:31::2/128"
+	// Dual stack, full tunnel in both families.
+	got, st := routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, RedirectGateway6: true, Addresses: []string{a4, a6},
+		DNS: []string{"10.99.0.53"}, Search: []string{"lab.test"}, Excluded: []string{"10.99.0.200/32"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 0.0.0.0/0 ::/0]" || st.RoutesSource != "pushed" || !st.RedirectGateway ||
+		fmt.Sprint(st.ExcludedRoutes) != "[10.99.0.200/32]" || fmt.Sprint(st.PushedSearch) != "[lab.test]" {
+		t.Errorf("full: %s %+v", got, st)
+	}
+	// IPv4 split, IPv6 tunneled in full (the common setup).
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway6: true, Addresses: []string{a4, a6}, Routes: []string{"10.99.0.0/24"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 10.99.0.0/24 ::/0]" || st.RedirectGateway {
+		t.Errorf("IPv4 split, IPv6 full: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// IPv6-only split includes: IPv4 is still the default route.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, Addresses: []string{a4, a6}, Routes: []string{"fd99::/64"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 fd99::/64 0.0.0.0/0]" || st.RedirectGateway {
+		t.Errorf("IPv6 split, IPv4 full: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// IPv6 includes but no IPv6 address: vpncell installs no IPv6 route.
+	got, _ = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, Addresses: []string{a4}, Routes: []string{"fd99::/64"}})
+	if got != "[10.202.31.2/32 0.0.0.0/0]" {
+		t.Errorf("no IPv6 address: %s", got)
+	}
+	// An IPv6-only tunnel: no IPv4 default route.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: false, RedirectGateway6: true, Addresses: []string{a6}})
+	if got != "[fd00:202:31::2/128 ::/0]" || !st.RedirectGateway {
+		t.Errorf("IPv6 only: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// Split include routes only.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, Addresses: []string{a4}, Routes: []string{"10.99.0.0/24"}})
+	if got != "[10.202.31.2/32 10.99.0.0/24]" || st.RedirectGateway {
+		t.Errorf("split: %s redirect=%v", got, st.RedirectGateway)
+	}
+}
+
+func TestFullFamily(t *testing.T) {
+	p := netip.MustParsePrefix
+	for _, c := range []struct {
+		inc  []netip.Prefix
+		want bool
+	}{
+		{nil, true},
+		{[]netip.Prefix{p("10.0.0.0/8")}, false},
+		{[]netip.Prefix{p("10.0.0.0/8"), p("0.0.0.0/0")}, true},
+		{[]netip.Prefix{p("::/0")}, true},
+	} {
+		if got := fullFamily(c.inc); got != c.want {
+			t.Errorf("%v: %v", c.inc, got)
+		}
+	}
+	// Full4/Full6 from the hook environment: an IPv4 split include with an
+	// IPv6 address and no IPv6 split includes.
+	m := labEnv()
+	delete(m, "CISCO_IPV6_SPLIT_INC")
+	m["INTERNAL_IP6_NETMASK"] = "fd00:202:31::2/112"
+	e, err := ParseHookEnv(getter(m))
+	if err != nil || e.Full4 || !e.Full6 {
+		t.Errorf("IPv4 split, IPv6 full: %+v %v", e, err)
+	}
+	m = labEnv() // IPv4 and IPv6 split includes, no IPv6 address
+	if e, err := ParseHookEnv(getter(m)); err != nil || e.Full4 || e.Full6 {
+		t.Errorf("both split: %+v %v", e, err)
+	}
+}
+
+func TestCertArgs(t *testing.T) {
+	o := &profile.OpenConnect{Gateway: "https://g/", Protocol: "anyconnect", ServerCert: []string{"pin-sha256:a"},
+		Login: profile.LoginCertificate, Cert: "/s/cert.pem", Key: "/s/key.pem"}
+	la := LoginArgs(o)
+	if !slices.Contains(la, "--certificate=/s/cert.pem") || !slices.Contains(la, "--sslkey=/s/key.pem") || slices.Contains(la, "--passwd-on-stdin") {
+		t.Errorf("%q", la)
+	}
+	ta := TunnelArgs("p", o, "vpnoc1", "/h", ocauth.Checked{ConnectURL: "https://g/"})
+	if !slices.Contains(ta, "--certificate=/s/cert.pem") {
+		t.Errorf("%q", ta)
 	}
 }

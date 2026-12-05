@@ -384,6 +384,10 @@ func describeReach(ps *control.ProfileStatus, p *profile.Profile, st backend.Sta
 		ps.Routes = append(ps.Routes, r.String())
 	}
 	ps.RoutesSource, ps.RedirectGateway = st.RoutesSource, st.RedirectGateway
+	for _, r := range st.ExcludedRoutes {
+		ps.ExcludedRoutes = append(ps.ExcludedRoutes, r.String())
+	}
+	ps.SplitDNS = st.SplitDNS
 	ps.SplitTunnel = !reach.Default4(routes)
 	ps.Reaches = reach.Describe(routes)
 	if ps.SplitTunnel {

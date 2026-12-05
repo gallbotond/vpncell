@@ -63,6 +63,11 @@ type Server struct {
 	User         string
 	Password     string
 	PasswordFile string
+	// OTPSecret (hex) for ocserv's OTP variant; ClientCert, ClientKey
+	// (PEM) and ClientP12 (PKCS#12, no passphrase) for its certificate
+	// variant.
+	OTPSecret                        string
+	ClientCert, ClientKey, ClientP12 string
 
 	// strongSwan (IKEv2) servers: Gateway is the responder's IKE address
 	// (IKEServerAddr), reached from HostSideNS (full namespace name), the

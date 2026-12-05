@@ -248,6 +248,21 @@ func TestOpenConnectSkeleton(t *testing.T) {
 		inProfile(t, userAllowed, p, "getent", "hosts", mk+".lab.test")
 		inProfile(t, userAllowed, p, "curl", "-sS", "-m", "5", "http://web.lab.test/"+mk)
 	})
+	t.Run("ipv4 only", func(t *testing.T) {
+		// This gateway has no IPv6 pool: no IPv6 address, no IPv6 route,
+		// IPv6 fails at once (DECISIONS.md: IPv6 fails closed).
+		if out, _ := netnsExec(p, "ip", "-6", "route", "show", "default"); strings.TrimSpace(out) != "" {
+			t.Errorf("IPv6 default route in an IPv4-only profile: %q", out)
+		}
+		if r := inProfile(t, userAllowed, p, "curl", "-6", "-sS", "-m", "5", "http://[fd99::10]/"); r.code == 0 || !strings.Contains(r.stderr, "etwork is unreachable") && !strings.Contains(r.stderr, "Could not connect") {
+			t.Errorf("IPv6 through an IPv4-only profile: %v", r)
+		}
+		for _, a := range st.Addresses {
+			if strings.Contains(a, ":") {
+				t.Errorf("IPv6 address %s on an IPv4-only gateway", a)
+			}
+		}
+	})
 	t.Run("socks", func(t *testing.T) {
 		si, r := socksOf(t, userAllowed, p)
 		if r.code != 0 {

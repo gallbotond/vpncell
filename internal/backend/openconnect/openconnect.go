@@ -212,6 +212,12 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	setReason := func(r string) {
 		t := reasonTexts[r]
 		st.Reason, st.ReasonText, st.Hint = r, t[0], t[1]
+		if r == ReasonUnreachable && p.OpenConnect.Cert != "" {
+			// A gateway that refuses the client certificate ends the TLS
+			// handshake, which looks like a dropped connection.
+			st.ReasonText = "the gateway could not be reached, or it refused the client certificate"
+			st.Hint = "check the network, the gateway's address and the client certificate (valid, from a CA the gateway trusts); vpncell keeps trying, and sends no password while TLS fails"
+		}
 		if s.At != 0 {
 			st.ReasonAt = time.Unix(s.At, 0)
 		}
@@ -260,15 +266,59 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	if data, err := os.ReadFile(PushedPath(p.Name)); err == nil && tun {
 		var pu openvpn.Pushed
 		if json.Unmarshal(data, &pu) == nil {
-			for _, d := range pu.DNS {
-				if a, err := netip.ParseAddr(d); err == nil {
-					st.PushedDNS = append(st.PushedDNS, a)
-				}
-			}
-			st.PushedSearch = pu.Search
+			pushedStatus(&st, pu)
 		}
 	}
 	return st
+}
+
+// pushedStatus fills in what the hook recorded: pushed DNS and search
+// domains, and the gateway's split routes (DESIGN.md §4.5.4; advisory,
+// like OpenVPN's pushed routes: vpncell routes the profile's own routes
+// into the tunnel).
+func pushedStatus(st *backend.Status, pu openvpn.Pushed) {
+	for _, d := range pu.DNS {
+		if a, err := netip.ParseAddr(d); err == nil {
+			st.PushedDNS = append(st.PushedDNS, a)
+		}
+	}
+	st.PushedSearch = pu.Search
+	st.SplitDNS = pu.SplitDNS
+	if !pu.RoutesKnown {
+		return
+	}
+	st.RoutesSource = "pushed"
+	var has4, has6 bool
+	for _, a := range pu.Addresses {
+		if pf, err := netip.ParsePrefix(a); err == nil {
+			st.Routes = append(st.Routes, pf.Masked())
+			has4, has6 = has4 || pf.Addr().Is4(), has6 || pf.Addr().Is6()
+		}
+	}
+	// Split include routes: only those of a family the tunnel has an
+	// address for (vpncell installs no IPv6 route without an IPv6
+	// address, and nothing at all for a family without one).
+	for _, r := range pu.Routes {
+		pf, err := netip.ParsePrefix(r)
+		if err != nil || (pf.Addr().Is6() && !has6) || (pf.Addr().Is4() && !has4) {
+			continue
+		}
+		st.Routes = append(st.Routes, pf)
+	}
+	// A family the gateway tunnels in full counts as its default route.
+	if pu.RedirectGateway && has4 {
+		st.Routes = append(st.Routes, netip.MustParsePrefix("0.0.0.0/0"))
+	}
+	if pu.RedirectGateway6 && has6 {
+		st.Routes = append(st.Routes, netip.MustParsePrefix("::/0"))
+	}
+	// "Full tunnel" only if every family the tunnel has is full.
+	st.RedirectGateway = (!has4 || pu.RedirectGateway) && (!has6 || pu.RedirectGateway6)
+	for _, r := range pu.Excluded {
+		if pf, err := netip.ParsePrefix(r); err == nil {
+			st.ExcludedRoutes = append(st.ExcludedRoutes, pf)
+		}
+	}
 }
 
 // inspectTun fills in addresses and byte counts from the tun in the

@@ -6,8 +6,8 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 ## Current step
 
 **OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
-PR #122): the walking skeleton (password file, IPv4, full tunnel). See
-"New backends, layer 2". Next: OC3 (#84).
+PR #122, merged) and OC3 (#84, PR #123): see "New backends, layer 2 and
+up". Next: OC4 (#85).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -356,6 +356,7 @@ passed before each run. Tests run against the installed package
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
+| #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -400,6 +401,49 @@ passed before each run. Tests run against the installed package
 - GitGuardian flagged a made-up test password in the first push
   (incident 42434253, open item 13); the branch was rewritten before the
   merge, so it is not in `main`.
+
+### #84 OC3 (package 0.9.28)
+
+- Hook: the IPv6 address (`INTERNAL_IP6_NETMASK`, else `_ADDRESS/128`),
+  pushed search domains; the profile's `::/0` only with an IPv6 address
+  (IPv6 stays fail-closed otherwise). The gateway's split include/exclude
+  routes and split DNS are recorded in `pushed.json` and shown in `vpncell
+  status` (`gateway routes`, `excludes`, `split DNS`), not applied.
+- Certificate login: `--cert` (PEM with or without the key, or PKCS#12
+  without a passphrase, converted to PEM) and `--key`; encrypted keys and
+  PKCS#12 with a passphrase are rejected at import; the certificate is
+  stored as `cert.pem` and `key.pem` (0600 root). New dependency
+  `software.sslmate.com/src/go-pkcs12` v0.7.4. `cert` is refused with an
+  `interactive`/`sso` login (the login runs as the user; the key is
+  root-only).
+- Lab: `Lab.AddOcservWith(name, index, OcservOptions)`: IPv6 pool, split
+  include/exclude routes, domains, split DNS, certificate auth (CN is the
+  user), password + TOTP (`oathtool`), session timeout.
+- Measured with openconnect 9.12 (pinned in `TestOpenConnectOutputLines`
+  and the unit tests): login lines go to stderr; a dropped connection and
+  a refused client certificate print the same
+  `SSL connection failure: The TLS connection was non-properly
+  terminated.`; a made-up cookie gets `VPN service unavailable` (exit 1),
+  only a cookie of an ended session gets `Cookie was rejected by server`
+  (exit 2); ocserv logs one `using 'plain' authentication` line per login
+  session (the tests count it).
+- Review (fresh subagent), fixed on the branch: status decided IPv4 and
+  IPv6 full tunnel together (now per family, like vpnc-script); a refused
+  client certificate was not retried because `Server certificate verify
+  failed` counted as "the server answered" (now retried, status says it
+  may be the certificate); a CA-first bundle; `--key` without PEM;
+  specific PKCS#12 passphrase error; wording. DESIGN.md §4.5.4, §4.5.6.
+- Tests: unit and fuzz (client certificates, per-family routes, classifier
+  lines, `fullFamily`); integration (`RUN=OpenConnect`, 0.9.28, pass):
+  `IPv6SplitDomains` (v6 address and `::/0`, split routes reported, search
+  domain through `getent hosts web`, byte counts, host unchanged),
+  `SplitFamilies`, `Certificate` (PEM and PKCS#12; encrypted key and locked
+  PKCS#12 rejected), `FailureReasons` (wrong pin exit 4 with zero logins;
+  second factor exit 3 with one login; name not resolved, dropped
+  connection and refused client certificate retried), `OutputLines`, and
+  OC2's tests, plus an IPv4-only check (no IPv6 route, `curl -6` fails).
+  Full suite against 0.9.28 (with `free-vm`): 71 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
 
 ## Issue run (2026-11-28)
 

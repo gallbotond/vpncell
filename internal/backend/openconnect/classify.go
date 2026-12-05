@@ -48,13 +48,14 @@ var (
 	}
 	// Lines that show a TLS session with the gateway was established in
 	// this attempt: after them, a failure may come from the server's forms
-	// and is not retried.
+	// and is not retried. "Server certificate verify failed" is not one:
+	// openconnect prints it for every gateway whose certificate is not
+	// system-trusted, before it checks the pin, and the handshake can
+	// still fail after it (a refused client certificate).
 	serverAnswered = []string{
 		"Connected to HTTPS on",
 		"Got HTTP response",
 		"XML POST enabled",
-		"Server certificate verify failed",
-		"fingerprint(s) specified via --servercert match",
 	}
 	cookieRejected = []string{"Cookie was rejected by server", "Cookie is not acceptable"}
 	serverEnded    = []string{"Session terminated by server"}

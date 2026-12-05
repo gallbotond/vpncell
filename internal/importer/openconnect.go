@@ -21,6 +21,7 @@ type OCInput struct {
 	Login            string
 	Password         string // content of --password-file
 	HasPasswordFile  bool
+	Cert, Key        []byte // contents of --cert and --key
 	NoDTLS           bool
 	ReconnectTimeout int
 }
@@ -39,6 +40,8 @@ type OCConfig struct {
 	Password         string
 	DTLS             bool
 	ReconnectTimeout int
+	// ClientCert: a checked client certificate (any login may have one).
+	ClientCert *ClientCert
 }
 
 // ParseOpenConnect checks an OpenConnect import. It never puts the
@@ -102,8 +105,19 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 			rej = append(rej, "gateway user: "+err.Error())
 		}
 	}
+	if len(in.Cert) > 0 {
+		cc, err := CheckClientCert(in.Cert, in.Key)
+		if err != nil {
+			rej = append(rej, "--cert: "+err.Error())
+		}
+		c.ClientCert = cc
+	} else if len(in.Key) > 0 {
+		rej = append(rej, "--key needs --cert")
+	}
 	if c.Login == "" && in.HasPasswordFile {
 		c.Login = profile.LoginPasswordFile
+	} else if c.Login == "" && len(in.Cert) > 0 {
+		c.Login = profile.LoginCertificate
 	}
 	switch c.Login {
 	case profile.LoginPasswordFile:
@@ -118,10 +132,17 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 			rej = append(rej, "--password-file: "+err.Error())
 		}
 		c.Password = pw
+	case profile.LoginCertificate:
+		if len(in.Cert) == 0 {
+			rej = append(rej, "login certificate needs --cert")
+		}
+		if in.HasPasswordFile {
+			rej = append(rej, "--password-file is for login password-file (a certificate can go with it: omit --login)")
+		}
 	case "":
-		rej = append(rej, "no login method: give --password-file")
+		rej = append(rej, "no login method: give --password-file or --cert")
 	default:
-		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s)", printable(c.Login), profile.LoginPasswordFile))
+		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s, %s)", printable(c.Login), profile.LoginPasswordFile, profile.LoginCertificate))
 	}
 	if c.ReconnectTimeout != 0 && (c.ReconnectTimeout < 10 || c.ReconnectTimeout > 86400) {
 		rej = append(rej, fmt.Sprintf("--reconnect-timeout %d out of range (10–86400 s)", c.ReconnectTimeout))
@@ -145,6 +166,13 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 	}
 	if c.Login == profile.LoginPasswordFile {
 		rep.Kept = append(rep.Kept, "password (stored root-only, never shown)")
+	}
+	if cc := c.ClientCert; cc != nil {
+		from := ""
+		if cc.FromP12 {
+			from = ", converted from PKCS#12"
+		}
+		rep.Kept = append(rep.Kept, fmt.Sprintf("client certificate %s (valid until %s%s; key stored root-only)", cc.Subject, cc.NotAfter, from))
 	}
 	if !c.DTLS {
 		rep.Kept = append(rep.Kept, "DTLS off (TLS only)")

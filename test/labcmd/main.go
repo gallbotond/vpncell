@@ -16,6 +16,8 @@ func main() {
 	nwg := flag.Int("wg", 2, "number of WireGuard servers")
 	novpn := flag.Int("ovpn", 0, "number of OpenVPN servers")
 	noc := flag.Int("oc", 0, "number of ocserv (OpenConnect) servers")
+	ocotp := flag.Bool("ocotp", false, "the ocserv servers ask for password and TOTP")
+	occert := flag.Bool("occert", false, "the ocserv servers ask for a client certificate")
 	cleanup := flag.Bool("cleanup", false, "only remove leftovers")
 	flag.Parse()
 	lab.Cleanup()
@@ -43,14 +45,14 @@ func main() {
 		fmt.Println("openvpn", s.Name, s.ClientConfig)
 	}
 	for i := 1; i <= *noc; i++ {
-		s, err := l.AddOcserv(fmt.Sprintf("oc%d", i), 20+i)
+		s, err := l.AddOcservWith(fmt.Sprintf("oc%d", i), 20+i, lab.OcservOptions{OTP: *ocotp, CertAuth: *occert})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lab:", err)
 			l.Close()
 			os.Exit(1)
 		}
 		// The password stays in its 0600 file; only the path is printed.
-		fmt.Println("ocserv", s.Name, s.URL, s.Pin, "user", s.User, "password-file", s.PasswordFile)
+		fmt.Println("ocserv", s.Name, s.URL, s.Pin, "user", s.User, "password-file", s.PasswordFile, "client", s.ClientCert, s.ClientKey)
 	}
 	fmt.Println("lab ready")
 	ch := make(chan os.Signal, 1)
