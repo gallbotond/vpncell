@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -39,14 +40,16 @@ func CheckClientCert(cert, key []byte) (*ClientCert, error) {
 		return fromP12(cert, key)
 	}
 	var certs, keys []*pem.Block
-	for _, data := range [][]byte{cert, key} {
+	for i, data := range [][]byte{cert, key} {
 		rest := data
+		blocks := 0
 		for {
 			var b *pem.Block
 			b, rest = pem.Decode(rest)
 			if b == nil {
 				break
 			}
+			blocks++
 			if _, enc := b.Headers["Proc-Type"]; enc || strings.Contains(b.Type, "ENCRYPTED") {
 				return nil, fmt.Errorf("the private key is encrypted: decrypt it first (nothing could type its passphrase)")
 			}
@@ -63,6 +66,9 @@ func CheckClientCert(cert, key []byte) (*ClientCert, error) {
 		if len(bytes.TrimSpace(rest)) > 0 && bytes.Contains(rest, []byte("-----BEGIN")) {
 			return nil, fmt.Errorf("unreadable PEM data")
 		}
+		if i == 1 && len(key) > 0 && blocks == 0 {
+			return nil, fmt.Errorf("the --key file has no PEM private key (PEM only; a DER file or a PKCS#12 file does not work here)")
+		}
 	}
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("no certificate in the certificate file")
@@ -70,11 +76,24 @@ func CheckClientCert(cert, key []byte) (*ClientCert, error) {
 	if len(keys) != 1 {
 		return nil, fmt.Errorf("want exactly one private key (in the certificate file or with --key), found %d", len(keys))
 	}
+	kb := pem.EncodeToMemory(&pem.Block{Type: keys[0].Type, Bytes: keys[0].Bytes})
+	// The key belongs to one of the certificates (not necessarily the
+	// first: bundles often list the CA first): that one goes first.
 	var cb bytes.Buffer
-	for _, b := range certs {
+	first := -1
+	for i, b := range certs {
+		if _, err := tls.X509KeyPair(pem.EncodeToMemory(&pem.Block{Type: b.Type, Bytes: b.Bytes}), kb); err == nil {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		first = 0 // finish reports the mismatch
+	}
+	order := append([]*pem.Block{certs[first]}, append(append([]*pem.Block{}, certs[:first]...), certs[first+1:]...)...)
+	for _, b := range order {
 		pem.Encode(&cb, &pem.Block{Type: b.Type, Bytes: b.Bytes})
 	}
-	kb := pem.EncodeToMemory(&pem.Block{Type: keys[0].Type, Bytes: keys[0].Bytes})
 	return finish(cb.Bytes(), kb, false)
 }
 
@@ -83,8 +102,11 @@ func fromP12(data, key []byte) (*ClientCert, error) {
 		return nil, fmt.Errorf("a PKCS#12 file holds its own key: do not give --key")
 	}
 	k, leaf, chain, err := pkcs12.DecodeChain(data, "")
+	if errors.Is(err, pkcs12.ErrIncorrectPassword) {
+		return nil, fmt.Errorf("the PKCS#12 file needs a passphrase: nothing could type it; export it without a passphrase, or as PEM")
+	}
 	if err != nil {
-		return nil, fmt.Errorf("not a PEM file, and not a PKCS#12 file without a passphrase (%v); export it without a passphrase or as PEM", err)
+		return nil, fmt.Errorf("neither a PEM file nor a PKCS#12 file (%v)", err)
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(k)
 	if err != nil {

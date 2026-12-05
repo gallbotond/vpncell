@@ -212,6 +212,12 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	setReason := func(r string) {
 		t := reasonTexts[r]
 		st.Reason, st.ReasonText, st.Hint = r, t[0], t[1]
+		if r == ReasonUnreachable && p.OpenConnect.Cert != "" {
+			// A gateway that refuses the client certificate ends the TLS
+			// handshake, which looks like a dropped connection.
+			st.ReasonText = "the gateway could not be reached, or it refused the client certificate"
+			st.Hint = "check the network, the gateway's address and the client certificate (valid, from a CA the gateway trusts); vpncell keeps trying, and sends no password while TLS fails"
+		}
 		if s.At != 0 {
 			st.ReasonAt = time.Unix(s.At, 0)
 		}
@@ -282,27 +288,32 @@ func pushedStatus(st *backend.Status, pu openvpn.Pushed) {
 		return
 	}
 	st.RoutesSource = "pushed"
-	st.RedirectGateway = pu.RedirectGateway
-	has6 := false
+	var has4, has6 bool
 	for _, a := range pu.Addresses {
 		if pf, err := netip.ParsePrefix(a); err == nil {
 			st.Routes = append(st.Routes, pf.Masked())
-			has6 = has6 || pf.Addr().Is6()
+			has4, has6 = has4 || pf.Addr().Is4(), has6 || pf.Addr().Is6()
 		}
 	}
+	// Split include routes: only those of a family the tunnel has an
+	// address for (vpncell installs no IPv6 route without an IPv6
+	// address, and nothing at all for a family without one).
 	for _, r := range pu.Routes {
-		if pf, err := netip.ParsePrefix(r); err == nil {
-			st.Routes = append(st.Routes, pf)
+		pf, err := netip.ParsePrefix(r)
+		if err != nil || (pf.Addr().Is6() && !has6) || (pf.Addr().Is4() && !has4) {
+			continue
 		}
+		st.Routes = append(st.Routes, pf)
 	}
-	if pu.RedirectGateway {
-		// No split include routes: everything, IPv6 too if the tunnel
-		// has an IPv6 address.
+	// A family the gateway tunnels in full counts as its default route.
+	if pu.RedirectGateway && has4 {
 		st.Routes = append(st.Routes, netip.MustParsePrefix("0.0.0.0/0"))
-		if has6 {
-			st.Routes = append(st.Routes, netip.MustParsePrefix("::/0"))
-		}
 	}
+	if pu.RedirectGateway6 && has6 {
+		st.Routes = append(st.Routes, netip.MustParsePrefix("::/0"))
+	}
+	// "Full tunnel" only if every family the tunnel has is full.
+	st.RedirectGateway = (!has4 || pu.RedirectGateway) && (!has6 || pu.RedirectGateway6)
 	for _, r := range pu.Excluded {
 		if pf, err := netip.ParsePrefix(r); err == nil {
 			st.ExcludedRoutes = append(st.ExcludedRoutes, pf)

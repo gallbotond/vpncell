@@ -57,20 +57,20 @@ type ImportRequest struct {
 // Every field comes from a flag with a fixed meaning. Password is the
 // content of --password-file (a secret, like AuthFile).
 type OpenConnectImport struct {
-	URL              string   `json:"url"`
-	Protocol         string   `json:"protocol,omitempty"`
-	ServerCert       []string `json:"server_cert,omitempty"`
-	AllowHosts       []string `json:"allow_hosts,omitempty"`
-	Usergroup        string   `json:"usergroup,omitempty"`
-	User             string   `json:"user,omitempty"`
-	Login            string   `json:"login,omitempty"`
-	Password         string   `json:"password,omitempty"`
-	HasPassword      bool     `json:"has_password,omitempty"`
+	URL         string   `json:"url"`
+	Protocol    string   `json:"protocol,omitempty"`
+	ServerCert  []string `json:"server_cert,omitempty"`
+	AllowHosts  []string `json:"allow_hosts,omitempty"`
+	Usergroup   string   `json:"usergroup,omitempty"`
+	User        string   `json:"user,omitempty"`
+	Login       string   `json:"login,omitempty"`
+	Password    string   `json:"password,omitempty"`
+	HasPassword bool     `json:"has_password,omitempty"`
 	// Cert and Key: contents of --cert (PEM or PKCS#12) and --key.
-	Cert []byte `json:"cert,omitempty"`
-	Key  []byte `json:"key,omitempty"`
-	NoDTLS           bool     `json:"no_dtls,omitempty"`
-	ReconnectTimeout int      `json:"reconnect_timeout,omitempty"`
+	Cert             []byte `json:"cert,omitempty"`
+	Key              []byte `json:"key,omitempty"`
+	NoDTLS           bool   `json:"no_dtls,omitempty"`
+	ReconnectTimeout int    `json:"reconnect_timeout,omitempty"`
 }
 
 // Response is the envelope of every reply and event.
@@ -161,7 +161,7 @@ type ProfileStatus struct {
 	// split DNS domains (reported only).
 	ExcludedRoutes []string `json:"excluded_routes,omitempty"`
 	SplitDNS       []string `json:"split_dns,omitempty"`
-	NoDNS           bool     `json:"no_dns,omitempty"`       // no DNS servers: hostnames fail
+	NoDNS          bool     `json:"no_dns,omitempty"` // no DNS servers: hostnames fail
 	// DNS servers outside the reachable networks (lookups to them fail).
 	DNSUnreachable []string      `json:"dns_unreachable,omitempty"`
 	RxBytes        uint64        `json:"rx_bytes"`

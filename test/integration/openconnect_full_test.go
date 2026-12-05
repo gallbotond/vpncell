@@ -90,7 +90,8 @@ func TestOpenConnectIPv6SplitDomains(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.stdout, "lab-server "+name) {
 		t.Errorf("IPv4 through the tunnel: %v", r)
 	}
-	// Split routes are reported, not applied.
+	// Split routes are reported, not applied. The gateway splits both
+	// families here, so neither default route counts.
 	if st.RoutesSource != "pushed" || st.RedirectGateway || !st.SplitTunnel {
 		t.Errorf("routes: source %q redirect %v split %v", st.RoutesSource, st.RedirectGateway, st.SplitTunnel)
 	}
@@ -121,7 +122,7 @@ func TestOpenConnectIPv6SplitDomains(t *testing.T) {
 		t.Errorf("byte counts did not grow: rx %d→%d tx %d→%d", rx, st2.RxBytes, tx, st2.TxBytes)
 	}
 	r = vc(t, userAllowed, "status", p)
-	for _, want := range []string{"gateway routes:", "split tunnel", "gateway excludes: 10.99.0.200/32", "gateway DNS for: lab.test"} {
+	for _, want := range []string{"gateway routes:", "split tunnel", "excludes:       10.99.0.200/32", "split DNS:      lab.test"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("vpncell status lacks %q:\n%s", want, r.stdout)
 		}
@@ -293,6 +294,32 @@ func TestOpenConnectFailureReasons(t *testing.T) {
 		ocProfile(t, p, &nx, "--login-user", s.User, "--password-file", s.PasswordFile)
 		retried(t, p)
 	})
+	t.Run("unreachable: client certificate refused", func(t *testing.T) {
+		// A certificate from another CA: the gateway ends the TLS
+		// handshake, which looks like a dropped connection. Retried (no
+		// password is sent while TLS fails), and status says it may be
+		// the certificate.
+		const p, name, idx = "t-ocf-cert", "occertf", 39
+		sc := ocVariant(t, name, idx, lab.OcservOptions{CertAuth: true})
+		dir := t.TempDir()
+		for _, c := range [][]string{
+			{"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", dir + "/ca.key", "-out", dir + "/ca.pem", "-subj", "/CN=otherca", "-days", "2"},
+			{"req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", dir + "/bad.key", "-out", dir + "/bad.csr", "-subj", "/CN=" + sc.User},
+			{"x509", "-req", "-in", dir + "/bad.csr", "-CA", dir + "/ca.pem", "-CAkey", dir + "/ca.key", "-CAcreateserial", "-out", dir + "/bad.pem", "-days", "2"},
+		} {
+			if out, err := exec.Command("openssl", c...).CombinedOutput(); err != nil {
+				t.Fatalf("openssl %v: %v %s", c[0], err, out)
+			}
+		}
+		ocProfile(t, p, sc, "--cert", dir+"/bad.pem", "--key", dir+"/bad.key")
+		root(t, "up", p)
+		waitFor(t, 40*time.Second, "a retry", func() bool { return unitProp(t, ocUnit(p), "NRestarts") != "0" })
+		st := statusOf(t, p)
+		if st.State != "connecting" || st.Reason != "unreachable" || !strings.Contains(st.ReasonText, "client certificate") {
+			t.Errorf("state %q reason %q text %q", st.State, st.Reason, st.ReasonText)
+		}
+		ensureDown(t, p)
+	})
 	t.Run("unreachable: connection dropped", func(t *testing.T) {
 		const p = "t-ocf-drop"
 		addr, stop := dropListener(t)
@@ -408,4 +435,25 @@ func TestOpenConnectOutputLines(t *testing.T) {
 		}
 		check(t, so, se, want{"stderr", "Cookie was rejected by server"})
 	})
+}
+
+// TestOpenConnectSplitFamilies: a gateway that splits IPv4 but tunnels all
+// IPv6 (the common setup): status counts ::/0 as reachable, not 0.0.0.0/0;
+// and an IPv4-only gateway gives no IPv6 route at all.
+func TestOpenConnectSplitFamilies(t *testing.T) {
+	const p, name, idx = "t-ocfam", "ocfam", 40
+	s := ocVariant(t, name, idx, lab.OcservOptions{IPv6: true, Routes: []string{"10.99.0.0/24"}})
+	ocProfile(t, p, s, "--login-user", s.User, "--password-file", s.PasswordFile)
+	ensureUp(t, p)
+	st := statusOf(t, p)
+	if st.State != "up" || !st.SplitTunnel || st.RedirectGateway {
+		t.Fatalf("status %q split %v redirect %v", st.State, st.SplitTunnel, st.RedirectGateway)
+	}
+	if !slices.Contains(st.Routes, "::/0") || slices.Contains(st.Routes, "0.0.0.0/0") || !slices.Contains(st.Routes, "10.99.0.0/24") {
+		t.Errorf("routes %v: want ::/0 and 10.99.0.0/24, not 0.0.0.0/0", st.Routes)
+	}
+	if !strings.Contains(st.Reaches, "all IPv6") {
+		t.Errorf("reaches %q, want all IPv6", st.Reaches)
+	}
+	ensureDown(t, p)
 }

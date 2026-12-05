@@ -463,6 +463,13 @@ firewall or DNS, and it never runs vpnc-script.
   the tun. This matters most for the OC8 protocols, whose settings come
   from XML or JSON and can hold any character. Values are only written
   through netlink and JSON; nothing passes through a shell.
+- **Full tunnel per family** (OC3 review): like vpnc-script, each family
+  decides for itself. IPv4 is tunneled in full when the gateway pushed an
+  IPv4 address and no IPv4 split include route (or one that is a /0);
+  IPv6 likewise with `CISCO_IPV6_SPLIT_INC`. `pushed.json` records both
+  (`redirect_gateway`, `redirect_gateway6`); status counts `0.0.0.0/0` and
+  `::/0` only for a family with an address, and drops split routes of a
+  family without one (vpncell installs none).
 - **Pushed DNS:** `INTERNAL_IP4_DNS` (both families; 4.5.1) plus
   `INTERNAL_IP6_DNS` if present; search domains from `CISCO_DEF_DOMAIN`
   (split on spaces). `CISCO_SPLIT_DNS` lists domains the gateway wants
@@ -545,8 +552,17 @@ uses a cookie and so cannot lock an account.
 | `login-failed` | any other login failure, including `User input required in non-interactive mode` after a form vpncell did not expect (password change, extra OTP field, banner) | login | 3 | no |
 | `login-needed` | `Cookie was rejected by server`, or no cookie (`interactive`/`sso`) | tunnel | 2 | no |
 | `cookie-rejected` | a cookie the unit has just obtained is refused (`password-file`/`certificate`) | tunnel | 3 | no |
-| `unreachable` | `Failed to open HTTPS connection`, connection refused, timeout, name not resolved — and **only if** no TLS session with the gateway was established in this attempt (OC3 pins both the transport lines and the line that shows the server answered) | login | 1 | yes |
+| `unreachable` | `Failed to open HTTPS connection`, connection refused, timeout, name not resolved, `SSL connection failure` — and **only if** no TLS session with the gateway was established in this attempt: `Connected to HTTPS on` (printed once the handshake is done) is the line that shows the server answered; `Server certificate verify failed` is not (openconnect prints it for every gateway without a system-trusted certificate, and the handshake can still fail after it) | login | 1 | yes |
 | `unreachable` | the same lines | tunnel | 1 | yes |
+
+A gateway that refuses the **client certificate** ends the TLS handshake,
+and openconnect prints the same lines as for a dropped connection
+(`SSL connection failure: The TLS connection was non-properly
+terminated.`; measured against ocserv 1.3 with a certificate from another
+CA). That is retried too: no password is sent while TLS fails, so the
+retry cannot lock an account. For a profile with a client certificate,
+status says "the gateway could not be reached, or it refused the client
+certificate" (OC3 review, 2026-12-05).
 | `server-ended` | `Session terminated by server` | tunnel | 1 | yes (password and certificate logins log in again; for `interactive`/`sso` a stale cookie then gives `login-needed`) |
 | `expired` | `Cookie was rejected by server` after the tunnel was connected (`password-file`/`certificate`) | tunnel | 1 | yes (logs in again) |
 | `lost` | `CSTP reconnect failed` after `--reconnect-timeout` | tunnel | 1 | yes |

@@ -46,9 +46,29 @@ func TestCheckClientCert(t *testing.T) {
 	if err != nil || !cc.FromP12 || !strings.Contains(string(cc.KeyPEM), "PRIVATE KEY") {
 		t.Fatalf("PKCS#12: %+v %v", cc, err)
 	}
-	locked, _ := pkcs12.Modern.Encode(k, c, nil, testPW) // a passphrase made at runtime
-	if _, err := CheckClientCert(locked, nil); err == nil {
-		t.Error("PKCS#12 with a passphrase accepted")
+	locked, err := pkcs12.Modern.Encode(k, c, nil, testPW) // a passphrase made at runtime
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckClientCert(locked, nil); err == nil || !strings.Contains(err.Error(), "needs a passphrase") {
+		t.Errorf("PKCS#12 with a passphrase: %v", err)
+	}
+	if _, err := CheckClientCert([]byte("not a certificate at all"), nil); err == nil || strings.Contains(err.Error(), "passphrase") {
+		t.Errorf("garbage: %v", err)
+	}
+	// A bundle that lists the CA first: the certificate that matches the
+	// key goes first.
+	caPEM, _, _, _ := testCert(t)
+	cc, err = CheckClientCert(append(append([]byte{}, caPEM...), cert...), key)
+	if err != nil {
+		t.Fatalf("CA first: %v", err)
+	}
+	if cc.Subject != "CN=alice" || !strings.HasPrefix(string(cc.CertPEM), strings.TrimSpace(string(cert))) {
+		t.Errorf("CA first: leaf is %s, chain starts %.40q", cc.Subject, cc.CertPEM)
+	}
+	// A --key file that is not PEM is refused, not ignored.
+	if _, err := CheckClientCert(append(append([]byte{}, cert...), key...), []byte{0x30, 0x82, 0x01}); err == nil || !strings.Contains(err.Error(), "--key") {
+		t.Errorf("DER --key: %v", err)
 	}
 	if _, err := CheckClientCert(p12, key); err == nil {
 		t.Error("PKCS#12 with --key accepted")

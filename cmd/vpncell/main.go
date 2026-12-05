@@ -629,10 +629,10 @@ func printReach(s control.ProfileStatus) {
 			}
 			fmt.Printf("  gateway routes: %s (%s)\n", s.Reaches, kind)
 			if len(s.ExcludedRoutes) > 0 {
-				fmt.Printf("  gateway excludes: %s (fail through vpncell)\n", strings.Join(s.ExcludedRoutes, " "))
+				fmt.Printf("  excludes:       %s (the gateway does not carry them)\n", strings.Join(s.ExcludedRoutes, " "))
 			}
 			if len(s.SplitDNS) > 0 {
-				fmt.Printf("  gateway DNS for: %s\n", strings.Join(s.SplitDNS, " "))
+				fmt.Printf("  split DNS:      %s (the gateway's DNS is for these domains)\n", strings.Join(s.SplitDNS, " "))
 			}
 			break
 		}

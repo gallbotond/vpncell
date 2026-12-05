@@ -42,8 +42,9 @@ type Pushed struct {
 	// OpenConnect: the gateway's split exclude routes and split DNS
 	// domains (reported only; DESIGN.md §4.5.4). RedirectGateway there
 	// means "no split include routes: the gateway tunnels everything".
-	Excluded []string `json:"excluded,omitempty"`
-	SplitDNS []string `json:"split_dns,omitempty"`
+	RedirectGateway6 bool     `json:"redirect_gateway6,omitempty"`
+	Excluded         []string `json:"excluded,omitempty"`
+	SplitDNS         []string `json:"split_dns,omitempty"`
 }
 
 func runDir(p string) string     { return brand.ProfileRunDir(p) }
