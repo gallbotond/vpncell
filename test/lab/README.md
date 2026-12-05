@@ -288,7 +288,7 @@ agent at a time.
 | Windows | Windows 11 Pro 25H2, build 26200.8037, from Microsoft's ISO `Win11_25H2_English_x64_v2.iso`. **Not activated**: it was installed with Microsoft's generic installation key, which only selects the edition. Activate it with your own key if you need to. |
 | WSL | WSL 3.0.5 (MSI from the `microsoft/WSL` GitHub release, Authenticode signature checked), kernel 6.18.58.1, `networkingMode=mirrored` in `%USERPROFILE%\.wslconfig` |
 | Distro | `Ubuntu-26.04` (26.04.1 LTS), systemd on, default user `vpncell` with passwordless sudo (`/etc/sudoers.d/90-vpncell-lab`) |
-| Address | DHCP on the LAN, IPv4 and IPv6. In mirrored mode the distro has the same addresses. A DHCP reservation keeps the env file valid. |
+| Address | DHCP on the LAN, IPv4 and IPv6. In mirrored mode the distro has the same addresses. There is no DHCP reservation yet: on 2026-12-05 the VM got a new IPv4 lease, and the old address went to another host (it answers ping, refuses SSH). See "Change or rebuild". |
 | Login | Local admin `vpncell`. SSH (OpenSSH Server, PowerShell as the default shell) with the dev host's key only; the password is for the console |
 | Snapshot | `clean-setup`: state after the checks below |
 
@@ -386,11 +386,63 @@ mirrored mode and that `free-vm` is reachable over IPv6. Not checked
 yet: Windows Firefox.
 
 Packages added in the distro after `clean-setup`: `wireguard-tools` and
-`tcpdump` (by the spike).
+`tcpdump` (by the spike); `openvpn`, `openconnect`, `ocserv`,
+`charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins`,
+`nftables`, `jq` and the `vpncell` package under test (by
+`itest-distro.sh`, W1 #111). The same script masks the system ocserv and
+strongSwan units, as `test/scripts/lab-setup.sh` does on the dev host,
+and creates the test users `vctest1`–`vctest3`; `vpncell` (the distro
+user) is in the group `vpncell`.
+
+Changes on Windows after `clean-setup`: on 2026-12-06 Windows Update
+installed KB5132061 (build 26200.9974) and restarted Windows in the middle
+of a suite run. Since then the policy key
+`HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU` has
+`AUOptions=2` (notify before download) and
+`NoAutoRebootWithLoggedOnUsers=1`, so updates wait until someone installs
+them. Install them by hand between runs (Settings, Windows Update).
+
+### Run the integration suite in the distro
+
+`test/lab/win11/itest.sh` runs the integration suite against a `.deb`
+inside the distro (W1, #111). It needs `free-vm`'s client configs on the
+dev host (`test/scripts/vm-fetch-configs.sh`) unless
+`VPNCELL_TEST_VM=0`. One agent at a time, and never while `make itest`
+on the dev host uses `free-vm` (both use the same `vpncell-test` clients).
+
+```bash
+packaging/build-deb.sh 0.9.N
+test/lab/win11/itest.sh bin/vpncell_0.9.N_amd64.deb
+test/lab/win11/itest.sh bin/vpncell_0.9.N_amd64.deb -test.run 'TestSocks|TestVM'
+VPNCELL_TEST_VM=0 test/lab/win11/itest.sh bin/vpncell_0.9.N_amd64.deb
+```
+
+It builds the test binary on the dev host, copies it with the tracked
+files, the `.deb` and `bin/vpncell.xpi` to the Windows user's profile,
+and runs `itest-distro.sh` as root in the distro: install the test
+dependencies and the `.deb`, create the test users, run the suite with
+`VPNCELL_TEST_INSTALLED=1`. `free-vm`'s configs go inside the script that
+`wsl.sh` sends, never to the Windows disk, and are deleted from the
+distro at the end. The log stays in `/root/vpncell-itest/itest.log`.
+
+Output over SSH comes in large blocks (Windows buffers it); read the log
+in the distro for the current state. A full run takes about 25 minutes.
+
+In mirrored mode, TCP and UDP to `127.0.0.1` go to Windows (`ip rule` 1,
+table 127, through `loopback0`), and Windows sends them back only to ports
+a Linux process bound. Kernel WireGuard sockets are not seen, so the lab's
+WireGuard servers (`Endpoint = 127.0.0.1:51900+index`) get nothing. For
+the run, `itest-distro.sh` adds `ip rule add pref 0 to 127.0.0.1 ipproto
+udp dport 51901-52055 lookup local` and removes it at the end.
 
 ### Change or rebuild
 
 - Take a named snapshot before a risky change; roll back with `qm
   rollback 134 clean-setup`.
-- Windows Update may restart the VM. That is fine for a lab VM.
-- If the address changes, update `LAB_WIN11_ADDR` in the env file.
+- Windows Update no longer installs or restarts by itself (see above).
+  Install updates by hand when no test runs.
+- If the address changes (the Proxmox guest agent shows the new one:
+  `qm guest cmd 134 network-get-interfaces`), update `LAB_WIN11_ADDR` in
+  the env file. Check that the new address has the SSH host keys recorded
+  for the old one (`ssh-keygen -F <old>` against `ssh-keyscan <new>`)
+  before you add them to `known_hosts`.
