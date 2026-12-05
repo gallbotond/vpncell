@@ -248,8 +248,12 @@ func (c *capture) assertNoLeaks(markers ...string) {
 	// keepalives to the closed port of an earlier client) quote a packet from
 	// the VPN port; they carry no profile traffic.
 	icmpErr := "(icmp6 and ip6[40] == 1 and (ip6[88:2] == 51820 or ip6[88:2] == 1194))"
-	if n, s := c.count(fmt.Sprintf("host %s and not (udp port 51820 or udp port 1194) and not %s", vmEndpoint, icmpErr)); n > 0 {
-		c.t.Errorf("LEAK: %d non-tunnel packets to the VPN endpoint on %s:\n%s", n, c.iface, s)
+	// Without the test VM (VPNCELL_TEST_VM=0) there is no VPN endpoint, and
+	// "host  and ..." is not a filter tcpdump can parse.
+	if vmEndpoint != "" {
+		if n, s := c.count(fmt.Sprintf("host %s and not (udp port 51820 or udp port 1194) and not %s", vmEndpoint, icmpErr)); n > 0 {
+			c.t.Errorf("LEAK: %d non-tunnel packets to the VPN endpoint on %s:\n%s", n, c.iface, s)
+		}
 	}
 	for _, m := range markers {
 		if c.containsMarker(m) {
