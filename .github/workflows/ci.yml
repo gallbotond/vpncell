@@ -1,5 +1,11 @@
 # CI for pull requests and main (issue #67). No secrets: `make itest` needs
 # root, the test VM and .env, so it stays on the developer's host.
+#
+# Docs-only pull requests (issue #126): the workflow always starts, so the
+# required checks `linux` and `cross-compile` always report. The `changes`
+# job decides; when the change is docs-only, the steps of those two jobs are
+# skipped one by one (not the jobs: a job-level skip may block the required
+# check). Rules for "docs-only": .github/scripts/docs-only.sh.
 name: CI
 
 on:
@@ -15,30 +21,74 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: linux
+  changes:
+    name: changes
     runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Docs-only change?
+        id: docs
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          # Anything but a pull request (a push to main) runs everything.
+          if [ "$EVENT" != pull_request ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "$EVENT: full run"
+            exit 0
+          fi
+          # --no-renames lists both paths of a rename, so a move out of
+          # code into docs/ still counts as a code change.
+          git diff --no-renames --name-only "origin/$BASE_REF...HEAD" > changed.txt
+          cat changed.txt
+          docs_only=$(.github/scripts/docs-only.sh < changed.txt)
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  linux:
+    name: linux
+    needs: changes
+    runs-on: ubuntu-latest
+    env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+    steps:
+      - name: Docs-only change, tests skipped
+        if: env.DOCS_ONLY == 'true'
+        run: echo "Only docs changed; nothing to build or test."
+      - uses: actions/checkout@v5
+        if: env.DOCS_ONLY != 'true'
       - uses: actions/setup-go@v6
+        if: env.DOCS_ONLY != 'true'
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v5
+        if: env.DOCS_ONLY != 'true'
         with:
           node-version: 22
       - name: Cache extension/node_modules
+        if: env.DOCS_ONLY != 'true'
         uses: actions/cache@v4
         with:
           path: extension/node_modules
           key: node-modules-${{ runner.os }}-node22-${{ hashFiles('extension/package-lock.json') }}
-      - run: make build
-      - run: make test
+      - if: env.DOCS_ONLY != 'true'
+        run: make build
+      - if: env.DOCS_ONLY != 'true'
+        run: make test
 
   cross-compile:
     name: cross-compile
+    needs: changes
     runs-on: ubuntu-latest
     env:
+      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
       CGO_ENABLED: "0"
       # Packages that must build on Windows and macOS. Each one is built
       # and vetted for every target; vet compiles the tests too, so a
@@ -60,12 +110,18 @@ jobs:
         ./internal/reach
         ./internal/socks
     steps:
+      - name: Docs-only change, build skipped
+        if: env.DOCS_ONLY == 'true'
+        run: echo "Only docs changed; nothing to build or vet."
       - uses: actions/checkout@v5
+        if: env.DOCS_ONLY != 'true'
       - uses: actions/setup-go@v6
+        if: env.DOCS_ONLY != 'true'
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: go build and go vet for windows and darwin
+        if: env.DOCS_ONLY != 'true'
         run: |
           set -eu
           for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
