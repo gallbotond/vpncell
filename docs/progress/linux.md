@@ -442,7 +442,8 @@ passed before each run. Tests run against the installed package
   second factor exit 3 with one login; name not resolved, dropped
   connection and refused client certificate retried), `OutputLines`, and
   OC2's tests, plus an IPv4-only check (no IPv6 route, `curl -6` fails).
-  Full suite against 0.9.28: FULLSUITE3.
+  Full suite against 0.9.28 (with `free-vm`): 71 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
 
 ## Issue run (2026-11-28)
 
