@@ -408,7 +408,10 @@ them. Install them by hand between runs (Settings, Windows Update).
 inside the distro (W1, #111). It needs `free-vm`'s client configs on the
 dev host (`test/scripts/vm-fetch-configs.sh`) unless
 `VPNCELL_TEST_VM=0`. One agent at a time, and never while `make itest`
-on the dev host uses `free-vm` (both use the same `vpncell-test` clients).
+on the dev host uses `free-vm`: the dev host has its own WireGuard client
+(`vpncell-test-host`) since 2026-12-06, but both still use the one
+`vpncell-test` OpenVPN certificate, and two `vm-ovpn` connections knock
+each other off.
 
 ```bash
 packaging/build-deb.sh 0.9.N
