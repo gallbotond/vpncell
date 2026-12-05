@@ -16,3 +16,4 @@ Only the macOS track edits this file. Add one row per merged PR.
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
+| [#124](https://github.com/gallbotond/vpncell/issues/124) Spike: vpncell inside a Linux VM on macOS (Lima / Virtualization.framework). Does not change the approved plan (§17.13 item 1). | `feat/mac-spike-linux-vm` | – | Not started. Blocked: needs a Mac or a runner that can run a VM (DESIGN.md §17.12) |
