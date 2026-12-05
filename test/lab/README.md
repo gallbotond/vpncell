@@ -388,7 +388,8 @@ yet: Windows Firefox.
 Packages added in the distro after `clean-setup`: `wireguard-tools` and
 `tcpdump` (by the spike); `openvpn`, `openconnect`, `ocserv`,
 `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins`,
-`nftables`, `jq` and the `vpncell` package under test (by
+`nftables`, `jq` (and, for the OpenConnect tests since OC3, `openssl` and
+`oathtool`) and the `vpncell` package under test (by
 `itest-distro.sh`, W1 #111). The same script masks the system ocserv and
 strongSwan units, as `test/scripts/lab-setup.sh` does on the dev host,
 and creates the test users `vctest1`–`vctest3`; `vpncell` (the distro

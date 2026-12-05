@@ -20,7 +20,8 @@ done
 
 # What the suite and its lab run (test/integration, test/lab).
 pkgs="openvpn openconnect ocserv charon-systemd strongswan-swanctl
-libcharon-extra-plugins nftables iproute2 curl jq tcpdump wireguard-tools dbus"
+libcharon-extra-plugins nftables iproute2 curl jq tcpdump wireguard-tools dbus
+openssl oathtool"
 missing=()
 for p in $pkgs; do
 	[[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null) == ii* ]] || missing+=("$p")
