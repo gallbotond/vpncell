@@ -406,13 +406,22 @@ them. Install them by hand between runs (Settings, Windows Update).
 ### Run the integration suite in the distro
 
 `test/lab/win11/itest.sh` runs the integration suite against a `.deb`
-inside the distro (W1, #111). It needs `free-vm`'s client configs on the
-dev host (`test/scripts/vm-fetch-configs.sh`) unless
-`VPNCELL_TEST_VM=0`. One agent at a time, and never while `make itest`
-on the dev host uses `free-vm`: the dev host has its own WireGuard client
-(`vpncell-test-host`) since 2026-12-06, but both still use the one
-`vpncell-test` OpenVPN certificate, and two `vm-ovpn` connections knock
-each other off.
+inside the distro (W1, #111). Unless `VPNCELL_TEST_VM=0`, it needs
+lab-win11's own `free-vm` configs on the dev host (root-only, in
+`/var/lib/vpncell-test/vm`):
+
+- `vm-wg-win11.conf`: wg-easy client `vpncell-test-win11` (10.8.0.8,
+  created 2026-12-06). The dev host uses its own client in `vm-wg.conf`.
+  Never send the dev host's file: wg-easy keeps the newest handshake
+  timestamp per key, so one key on two machines locks one of them out.
+  The script refuses to run without this file.
+- `vm-ovpn-win11.ovpn` if it exists; else the shared `vm-ovpn.ovpn` (one
+  certificate for both machines: two `vm-ovpn` connections at once knock
+  each other off; the script warns).
+
+In the distro they are named `vm-wg.conf` and `vm-ovpn.ovpn`, as the suite
+expects. One agent at a time, and never while `make itest` on the dev
+host uses `free-vm`.
 
 ```bash
 packaging/build-deb.sh 0.9.N
