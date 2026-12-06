@@ -721,13 +721,36 @@ stdin is a terminal):
   if it uses another key). Decided in 4.5.11 item 7; OC8 tests the
   GlobalProtect portal → gateway step and OC9 a load-balanced ASA.
 
-- **SSO port 29786:** openconnect listens on this fixed local port for the
-  browser's callback (4.5.1). Only one SSO login can run at a time on the
-  host; a second one, or another local user who holds the port, makes it
-  fail with `Failed to listen on local port 29786`. Whether openconnect
-  listens on IPv4 only, and so whether another user could listen on
-  `[::1]:29786` and receive the redirect, is checked in OC6 before SSO
-  ships.
+- **SSO port 29786** (measured in OC6, openconnect 9.12): openconnect
+  listens on this fixed local port for the browser's callback (4.5.1) on
+  **`[::1]` only** (IPv6 loopback, backlog 1; nothing on `127.0.0.1`).
+  Only one SSO login can run at a time on the host: a second one, or any
+  local process that holds the port, makes it fail at once with `Failed to
+  listen on local port 29786: Address already in use`. A login whose
+  browser was closed keeps the port until it is interrupted (Ctrl-C).
+  What a local process that listens on `127.0.0.1:29786` (a browser may try
+  that address for `localhost`) could receive is not the session: ocserv
+  encrypts the token to the client's own ephemeral key (its OIDC
+  documentation), so it can only make a login fail.
+- **The flow** (OC6, ocserv 1.6.0 `auth = "oidc[...,mode=browser]"`, Dex):
+  the CLI runs `openconnect --authenticate --external-browser CMD`;
+  openconnect asks ocserv for the login (the `single-sign-on-v2` form),
+  runs `CMD <authorization URL>` as the user, and listens on the port;
+  the browser logs in at the provider, which redirects to ocserv's
+  `/sso/callback`; ocserv exchanges the code (PKCE) and validates the ID
+  token; the browser is redirected to openconnect's port, which sends it on
+  to ocserv's final page; openconnect gets the token and prints the five
+  assignments of 4.5.1, the cookie among them. From there the daemon and
+  the unit behave as for a typed login (4.5.8 steps 4–6). `CMD` is
+  `$VPNCELL_BROWSER` (a command name or absolute path, no spaces) or
+  `/usr/bin/xdg-open`; the tests use a script that fills in Dex's form.
+  Embedded-browser flows (a client without `--external-browser`) are not
+  supported. ocserv asks for scope `openid` only, so the claim it uses for
+  the user name must be one that is always in the token (`sub` in the lab).
+- **Lab note (OC6):** ocserv 1.6.0 refuses an ID token whose header has no
+  `"typ": "JWT"`; Dex 2.45.1 signs without it, so the lab's Dex is built
+  with that one line changed (`test/scripts/lab-setup.sh`). Keycloak, the
+  provider of OC9, sends `typ: JWT`.
 - Without a terminal (Firefox brings up an `on-use` profile), nothing can
   prompt: the profile stays `login-needed` and the popup shows
   `vpncell login <profile>` (OC7). A login button in the popup is a

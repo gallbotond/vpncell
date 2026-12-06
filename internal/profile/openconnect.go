@@ -49,7 +49,7 @@ const (
 
 // supportedLogins are the login methods this build implements; the others
 // come with later layers (DESIGN.md §4.5.10).
-var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true, LoginInteractive: true}
+var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true, LoginInteractive: true, LoginSSO: true}
 
 // supportedProtocols: anyconnect first; OC8 adds the others.
 var supportedProtocols = map[string]bool{ProtocolAnyConnect: true}
@@ -107,7 +107,7 @@ func (o *OpenConnect) validate() error {
 		return fmt.Errorf("login is required")
 	}
 	if !supportedLogins[o.Login] {
-		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s, %s)", o.Login, LoginPasswordFile, LoginCertificate, LoginInteractive)
+		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s, %s, %s)", o.Login, LoginPasswordFile, LoginCertificate, LoginInteractive, LoginSSO)
 	}
 	if o.User != "" {
 		if err := CheckLoginName(o.User); err != nil {

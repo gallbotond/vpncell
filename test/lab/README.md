@@ -70,7 +70,23 @@ layer OC1):
   `ocserv.conf`, pid file, sec-mod and occtl sockets and log
   (`ocserv.log`) in `servers/<name>/`. `ocserv.service` and
   `ocserv.socket` stay masked and are never started. ocserv 1.6.0 under
-  `/opt/vpncell-lab` is for SSO (OC6), not used here.
+  `/opt/vpncell-lab` is for the SSO variant (below).
+- **SSO variant** (`OcservOptions{SSO: true}`, OC6, #87): ocserv 1.6.0
+  with `auth = "oidc[config=…/oidc.json,mode=browser]"` and Dex
+  (`/opt/vpncell-lab/bin/dex`), both in the lab namespace; Dex listens on
+  `127.0.0.1:5556` there (the issuer is `http://127.0.0.1:5556/dex`, which
+  ocserv must reach at exactly that address) and a forwarder offers it on
+  the host loopback as `Server.DexAddr` (`127.0.99.<index>:5556`). A static
+  public client `ocserv-lab` (PKCE) redirects to the gateway's
+  `/sso/callback`; one account is generated at runtime (`Server.SSOLogin`,
+  the email Dex's local login takes, and `SSOPassword`; also in
+  `servers/<name>/sso.env`, 0600). The user-name claim is `sub` (ocserv
+  asks for scope `openid` only). ocserv 1.6.0 needs `"typ": "JWT"` in the
+  ID token's header and Dex does not set it, so `lab-setup.sh` builds Dex
+  with that one line changed (`dex.typ-jwt` marks the binary). The tests'
+  scripted browser (`test/integration/openconnect_sso_test.go`) is a curl
+  script that `vpncell login` runs through `$VPNCELL_BROWSER`; it reaches
+  Dex with `--connect-to 127.0.0.1:5556:<DexAddr>`.
 - Login: `plain` with an `ocpasswd` file; one test user (`vclab-<random>`)
   with a random password, set through `ocpasswd`'s stdin. `Server.User`,
   `Server.Password` and `Server.PasswordFile` (0600) hold them.

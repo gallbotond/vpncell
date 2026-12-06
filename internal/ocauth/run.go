@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 )
 
 // Params are what the daemon replies to a login request without a cookie
@@ -34,9 +35,24 @@ func Args(p Params) []string {
 		a = append(a, "--user="+p.User)
 	}
 	if p.Method == "sso" {
-		a = append(a, "--external-browser=/usr/bin/xdg-open")
+		a = append(a, "--external-browser="+Browser())
 	}
 	return append(a, "--", p.Gateway)
+}
+
+// BrowserEnv names the environment variable with the browser command for
+// SSO logins; openconnect runs it with the login page's URL as its only
+// argument, as the calling user.
+const BrowserEnv = "VPNCELL_BROWSER"
+
+// Browser returns the command that opens the login page: $VPNCELL_BROWSER
+// if set to a command name or an absolute path (no spaces: openconnect
+// gets it as one word), else /usr/bin/xdg-open.
+func Browser() string {
+	if b := os.Getenv(BrowserEnv); b != "" && !strings.ContainsAny(b, " \t\n\r\x00") && !strings.HasPrefix(b, "-") {
+		return b
+	}
+	return "/usr/bin/xdg-open"
 }
 
 // ErrNotInstalled: openconnect is missing on this machine.

@@ -617,6 +617,7 @@ sudo vpncell import corp --openconnect https://vpn.example.com/eng \
 | `--usergroup G` | the gateway's user group (authgroup) |
 | `--allow-host H` | a host the login may be redirected to (load balancing); its certificate must match a pin too |
 | `--login interactive` | no stored secret: you type the password (and a one-time code) with `vpncell login NAME` |
+| `--login sso` | no stored secret: `vpncell login NAME` opens the gateway's single sign-on page in your own browser |
 | `--no-dtls` | TLS only |
 | `--reconnect-timeout S` | how long openconnect keeps reconnecting before it gives up (default 300 s) |
 
@@ -655,6 +656,27 @@ ends the session, when its login expires, and after `vpncell down`
 (`down` logs the session off at the gateway). A daemon restart keeps a
 running tunnel up but loses the cookie, so a tunnel that then drops for
 longer than `reconnect_timeout` needs a login again.
+
+### Single sign-on (SAML or OIDC in your browser)
+
+A profile imported with `--login sso` logs in through the gateway's single
+sign-on page. `vpncell login NAME` runs `openconnect --external-browser` as
+you: your own browser opens the page (`xdg-open`, or the command in
+`$VPNCELL_BROWSER`), you log in there (with whatever the identity provider
+asks, one-time codes included), and openconnect receives the result on a
+local port, so a session you already have at the provider is used.
+Everything else is as for the terminal login above: the daemon only gets
+the session cookie, `login-needed`, `down` and expiry work the same.
+
+- The login needs the local port **29786** (openconnect listens on `[::1]`
+  only). Only one SSO login can run at a time; a second one fails at once
+  with "Failed to listen on local port 29786". A login whose browser was
+  closed keeps the port until you press Ctrl-C.
+- Gateways that only work with an *embedded* browser (no external-browser
+  support) are not supported.
+- If no browser can be started (a terminal over SSH), run `vpncell login`
+  on the machine that has one, or set `VPNCELL_BROWSER` to a command that
+  prints or forwards the URL; it gets the URL as its only argument.
 
 A login in use is never replaced: while a tunnel runs or a cookie is held,
 `vpncell login` says `already_up` and names who logged in; run `vpncell down`

@@ -149,6 +149,14 @@ func TestArgs(t *testing.T) {
 	if sso[len(sso)-3] != "--external-browser=/usr/bin/xdg-open" {
 		t.Errorf("sso: %q", sso)
 	}
+	// The user's own browser command (also how the tests drive a scripted
+	// one); a value with spaces or an option-like start is ignored.
+	for v, want := range map[string]string{"firefox": "firefox", "/opt/b/open-url": "/opt/b/open-url", "a b": "/usr/bin/xdg-open", "--x": "/usr/bin/xdg-open", "": "/usr/bin/xdg-open"} {
+		t.Setenv(BrowserEnv, v)
+		if got := Browser(); got != want {
+			t.Errorf("%s=%q: %q, want %q", BrowserEnv, v, got, want)
+		}
+	}
 }
 
 // What a login may ask the tunnel to connect to (OC5 review): no query or

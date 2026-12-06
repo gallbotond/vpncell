@@ -5,9 +5,10 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
-**OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
-PR #122, merged), OC3 (#84, PR #123, merged) and OC4 (#85): see "New
-backends, layer 2 and up". Next: OC6 (#87). OC5 (#86) is in [#131](https://github.com/gallbotond/vpncell/pull/131).
+**OpenConnect layers OC2–OC6 (2026-11-30 to 2026-12-06).** OC2–OC5
+(#83–#86, PRs #122, #123, #130, #131) are merged; OC6 (#87, SSO) is in
+PR_OC6. See "New backends, layer 2 and up". Next: OC7 (#88) and the IKEv2
+layers (IK2 #93 can start: its lab decision is DESIGN.md 4.6.10 item 6).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
