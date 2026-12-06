@@ -2138,7 +2138,7 @@ so they are optional.
 | Place | What runs there | Limits |
 |---|---|---|
 | Local lab (this host, namespaces, §15.1) | 2 × ocserv 1.3, ocserv 1.6 + Dex for SSO, 2 × strongSwan, 1 × libreswan, optional FreeRADIUS | No Docker or libvirt networks and no nested VMs on this host; only the lab's test veths. Host routing, `ip rule`s and firewall stay unchanged. Lab SAs and policies live in lab namespaces. |
-| Test VM `free-vm` (gcloud e2-micro, Docker) | 1 × ocserv, 1 × strongSwan, next to wg-easy and OpenVPN | 1 GB RAM, about 440 MB free on 2026-11-28, no `/dev/kvm`: small containers only (limit about 64 MB each). Gives the real IPv6 internet path, exit IP and leak captures. Changes follow the VM rules (backups, README note). |
+| Test VM `free-vm` (gcloud e2-micro, Docker) | 1 × ocserv (built 2026-12-06 from Debian 12's ocserv 1.1.6, `test/lab/vm-ocserv/`), 1 × strongSwan, next to wg-easy and OpenVPN | 1 GB RAM, about 440 MB free on 2026-11-28, no `/dev/kvm`: small containers only (limit about 64 MB each). Gives the real IPv6 internet path, exit IP and leak captures. Changes follow the VM rules (backups, README note). |
 | Homelab (Proxmox), created by the user | Keycloak, Cisco ASAv, Windows Server RRAS (#63) | Reached over the LAN from this host. Interop only; nothing in `make itest` depends on them. |
 | Larger gcloud VM, on demand (#64) | Pay-as-you-go FortiGate or Palo Alto VM-Series | Only for checks the homelab cannot do, because the vendor's free option does not allow them. The user decides each time; create, test and delete the same day. |
 

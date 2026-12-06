@@ -236,22 +236,47 @@ func (c *capture) containsMarker(marker string) bool {
 	return true
 }
 
+// vpnPorts are the VPN ports of the WireGuard and OpenVPN test servers on
+// the VM; ocPorts are the OpenConnect gateway's.
+const (
+	vpnPorts = "udp port 51820 or udp port 1194"
+	ocPorts  = "tcp port 443 or udp port 443"
+)
+
+// icmpSrcPorts are the VPN ports as quoted in ICMP errors the host sends
+// back (see icmpErr below).
+var (
+	vpnICMPPorts = []int{51820, 1194}
+	ocICMPPorts  = []int{443}
+)
+
 // assertNoLeaks checks the standard leak conditions.
 func (c *capture) assertNoLeaks(markers ...string) {
 	c.t.Helper()
+	c.assertNoLeaksPorts(vpnPorts, vpnICMPPorts, markers...)
+}
+
+// assertNoLeaksPorts is assertNoLeaks for a VPN whose encrypted traffic to
+// the endpoint uses ports (a pcap filter expression).
+func (c *capture) assertNoLeaksPorts(ports string, icmpPorts []int, markers ...string) {
+	c.t.Helper()
 	c.stop()
-	if n, s := c.count("net 10.99.0.0/24 or net 10.200.0.0/16 or net 172.30.0.0/16 or net 10.0.70.0/24 or net 10.8.0.0/24"); n > 0 {
+	if n, s := c.count("net 10.99.0.0/24 or net 10.200.0.0/14 or net 10.204.0.0/24 or net 172.30.0.0/16 or net 10.0.70.0/24 or net 10.8.0.0/24"); n > 0 {
 		c.t.Errorf("LEAK: %d packets to test destinations on %s:\n%s", n, c.iface, s)
 	}
 	// ICMP errors that the host kernel sends back for tunnel packets from the
 	// server (for example "port unreachable" when wg-easy keeps sending
 	// keepalives to the closed port of an earlier client) quote a packet from
 	// the VPN port; they carry no profile traffic.
-	icmpErr := "(icmp6 and ip6[40] == 1 and (ip6[88:2] == 51820 or ip6[88:2] == 1194))"
+	var quoted []string
+	for _, p := range icmpPorts {
+		quoted = append(quoted, fmt.Sprintf("ip6[88:2] == %d", p))
+	}
+	icmpErr := "(icmp6 and ip6[40] == 1 and (" + strings.Join(quoted, " or ") + "))"
 	// Without the test VM (VPNCELL_TEST_VM=0) there is no VPN endpoint, and
 	// "host  and ..." is not a filter tcpdump can parse.
 	if vmEndpoint != "" {
-		if n, s := c.count(fmt.Sprintf("host %s and not (udp port 51820 or udp port 1194) and not %s", vmEndpoint, icmpErr)); n > 0 {
+		if n, s := c.count(fmt.Sprintf("host %s and not (%s) and not %s", vmEndpoint, ports, icmpErr)); n > 0 {
 			c.t.Errorf("LEAK: %d non-tunnel packets to the VPN endpoint on %s:\n%s", n, c.iface, s)
 		}
 	}
@@ -264,7 +289,9 @@ func (c *capture) assertNoLeaks(markers ...string) {
 }
 
 // tunnelPackets counts packets to the VPN endpoint on the VPN ports.
-func (c *capture) tunnelPackets() int {
-	n, _ := c.count(fmt.Sprintf("host %s and (udp port 51820 or udp port 1194)", vmEndpoint))
+func (c *capture) tunnelPackets() int { return c.tunnelPacketsPorts(vpnPorts) }
+
+func (c *capture) tunnelPacketsPorts(ports string) int {
+	n, _ := c.count(fmt.Sprintf("host %s and (%s)", vmEndpoint, ports))
 	return n
 }

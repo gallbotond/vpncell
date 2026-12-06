@@ -1,12 +1,14 @@
 package openconnect
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/gallbotond/vpncell/internal/backend"
@@ -367,4 +369,47 @@ func TestCertArgs(t *testing.T) {
 	if !slices.Contains(ta, "--certificate=/s/cert.pem") {
 		t.Errorf("%q", ta)
 	}
+}
+
+// TestHostNetworkChangeSignal: SIGUSR2 goes to the unit's main process only
+// while the hook reports connected (DESIGN.md §4.5.7).
+func TestHostNetworkChangeSignal(t *testing.T) {
+	old := brand.RunDir
+	brand.RunDir = t.TempDir()
+	defer func() { brand.RunDir = old }()
+	oldKill := killMain
+	defer func() { killMain = oldKill }()
+	var sent []string
+	killMain = func(ctx context.Context, unit string, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprint(unit, " ", int(sig)))
+		return nil
+	}
+	b := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p := &profile.Profile{Name: "t-x"}
+	for _, c := range []struct {
+		name string
+		st   *State
+		want int
+	}{
+		{"no state", nil, 0},
+		{"starting", &State{Phase: PhaseStarting}, 0},
+		{"reconnecting", &State{Phase: PhaseReconnecting}, 0},
+		{"failed", &State{Phase: PhaseFailed, Reason: ReasonAuthFailure}, 0},
+		{"disconnected", &State{Phase: PhaseDisconnected}, 0},
+		{"connected", &State{Phase: PhaseConnected}, 1},
+	} {
+		RemoveState(p.Name)
+		if c.st != nil {
+			WriteState(p.Name, *c.st)
+		}
+		sent = nil
+		b.OnHostNetworkChange(context.Background(), p, "vpnoc1")
+		if len(sent) != c.want || (c.want == 1 && sent[0] != "vpncell-openconnect@t-x.service 12") {
+			t.Errorf("%s: sent %v, want %d (SIGUSR2 = 12 to the unit)", c.name, sent, c.want)
+		}
+	}
+	// A failing signal is not fatal.
+	killMain = func(context.Context, string, syscall.Signal) error { return fmt.Errorf("no main process") }
+	WriteState(p.Name, State{Phase: PhaseConnected})
+	b.OnHostNetworkChange(context.Background(), p, "vpnoc1")
 }

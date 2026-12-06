@@ -10,7 +10,11 @@ out=/var/lib/vpncell-test/vm
 sudo install -d -m 0700 "$out"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 U=${WGE_URL%/}
-id=$(curl -fsS -u "$WGE_USER:$WGE_PASS" "$U/api/client" | jq '.[] | select(.name=="vpncell-test") | .id')
+# One WireGuard client per machine: a server accepts a handshake only with a
+# newer timestamp than the last one from that key, so two machines on one
+# key lock each other out (README "Test VM changes" 7). This host's client.
+client=${VPNCELL_TEST_WG_CLIENT:-vpncell-test-linux}
+id=$(curl -fsS -u "$WGE_USER:$WGE_PASS" "$U/api/client" | jq --arg n "$client" '.[] | select(.name==$n) | .id')
 curl -fsS -u "$WGE_USER:$WGE_PASS" "$U/api/client/$id/configuration" > "$tmp/vm-wg.conf"
 U=${OVUI_URL%/}; J=$tmp/jar
 x=$(curl -fsS -c "$J" -b "$J" "$U/login" | grep -o 'name="_xsrf" value="[^"]*"' | sed 's/.*value="//;s/"//')

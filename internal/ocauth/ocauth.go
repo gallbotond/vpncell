@@ -162,7 +162,11 @@ func Check(o *profile.OpenConnect, r Result) (Checked, error) {
 		if !ok {
 			return Checked{}, fmt.Errorf("the login's resolve entry %q does not name %s and an IP address", printableValue(r.Resolve), host)
 		}
-		c.Resolve = host + ":" + ip.String()
+		// A gateway given as an IP address needs no name resolution:
+		// --resolve is only passed on for a host name.
+		if _, err := netip.ParseAddr(host); err != nil {
+			c.Resolve = host + ":" + ip.String()
+		}
 	}
 	return c, nil
 }
@@ -181,14 +185,16 @@ func HostAllowed(o *profile.OpenConnect, host string) bool {
 	return false
 }
 
-// resolveIP splits "host:ip" (the IP may be an IPv6 literal, with or
-// without brackets) for the expected host.
+// resolveIP splits "host:ip" for the expected host. The host part is the
+// host as openconnect prints it: an IPv6 literal comes in brackets
+// ("[2001:db8::1]:2001:db8::1", seen against a real gateway); the IP may
+// be an IPv6 literal, with or without brackets.
 func resolveIP(s, host string) (netip.Addr, bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != ':' {
 			continue
 		}
-		if !strings.EqualFold(s[:i], host) {
+		if !strings.EqualFold(s[:i], host) && !strings.EqualFold(s[:i], "["+host+"]") {
 			continue
 		}
 		v := strings.TrimSuffix(strings.TrimPrefix(s[i+1:], "["), "]")

@@ -43,7 +43,9 @@ func TestPingLab(t *testing.T) {
 		checkPingRange(t, s.a)
 		srv := theLab.Servers[s.sa]
 		pingOK(t, s.a, "10.99.0.53")
-		pingOK(t, s.a, "-6", srv.TunAddr6.Addr().String())
+		if srv.TunAddr6.IsValid() { // the OpenConnect lab gateways are IPv4 only
+			pingOK(t, s.a, "-6", srv.TunAddr6.Addr().String())
+		}
 		// Still no capabilities in the session (the binary just runs
 		// without its file capabilities).
 		r := inProfile(t, userAllowed, s.a, "grep", "-E", "^(CapEff|CapPrm|CapBnd|NoNewPrivs)", "/proc/self/status")

@@ -24,14 +24,35 @@ import (
 const (
 	ocGW1    = "ocgw1"
 	ocGW1Idx = 31 // gateway 127.0.99.31, pool 10.202.31.0/24, service 10.99.0.131
+	ocGW2    = "ocgw2"
+	ocGW2Idx = 35 // the second gateway (OC4): overlap with the first
 )
 
 func setupOpenConnectLab() error {
-	s, err := theLab.AddOcserv(ocGW1, ocGW1Idx)
-	if err != nil {
-		return err
+	for _, g := range []struct {
+		name, profile string
+		idx           int
+	}{{ocGW1, "t-oc1", ocGW1Idx}, {ocGW2, "t-oc2", ocGW2Idx}} {
+		s, err := theLab.AddOcserv(g.name, g.idx)
+		if err != nil {
+			return err
+		}
+		if err := importOC(g.profile, s); err != nil {
+			return err
+		}
 	}
-	return importOC("t-oc1", s)
+	return nil
+}
+
+// openConnectLabSets: OpenConnect profiles in the shared scenarios
+// (DESIGN.md §15.6 "Isolation and overlap"): two gateways, and each mixed
+// with WireGuard and OpenVPN on the same 10.99.0.0/24.
+func openConnectLabSets() []profileSet {
+	return []profileSet{
+		{"openconnect", "t-oc1", "t-oc2", ocGW1, ocGW2},
+		{"oc+wireguard", "t-oc1", "t-wg1", ocGW1, "wg1"},
+		{"oc+openvpn", "t-ovpn1", "t-oc2", "ovpn1", ocGW2},
+	}
 }
 
 // importOC imports an OpenConnect profile for a lab gateway with its
@@ -44,6 +65,14 @@ func importOC(name string, s *lab.Server, extra ...string) error {
 		return fmt.Errorf("import %s: %v: %s", name, err, out)
 	}
 	return nil
+}
+
+// needOC skips a test when the OpenConnect lab is off (VPNCELL_TEST_OC=0).
+func needOC(t testing.TB) {
+	t.Helper()
+	if !useOC {
+		t.Skip("VPNCELL_TEST_OC=0")
+	}
 }
 
 func ocUnit(p string) string { return "vpncell-openconnect@" + p + ".service" }
@@ -176,6 +205,7 @@ func ocservAttempts(t testing.TB, s *lab.Server) int {
 // the password is never in ps, the journal or /run/vpncell; down stops
 // the unit and the tun is gone.
 func TestOpenConnectSkeleton(t *testing.T) {
+	needOC(t)
 	const p = "t-oc1"
 	s := theLab.Servers[ocGW1]
 	start := time.Now()
@@ -329,6 +359,7 @@ func TestOpenConnectSkeleton(t *testing.T) {
 // tunnel (DESIGN.md §4.5.5: a connected tunnel whose tun is gone is
 // restarted).
 func TestOpenConnectFailClosed(t *testing.T) {
+	needOC(t)
 	const p = "t-oc1"
 	for _, nft := range []bool{true, false} {
 		t.Run(fmt.Sprintf("nftables=%v", nft), func(t *testing.T) {
@@ -381,6 +412,7 @@ func TestOpenConnectFailClosed(t *testing.T) {
 // systemd, not the supervisor, not a daemon restart (DESIGN.md §4.5.4,
 // §4.5.11 item 6). `vpncell up` starts it again.
 func TestOpenConnectHookFailure(t *testing.T) {
+	needOC(t)
 	const p = "t-oc1"
 	ensureDown(t, p)
 	// A test-only drop-in hides /run/netns from this profile's unit, so the
@@ -459,6 +491,7 @@ func TestOpenConnectHookFailure(t *testing.T) {
 // options are rejected; a non-interactive import without a pin fails;
 // the password is never in the profile or the report.
 func TestImportSafetyOpenConnect(t *testing.T) {
+	needOC(t)
 	s := theLab.Servers[ocGW1]
 	base := []string{"import", "t-ocrej", "--openconnect", s.URL, "--servercert", s.Pin, "--login-user", s.User, "--password-file", s.PasswordFile}
 	with := func(k, v string) []string {
@@ -520,6 +553,7 @@ func TestImportSafetyOpenConnect(t *testing.T) {
 // daemon restart; the gateway sees exactly one login (DESIGN.md §4.5.3,
 // §4.5.6). `vpncell up` tries again on request.
 func TestOpenConnectLoginRefused(t *testing.T) {
+	needOC(t)
 	const p = "t-ocpw"
 	s := theLab.Servers[ocGW1]
 	wrong := filepath.Join(t.TempDir(), "pw")
@@ -574,6 +608,7 @@ func TestOpenConnectLoginRefused(t *testing.T) {
 // TestOpenConnectUnreachable: a gateway that does not answer is retried
 // (exit 1), with the reason in status.
 func TestOpenConnectUnreachable(t *testing.T) {
+	needOC(t)
 	const p = "t-ocdown"
 	s := theLab.Servers[ocGW1]
 	down := *s

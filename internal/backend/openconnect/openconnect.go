@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	sdbus "github.com/coreos/go-systemd/v22/dbus"
@@ -349,10 +350,34 @@ func (b *Backend) inspectTun(name, ifname string, st *backend.Status) bool {
 	return found
 }
 
-// OnHostNetworkChange implements backend.Backend. openconnect notices a
-// dead connection itself (DPD) and reconnects; the SIGUSR2 nudge of
-// DESIGN.md §4.5.7 comes with OC4.
-func (b *Backend) OnHostNetworkChange(ctx context.Context, p *profile.Profile, ifname string) {}
+// OnHostNetworkChange implements backend.Backend: after a host network
+// change or resume, a connected openconnect reconnects at once (SIGUSR2
+// to the unit's main process, oc-exec, which forwards it; DESIGN.md
+// §4.5.7). Only while the hook reports "connected" (the rule of §12 item
+// 37): one that is still connecting or reconnecting is left alone.
+func (b *Backend) OnHostNetworkChange(ctx context.Context, p *profile.Profile, ifname string) {
+	if s, ok := ReadState(p.Name); !ok || s.Phase != PhaseConnected {
+		b.Log.Debug("openconnect not connected; no reconnect signal", "profile", p.Name)
+		return
+	}
+	if err := killMain(ctx, UnitName(p.Name), syscall.SIGUSR2); err != nil {
+		b.Log.Debug("openconnect reconnect signal", "profile", p.Name, "err", err)
+		return
+	}
+	b.Log.Info("openconnect: reconnect after a host network change", "profile", p.Name)
+}
+
+// killMain signals the main process of a unit (a variable so that tests
+// can replace it). systemd answers an error for a unit without a main
+// process, for example one waiting to restart.
+var killMain = func(ctx context.Context, unit string, sig syscall.Signal) error {
+	c, err := systemd()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.KillUnitWithTarget(ctx, unit, sdbus.Main, int32(sig))
+}
 
 // CleanupUnits stops vpncell-openconnect@ units left from before a crash or
 // reboot (first daemon start since boot, and package removal).
