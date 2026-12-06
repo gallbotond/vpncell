@@ -300,6 +300,13 @@ For every configured profile the daemon listens on `127.0.0.1:<port>`
 `socks5h://user:pass@127.0.0.1:<port>` for profiles you may use, for example
 `curl -x "$(vpncell socks work)" https://ifconfig.me`.
 
+`vpncell env <profile>` prints the proxy environment variables for a profile
+(`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, with `socks5h://`), for example
+`eval "$(vpncell env work)"`; `--powershell` prints PowerShell syntax. This
+is **best effort and not confined**: programs that ignore the variables
+connect directly and resolve names on the normal network, and nothing fails
+closed. Use `vpncell shell <profile>` when that matters.
+
 - Every outbound connection and every DNS lookup for a SOCKS request is made
   from a socket created **inside** the profile's namespace, by threads that
   entered the namespace once and never leave it; each socket's namespace is

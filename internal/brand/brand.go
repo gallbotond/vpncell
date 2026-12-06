@@ -28,6 +28,11 @@ const (
 	NativeBinary    = "/usr/lib/vpncell/vpncell-native"
 	SystemNMHDir    = "/usr/lib/mozilla/native-messaging-hosts"
 	ProtocolMajor   = 1
+
+	// WindowsRelay is the Windows half of the native messaging host for
+	// WSL2 (DESIGN.md §17.4 item 8); `vpncell windows-setup` copies it to
+	// the Windows user's profile.
+	WindowsRelay = "/usr/lib/vpncell/windows/vpncell-native-wsl.exe"
 )
 
 func env(key, def string) string {

@@ -36,6 +36,7 @@ Profiles:
   login <profile>                   log in to an OpenConnect profile (password, one-time code)
   down [--force|--kill] <profile>   take a profile down
   socks <profile>                   print the profile's SOCKS5 proxy URL
+  env [--powershell] <profile>      print proxy environment variables (best effort, not confined)
   current [--json]                  which session and profile this terminal is in
 
 Administration (root):
@@ -48,6 +49,7 @@ Firefox:
   firefox-setup --user              install the native messaging manifest for you
   firefox-policy install [--strict] (root) Firefox policy that stops HTTPS-record
                                     lookups outside the proxy (README "Firefox")
+  windows-setup [--strict|--remove] (WSL2) set up Windows Firefox for your Windows user
 
 Other:
   version
@@ -87,6 +89,10 @@ func main() {
 		err = cmdRemove(args)
 	case "reload":
 		_, err = client.Call(control.Request{Type: "reload"})
+	case "env":
+		err = cmdEnv(args)
+	case "windows-setup":
+		err = cmdWindowsSetup(args)
 	case "firefox-setup":
 		err = cmdFirefoxSetup(args)
 	case "firefox-policy":
@@ -539,8 +545,7 @@ func cmdSocks(args []string) error {
 	if err != nil {
 		return err
 	}
-	s := r.Socks
-	fmt.Printf("socks5h://%s:%s@%s:%d\n", s.Username, s.Password, s.Host, s.Port)
+	fmt.Println(socksURL(r.Socks))
 	return nil
 }
 
