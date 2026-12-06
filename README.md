@@ -441,6 +441,11 @@ installs signed add-ons; `packaging/amo-sign.sh` signs it as an *unlisted*
 add-on with your own AMO API keys. (The build never uploads anything to
 Mozilla.)
 
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it tests, builds
+the `.deb` and the unsigned `.xpi`, and attaches both (with `SHA256SUMS`) to a
+GitHub release. It does not sign. After the release exists, sign the extension
+yourself and add it with `gh release upload vX.Y.Z bin/signed/<file>.xpi`.
+
 ### Importing from NetworkManager
 
 If the VPN already works in NetworkManager, import that connection instead
