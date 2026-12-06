@@ -185,9 +185,20 @@ install_ocserv() {
 	ocserv_ok || die "ocserv: installed binary does not report $OCSERV_VERSION with oidc_auth"
 }
 
+# Dex signs ID tokens without a "typ" header; ocserv 1.6.0 refuses a token
+# unless its header has "typ": "JWT" ("Token malformed - wrong typ claim",
+# found in OC6). The lab's Dex is built with that one line changed; the
+# marker file says that this binary has it. Only the lab's identity
+# provider is changed, nothing of vpncell.
+DEX_TYP_MARKER=$LAB/bin/dex.typ-jwt
+
 dex_ok() {
 	local v
-	[ -x "$LAB/bin/dex" ] && v=$("$LAB/bin/dex" version 2>/dev/null) &&
+	# The marker holds the checksum of the binary it vouches for: a binary
+	# replaced by an unpatched build of the same version fails the check.
+	[ -x "$LAB/bin/dex" ] && [ -e "$DEX_TYP_MARKER" ] &&
+		grep -q "^sha256 $(sha256sum "$LAB/bin/dex" | cut -d' ' -f1)\$" "$DEX_TYP_MARKER" &&
+		v=$("$LAB/bin/dex" version 2>/dev/null) &&
 		grep -q "^Dex Version: $DEX_VERSION\$" <<<"$v"
 }
 
@@ -197,12 +208,17 @@ install_dex() {
 	git -c advice.detachedHead=false clone -q --depth 1 --branch "$DEX_VERSION" "$DEX_REPO" "$tmp/dex"
 	[ "$(git -C "$tmp/dex" rev-parse HEAD)" = "$DEX_COMMIT" ] ||
 		die "dex: tag $DEX_VERSION is not commit $DEX_COMMIT"
+	# The "typ": "JWT" header (see DEX_TYP_MARKER).
+	sed -i 's|jose.NewSigner(signingKey, &jose.SignerOptions{})|jose.NewSigner(signingKey, (\&jose.SignerOptions{}).WithType("JWT"))|' "$tmp/dex/server/signer/utils.go"
+	grep -q 'WithType("JWT")' "$tmp/dex/server/signer/utils.go" ||
+		die "dex: the signer line to patch (server/signer/utils.go) is not as expected"
 	# `go install ...@v2.x` does not work: the module path has no /v2.
 	(cd "$tmp/dex" && GOTOOLCHAIN=local go build -trimpath \
 		-ldflags "-w -X main.version=$DEX_VERSION" -o "$tmp/dex-bin" ./cmd/dex) ||
 		die "dex: build failed (Go $(go env GOVERSION))"
 	sudo install -d -m 755 "$LAB/bin"
 	sudo install -m 755 "$tmp/dex-bin" "$LAB/bin/dex"
+	{ echo "sha256 $(sha256sum "$LAB/bin/dex" | cut -d' ' -f1)"; echo "built with typ=JWT in ID token headers (lab-setup.sh)"; } | sudo tee "$DEX_TYP_MARKER" >/dev/null
 	dex_ok || die "dex: installed binary does not report $DEX_VERSION"
 }
 
@@ -325,8 +341,8 @@ check_versions() {
 		if "$o" -t -c "$c/ocserv.conf" >"$c/out" 2>&1; then ok "ocserv -t accepts auth = \"oidc[...,mode=browser]\""
 		else bad "ocserv -t rejects the OIDC browser config: $(tail -1 "$c/out")"; fi
 	fi
-	if dex_ok; then ok "dex: $("$LAB/bin/dex" version | head -1) ($("$LAB/bin/dex" version | sed -n 's/^Go Version: //p'))"
-	else bad "dex $DEX_VERSION not at $LAB/bin/dex"; fi
+	if dex_ok; then ok "dex: $("$LAB/bin/dex" version | head -1) ($("$LAB/bin/dex" version | sed -n 's/^Go Version: //p'), typ=JWT patch)"
+	else bad "dex $DEX_VERSION with the typ=JWT patch not at $LAB/bin/dex (run lab-setup.sh)"; fi
 	if fake_ok; then ok "openconnect $OPENCONNECT_VERSION fake servers: $(cd "$LAB/openconnect-tests" && ls fake-*-server.py | tr '\n' ' ')"
 	else bad "fake servers missing or changed in $LAB/openconnect-tests"; fi
 	if libreswan_ok; then ok "libreswan: $("$LIBRESWAN_DIR/usr/libexec/ipsec/pluto" --version | cut -c1-40)..."

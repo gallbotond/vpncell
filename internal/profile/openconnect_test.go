@@ -74,6 +74,24 @@ func TestOpenConnectProfile(t *testing.T) {
 	}
 }
 
+func TestOpenConnectSSOProfile(t *testing.T) {
+	text := `backend = "openconnect"
+[openconnect]
+gateway = "https://vpn.example.com/"
+server_cert = ["` + pinA + `"]
+login = "sso"
+`
+	p, err := Parse("x", []byte(text))
+	if err != nil || p.OpenConnect.Login != LoginSSO {
+		t.Fatalf("sso profile: %v", err)
+	}
+	for _, extra := range []string{"password_file = \"/etc/vpncell/secrets/x/password\"\n", "cert = \"/c.pem\"\nkey = \"/k.pem\"\n"} {
+		if _, err := Parse("x", []byte(text+extra)); err == nil {
+			t.Errorf("sso with %q accepted", extra)
+		}
+	}
+}
+
 func TestCheckGatewayURL(t *testing.T) {
 	for _, ok := range []string{"https://vpn.example.com", "https://vpn.example.com/", "https://vpn.example.com:8443/group",
 		"https://127.0.99.21/", "https://[2001:db8::1]/", "https://[2001:db8::1]:443/x"} {

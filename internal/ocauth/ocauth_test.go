@@ -1,6 +1,8 @@
 package ocauth
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -148,6 +150,46 @@ func TestArgs(t *testing.T) {
 	sso := Args(Params{Gateway: "https://g/", Protocol: "anyconnect", ServerCert: []string{pinA}, Method: "sso"})
 	if sso[len(sso)-3] != "--external-browser=/usr/bin/xdg-open" {
 		t.Errorf("sso: %q", sso)
+	}
+	// The user's own browser command. openconnect runs it with posix_spawn
+	// (no PATH search), so a name is resolved here and the result is an
+	// absolute path; one that cannot be used falls back with a warning.
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "my-browser")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "not-executable")
+	os.WriteFile(plain, []byte("x"), 0o644)
+	spaced := filepath.Join(dir, "my browser")
+	os.WriteFile(spaced, []byte("#!/bin/sh\n"), 0o755)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	for _, c := range []struct {
+		val, want string
+		warn      bool
+	}{
+		{"", DefaultBrowser, false},
+		{"my-browser", exe, false}, // a name: found on PATH
+		{exe, exe, false},          // an absolute path
+		{spaced, spaced, false},    // a path with a space is one word for posix_spawn
+		{"no-such-browser", DefaultBrowser, true},
+		{plain, DefaultBrowser, true},
+		{"/nonexistent/browser", DefaultBrowser, true},
+		{"a\nb", DefaultBrowser, true},
+	} {
+		t.Setenv(BrowserEnv, c.val)
+		got, w := Browser()
+		if got != c.want || (w != "") != c.warn {
+			t.Errorf("%s=%q: %q (warning %q), want %q (warning: %v)", BrowserEnv, c.val, got, w, c.want, c.warn)
+		}
+	}
+	// A relative path with a slash is made absolute.
+	wd, _ := os.Getwd()
+	os.Chdir(dir)
+	defer os.Chdir(wd)
+	t.Setenv(BrowserEnv, "./my-browser")
+	if got, w := Browser(); got != exe || w != "" {
+		t.Errorf("relative path: %q %q, want %q", got, w, exe)
 	}
 }
 

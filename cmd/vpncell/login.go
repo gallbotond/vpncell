@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gallbotond/vpncell/internal/client"
@@ -46,7 +49,11 @@ func loginFlow(name string) (*control.Response, error) {
 	}
 	lp := r.Login
 	fmt.Fprintf(os.Stderr, "vpncell: logging in to %s for profile %s\n", lp.Gateway, name)
-	res, err := ocauth.Authenticate(ocauth.Params{Gateway: lp.Gateway, Protocol: lp.Protocol, ServerCert: lp.ServerCert,
+	// SIGTERM and SIGHUP (a closed terminal) cancel the login and stop
+	// openconnect; Ctrl-C reaches it with the process group anyway.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	res, err := ocauth.Authenticate(ctx, ocauth.Params{Gateway: lp.Gateway, Protocol: lp.Protocol, ServerCert: lp.ServerCert,
 		Usergroup: lp.Usergroup, User: lp.User, Method: lp.Method}, os.Stdin, os.Stderr)
 	if err != nil {
 		return nil, err

@@ -66,8 +66,14 @@ type Server struct {
 	// OTPSecret (hex) for ocserv's OTP variant; ClientCert, ClientKey
 	// (PEM) and ClientP12 (PKCS#12, no passphrase) for its certificate
 	// variant.
-	OTPSecret                        string
-	ClientCert, ClientKey, ClientP12 string
+	OTPSecret string
+	// SSO variant (OC6): the OIDC login at Dex. SSOUser and SSOPassword
+	// are the Dex account; DexAddr is Dex on the host loopback (a
+	// forwarder into the lab namespace), where a scripted browser can
+	// reach what the authorization request calls http://127.0.0.1:5556.
+	SSOUser, SSOLogin, SSOPassword, DexAddr string
+	ocBin                                   string
+	ClientCert, ClientKey, ClientP12        string
 
 	// strongSwan (IKEv2) servers: Gateway is the responder's IKE address
 	// (IKEServerAddr), reached from HostSideNS (full namespace name), the

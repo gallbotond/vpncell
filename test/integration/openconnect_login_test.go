@@ -75,6 +75,10 @@ func startCLI(t *testing.T, name string, env []string, args ...string) *ptySessi
 		select {
 		case <-s.done:
 		default:
+			// The CLI is a session leader (Setsid): its openconnect, and
+			// the browser it started, must not outlive a test (they would
+			// hold the SSO callback port).
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			cmd.Process.Kill()
 		}
 		ptmx.Close()

@@ -48,7 +48,7 @@ func TestParseOpenConnect(t *testing.T) {
 		"option user":    func(i *OCInput) { i.User = "--script=x" },
 		"protocol":       func(i *OCInput) { i.Protocol = "gp" },
 		"interactive+pw": func(i *OCInput) { i.Login = "interactive" },
-		"sso":            func(i *OCInput) { i.Login = "sso"; i.HasPasswordFile = false },
+		"sso+pw":         func(i *OCInput) { i.Login = "sso" },
 		"allow-host URL": func(i *OCInput) { i.AllowHosts = []string{"https://other"} },
 		"timeout":        func(i *OCInput) { i.ReconnectTimeout = 1 },
 		"too many pins": func(i *OCInput) {
@@ -69,6 +69,11 @@ func TestParseOpenConnect(t *testing.T) {
 		if strings.Contains(err.Error(), testPW) {
 			t.Errorf("%s: password in error", name)
 		}
+	}
+	// sso stores nothing and needs no gateway user.
+	sso := OCInput{URL: "https://vpn.example.com/", ServerCert: []string{ocPin}, Login: "sso"}
+	if c, _, err := ParseOpenConnect(sso); err != nil || c.Login != "sso" || c.Password != "" {
+		t.Errorf("sso: %+v %v", c, err)
 	}
 	in := goodOC()
 	in.AllowHosts = []string{"vpn.example.com", "vpn2.example.com"}

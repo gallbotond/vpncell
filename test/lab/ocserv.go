@@ -65,12 +65,20 @@ type OcservOptions struct {
 	OTP bool
 	// SessionTimeout: ocserv's session-timeout in seconds (0: none).
 	SessionTimeout int
+	// SSO: ocserv 1.6 from /opt/vpncell-lab with auth = oidc[mode=browser]
+	// and Dex (also under /opt/vpncell-lab) as the identity provider, both
+	// in the lab namespace (OC6, DESIGN.md §4.5.10). The login is a
+	// browser flow: see Server.SSOUser, SSOPassword and DexAddr.
+	SSO bool
 }
 
 // AddOcservWith is AddOcserv with a variant.
 func (l *Lab) AddOcservWith(name string, index int, opt OcservOptions) (*Server, error) {
 	if err := checkIndex("ocserv", index); err != nil {
 		return nil, err
+	}
+	if opt.SSO && (opt.OTP || opt.CertAuth) {
+		return nil, fmt.Errorf("ocserv lab server %s: SSO cannot be combined with OTP or CertAuth (one auth line)", name)
 	}
 	port := OcservPort
 	if l.OcservHostPort != 0 {
@@ -134,6 +142,14 @@ func (l *Lab) AddOcservWith(name string, index int, opt OcservOptions) (*Server,
 	os.Chmod(passwd, 0o600)
 
 	auth := fmt.Sprintf(`auth = "plain[passwd=%s/ocpasswd]"`, dir)
+	s.ocBin = OcservBin
+	if opt.SSO {
+		a, err := s.setupSSO(dir, port)
+		if err != nil {
+			return nil, err
+		}
+		auth = a
+	}
 	if opt.OTP {
 		// TOTP (RFC 6238, 30 s) through ocserv's HOTP/TOTP users file
 		// (liboath format); generated at runtime.
@@ -259,7 +275,7 @@ func (s *Server) startOcserv() error {
 	defer logf.Close()
 	// ip netns exec execs ocserv (no fork), so the process is ocserv's main
 	// process. Only what ocserv needs from the environment.
-	oc := exec.Command("ip", "netns", "exec", NetnsPrefix+s.Name, OcservBin, "-f", "--log-stderr", "-c", filepath.Join(dir, "ocserv.conf"))
+	oc := exec.Command("ip", "netns", "exec", NetnsPrefix+s.Name, s.ocBin, "-f", "--log-stderr", "-c", filepath.Join(dir, "ocserv.conf"))
 	oc.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	oc.Stdout, oc.Stderr = logf, logf
 	pr, err := startProc(oc)
