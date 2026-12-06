@@ -62,7 +62,7 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	e := &HookEnv{Reason: get("reason"), SessionRemaining: -1}
 	for _, k := range []string{"reason", "TUNDEV", "VPNPID", "INTERNAL_IP4_ADDRESS", "INTERNAL_IP4_MTU",
 		"INTERNAL_IP4_DNS", "INTERNAL_IP6_DNS", "INTERNAL_IP6_ADDRESS", "INTERNAL_IP6_NETMASK", "CISCO_DEF_DOMAIN",
-		"CISCO_SPLIT_DNS", "X-CSTP-Session-Timeout-Remaining"} {
+		"CISCO_SPLIT_DNS"} {
 		if hasCtl(get(k)) {
 			return nil, fmt.Errorf("%s: invalid", k)
 		}
@@ -158,7 +158,7 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	e.Full4 = e.Addr4.IsValid() && fullFamily(e.SplitInc)
 	e.Full6 = e.Addr6.IsValid() && fullFamily(inc6)
 	e.SplitInc, e.SplitExc = append(e.SplitInc, inc6...), append(e.SplitExc, exc6...)
-	switch v := get("X-CSTP-Session-Timeout-Remaining"); v {
+	switch v := cstpHeader(get, "X-CSTP-Session-Timeout-Remaining"); v {
 	case "", "0", "none":
 	default:
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -168,6 +168,26 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 		e.SessionRemaining = n
 	}
 	return e, nil
+}
+
+// cstpHeader returns a value of the gateway's CSTP response headers. openconnect
+// puts every header in CISCO_CSTP_OPTIONS, one "Name=value" per line, and
+// also sets a variable named like the header; but a name with a '-' is
+// not a valid shell name, and `/bin/sh -c` (dash, how openconnect runs
+// "vpncelld oc-hook <profile>") drops it. So the hook reads the lines of
+// CISCO_CSTP_OPTIONS (found in OC5: the OC0 spike's script ran without a
+// shell and saw the variable). The value is checked for control
+// characters.
+func cstpHeader(get func(string) string, name string) string {
+	for _, l := range strings.Split(get("CISCO_CSTP_OPTIONS"), "\n") {
+		if v, ok := strings.CutPrefix(l, name+"="); ok {
+			if hasCtl(v) {
+				return "invalid\x00"
+			}
+			return v
+		}
+	}
+	return get(name)
 }
 
 func hasCtl(s string) bool {

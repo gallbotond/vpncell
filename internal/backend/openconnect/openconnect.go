@@ -137,6 +137,16 @@ func getUnit(ctx context.Context, p string) (unitInfo, error) {
 	return u, nil
 }
 
+// UnitRunning reports whether the profile's unit is active, starting,
+// stopping or waiting to restart.
+func UnitRunning(ctx context.Context, p string) (bool, error) {
+	u, err := getUnit(ctx, p)
+	if err != nil {
+		return false, err
+	}
+	return running(u.active), nil
+}
+
 func running(active string) bool {
 	switch active {
 	case "active", "activating", "deactivating", "reloading":
@@ -197,7 +207,7 @@ var reasonTexts = map[string][2]string{
 	ReasonServerCert:     {"the gateway's certificate matches none of the profile's pins", "if the gateway got a new key, import the profile again with its new pin; otherwise someone may be impersonating the gateway. Not retried"},
 	ReasonAuthFailure:    {"the gateway refused the user name or password", "check the login; vpncell does not retry a refused login, so the account is not locked. Fix it, then run vpncell up"},
 	ReasonLoginFailed:    {"the gateway refused the login or asked for something vpncell did not expect (a second factor, a password change, a message)", "see the log. Not retried"},
-	ReasonLoginNeeded:    {"the gateway needs a new login", "log in again"},
+	ReasonLoginNeeded:    {"a login is needed (none held, or the gateway refused or ended it)", "log in with: vpncell login <profile>"},
 	ReasonCookieRejected: {"the gateway refused the session it had just granted", "see the log. Not retried"},
 	ReasonUnreachable:    {"the gateway could not be reached", "check the network and the gateway's address; vpncell keeps trying"},
 	ReasonLost:           {"the connection to the gateway was lost", "vpncell keeps trying"},
@@ -231,6 +241,10 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 		if s.At != 0 {
 			st.ReasonAt = time.Unix(s.At, 0)
 		}
+	case s.Phase == PhaseFailed && s.Reason == ReasonLoginNeeded:
+		// Exit 2: no cookie, or the gateway refused it (DESIGN.md §4.5.5).
+		st.State, st.Present, st.Terminal = backend.StateLoginNeeded, true, true
+		setReason(ReasonLoginNeeded)
 	case s.Phase == PhaseFailed:
 		// oc-exec ended with a failure that is not retried (exit 2–5).
 		// This holds even if systemd's failed state was cleared.
@@ -255,6 +269,9 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 			}
 			st.Retries = int(u.restarts)
 		}
+	case u.active == "failed" && u.exitCode == 1 && u.exitStatus == ExitLoginNeeded:
+		st.State, st.Present, st.Terminal = backend.StateLoginNeeded, true, true
+		setReason(ReasonLoginNeeded)
 	case u.active == "failed" && u.exitCode == 1 && exitReasons[u.exitStatus] != "":
 		r := exitReasons[u.exitStatus]
 		st.State, st.Present, st.Terminal = "failed: "+r, true, true
@@ -263,6 +280,9 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 		st.State, st.Present, st.Terminal = "failed: openconnect unit failed (see "+logHint(p.Name)+")", true, true
 	default:
 		st.State = backend.StateDown
+	}
+	if s.LoginExpires != 0 && (s.Phase == PhaseConnected || s.Phase == PhaseReconnecting) {
+		st.LoginExpires = time.Unix(s.LoginExpires, 0)
 	}
 	if data, err := os.ReadFile(PushedPath(p.Name)); err == nil && tun {
 		var pu openvpn.Pushed

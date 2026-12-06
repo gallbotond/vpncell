@@ -40,6 +40,9 @@ type Status struct {
 	LostAt time.Time
 	// LogHint is a command that shows the tunnel's log.
 	LogHint string
+	// LoginExpires: OpenConnect, when the gateway ends the login (zero:
+	// unknown or never).
+	LoginExpires time.Time
 
 	// What the tunnel carries (issue #15). WireGuard: the peers'
 	// AllowedIPs, a hard limit (RoutesSource "allowed-ips"). OpenVPN: the
@@ -61,6 +64,9 @@ const (
 	StateDown       = "down"
 	StateConnecting = "connecting"
 	StateUp         = "up"
+	// StateLoginNeeded: an OpenConnect interactive/sso profile that cannot
+	// come up until a user logs in (DESIGN.md §4.5.5). Fail closed.
+	StateLoginNeeded = "login-needed"
 )
 
 // Backend is one VPN implementation.

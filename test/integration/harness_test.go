@@ -122,6 +122,11 @@ const (
 // it to the main goroutine.
 
 func TestMain(m *testing.M) {
+	// Helper mode (see rawRequestMain): the test binary sends one control
+	// request as whoever runs it, and prints the reply.
+	if os.Getenv(rawReqEnv) != "" {
+		os.Exit(rawRequestMain())
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "integration tests must run as root (make itest)")
 		os.Exit(2)

@@ -28,11 +28,41 @@ func labEnv() map[string]string {
 		"CISCO_SPLIT_INC": "2", "CISCO_SPLIT_INC_0_ADDR": "10.99.0.0", "CISCO_SPLIT_INC_0_MASK": "255.255.255.0",
 		"CISCO_SPLIT_INC_0_MASKLEN": "24", "CISCO_SPLIT_INC_1_ADDR": "172.16.0.0", "CISCO_SPLIT_INC_1_MASK": "255.240.0.0",
 		"CISCO_IPV6_SPLIT_INC": "1", "CISCO_IPV6_SPLIT_INC_0_ADDR": "fd99::", "CISCO_IPV6_SPLIT_INC_0_MASKLEN": "64",
-		"X-CSTP-Session-Timeout-Remaining": "3600",
+		// The headers come in one variable, a line each: the variables
+		// named like them do not survive /bin/sh -c.
+		"CISCO_CSTP_OPTIONS": "X-CSTP-Version=1\nX-CSTP-DPD=20\nX-CSTP-Session-Timeout=3600\nX-CSTP-Session-Timeout-Remaining=3600\nX-CSTP-Idle-Timeout=none",
 	}
 }
 
 func getter(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestSessionTimeoutHeader(t *testing.T) {
+	for _, c := range []struct {
+		opts string
+		want int64
+	}{
+		{"X-CSTP-Session-Timeout-Remaining=25", 25},
+		{"X-CSTP-DPD=20\nX-CSTP-Session-Timeout=3600\nX-CSTP-Session-Timeout-Remaining=120\n", 120},
+		{"X-CSTP-Session-Timeout-Remaining=none", -1},
+		{"X-CSTP-Session-Timeout-Remaining=0", -1},
+		{"X-CSTP-Session-Timeout=3600", -1}, // only the Remaining header counts
+		{"", -1},
+	} {
+		m := labEnv()
+		m["CISCO_CSTP_OPTIONS"] = c.opts
+		e, err := ParseHookEnv(getter(m))
+		if err != nil || e.SessionRemaining != c.want {
+			t.Errorf("%q: %v %v, want %d", c.opts, e, err, c.want)
+		}
+	}
+	// A dashed variable (a direct exec without a shell) still works.
+	m := labEnv()
+	m["CISCO_CSTP_OPTIONS"] = ""
+	m["X-CSTP-Session-Timeout-Remaining"] = "77"
+	if e, err := ParseHookEnv(getter(m)); err != nil || e.SessionRemaining != 77 {
+		t.Errorf("dashed variable: %v %v", e, err)
+	}
+}
 
 func TestParseHookEnv(t *testing.T) {
 	e, err := ParseHookEnv(getter(labEnv()))
@@ -49,20 +79,20 @@ func TestParseHookEnv(t *testing.T) {
 		t.Errorf("split %v remaining %d", e.SplitInc, e.SessionRemaining)
 	}
 	bad := map[string]string{
-		"TUNDEV":                           "eth0",
-		"INTERNAL_IP4_ADDRESS":             "10.0.0.1/24",
-		"INTERNAL_IP4_MTU":                 "100",
-		"INTERNAL_IP4_DNS":                 "10.99.0.53 evil",
-		"CISCO_DEF_DOMAIN":                 "a..b",
-		"CISCO_SPLIT_INC":                  "65",
-		"CISCO_SPLIT_INC_1_MASK":           "255.0.255.0",
-		"CISCO_SPLIT_INC_0_MASKLEN":        "33",
-		"CISCO_IPV6_SPLIT_INC_0_ADDR":      "10.0.0.0",
-		"X-CSTP-Session-Timeout-Remaining": "-5",
-		"CISCO_SPLIT_DNS":                  "x\ny",
-		"VPNPID":                           "1",
-		"reason":                           "rm -rf",
-		"INTERNAL_IP6_NETMASK":             "fe80::1%eth0/64",
+		"TUNDEV":                      "eth0",
+		"INTERNAL_IP4_ADDRESS":        "10.0.0.1/24",
+		"INTERNAL_IP4_MTU":            "100",
+		"INTERNAL_IP4_DNS":            "10.99.0.53 evil",
+		"CISCO_DEF_DOMAIN":            "a..b",
+		"CISCO_SPLIT_INC":             "65",
+		"CISCO_SPLIT_INC_1_MASK":      "255.0.255.0",
+		"CISCO_SPLIT_INC_0_MASKLEN":   "33",
+		"CISCO_IPV6_SPLIT_INC_0_ADDR": "10.0.0.0",
+		"CISCO_CSTP_OPTIONS":          "X-CSTP-Session-Timeout-Remaining=-5",
+		"CISCO_SPLIT_DNS":             "x\ny",
+		"VPNPID":                      "1",
+		"reason":                      "rm -rf",
+		"INTERNAL_IP6_NETMASK":        "fe80::1%eth0/64",
 	}
 	for k, v := range bad {
 		m := labEnv()

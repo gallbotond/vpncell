@@ -32,6 +32,7 @@ Profiles:
   list                              profiles you may use
   status [--json] [profile]         state, exit IP, traffic, SOCKS port, sessions
   up <profile>                      bring a profile up
+  login <profile>                   log in to an OpenConnect profile (password, one-time code)
   down [--force|--kill] <profile>   take a profile down
   socks <profile>                   print the profile's SOCKS5 proxy URL
   current [--json]                  which session and profile this terminal is in
@@ -67,6 +68,8 @@ func main() {
 		err = cmdStatus(args)
 	case "up":
 		err = cmdUpDown("up", args)
+	case "login":
+		err = cmdLogin(args)
 	case "down":
 		err = cmdUpDown("down", args)
 	case "shell":
@@ -194,6 +197,15 @@ func cmdStatus(args []string) error {
 		fmt.Printf("%s (%s, autostart %s)\n", s.Name, s.Backend, s.Autostart)
 		fmt.Printf("  state:          %s\n", stateLine(s))
 		printReason(os.Stdout, s, "  ")
+		if s.LoginCommand != "" {
+			fmt.Printf("  log in:         %s\n", s.LoginCommand)
+		}
+		if s.LoginUser != "" {
+			fmt.Printf("  logged in as:   %s (local user)\n", s.LoginUser)
+		}
+		if s.LoginExpires != 0 && s.State != "down" {
+			fmt.Printf("  login expires:  %s\n", until(s.LoginExpires))
+		}
 		printWarnings(os.Stdout, s.Warnings, "  ")
 		if s.Interface != "" {
 			fmt.Printf("  interface:      %s %s\n", s.Interface, strings.Join(s.Addresses, " "))
@@ -248,6 +260,11 @@ func cmdUpDown(op string, args []string) error {
 		return fmt.Errorf("--force and --kill are for down")
 	}
 	r, err := client.Call(control.Request{Type: op, Profile: fs.Arg(0), Force: *force, Kill: *kill})
+	if op == "up" && isLoginNeeded(err) {
+		if r, err = promptLogin(fs.Arg(0), err); err == nil {
+			return printLoginResult(r)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -408,7 +425,7 @@ func cmdShell(args []string) (int, error) {
 	quiet := os.Getenv("VPNCELL_QUIET") == "1"
 	title := tty && !quiet && term.IsTerminal(int(os.Stdout.Fd()))
 	var chain []control.SessionRef
-	code, err := client.Exec(client.ExecOptions{Profile: args[0], Argv: []string{sh, "-i"}, TTY: tty, IsShell: true,
+	code, err := execWithLogin(client.ExecOptions{Profile: args[0], Argv: []string{sh, "-i"}, TTY: tty, IsShell: true,
 		OnStart: func(id string, c []control.SessionRef) {
 			chain = c
 			if !quiet {
@@ -495,7 +512,7 @@ func cmdRun(args []string) (int, error) {
 	if *noTTY {
 		tty = false
 	}
-	return client.Exec(client.ExecOptions{Profile: prof, Argv: rest, TTY: tty})
+	return execWithLogin(client.ExecOptions{Profile: prof, Argv: rest, TTY: tty})
 }
 
 func cmdSocks(args []string) error {

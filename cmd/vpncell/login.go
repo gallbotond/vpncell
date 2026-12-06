@@ -1,0 +1,128 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/gallbotond/vpncell/internal/client"
+	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/ocauth"
+	"golang.org/x/term"
+)
+
+// cmdLogin is `vpncell login <profile>` (DESIGN.md §4.5.8).
+func cmdLogin(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: vpncell login <profile>")
+	}
+	r, err := loginFlow(args[0])
+	if err != nil {
+		return err
+	}
+	return printLoginResult(r)
+}
+
+// loginFlow asks the daemon for the login parameters, runs openconnect
+// --authenticate as this user in the host namespace (prompts on the
+// terminal) and hands the result to the daemon, which brings the profile
+// up.
+func loginFlow(name string) (*control.Response, error) {
+	cur, err := client.Call(control.Request{Type: "current"})
+	if err != nil {
+		return nil, err
+	}
+	if cur.Current != nil && cur.Current.Network != "host" {
+		return nil, fmt.Errorf("run vpncell login outside vpncell profiles: the login must use the host's network, as the tunnel does")
+	}
+	r, err := client.Call(control.Request{Type: "login", Profile: name})
+	if err != nil {
+		return nil, err
+	}
+	if r.Login == nil {
+		return nil, fmt.Errorf("no login parameters from vpncelld")
+	}
+	lp := r.Login
+	fmt.Fprintf(os.Stderr, "vpncell: logging in to %s for profile %s\n", lp.Gateway, name)
+	res, err := ocauth.Authenticate(ocauth.Params{Gateway: lp.Gateway, Protocol: lp.Protocol, ServerCert: lp.ServerCert,
+		Usergroup: lp.Usergroup, User: lp.User, Method: lp.Method}, os.Stdin, os.Stderr)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Call(control.Request{Type: "login", Profile: name, Login: &control.LoginRequest{
+		Cookie: res.Cookie, ConnectURL: res.ConnectURL, Fingerprint: res.Fingerprint, Resolve: res.Resolve}})
+	res.Cookie = ""
+	return resp, err
+}
+
+// printLoginResult prints the outcome; it returns an error (exit status 1)
+// when the profile did not come up, so scripts can tell.
+func printLoginResult(r *control.Response) error {
+	if len(r.Status) == 1 {
+		s := r.Status[0]
+		if s.State != "up" {
+			fmt.Printf("login sent, but profile %s is %s\n", s.Name, stateLine(s))
+			printReason(os.Stdout, s, "  ")
+			if s.LoginCommand != "" {
+				fmt.Printf("  log in again:   %s\n", s.LoginCommand)
+			}
+			if strings.HasPrefix(s.State, "connecting") {
+				return errNotConnected
+			}
+			return fmt.Errorf("profile %s is %s", s.Name, s.State)
+		}
+		fmt.Printf("logged in; profile %s is up\n", s.Name)
+		if s.LoginExpires != 0 {
+			fmt.Printf("  login expires:  %s\n", until(s.LoginExpires))
+		}
+		return nil
+	}
+	fmt.Println(r.Message)
+	return nil
+}
+
+// isLoginNeeded reports whether err says the profile needs a login.
+func isLoginNeeded(err error) bool {
+	var ce *control.Error
+	return errors.As(err, &ce) && ce.Code == control.ErrLoginNeeded
+}
+
+// promptLogin: when stdin is a terminal, log in (vpncell up, shell and run
+// ask for the login; DESIGN.md §4.5.11 item 4). Otherwise it returns the
+// original error.
+func promptLogin(name string, orig error) (*control.Response, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, orig
+	}
+	fmt.Fprintf(os.Stderr, "vpncell: profile %s needs a login\n", name)
+	return loginFlow(name)
+}
+
+// until says when a unix time is, e.g. "in 7 h 12 min (18:40)".
+func until(unix int64) string {
+	t := time.Unix(unix, 0)
+	d := time.Until(t).Round(time.Minute)
+	if d < 0 {
+		return "expired at " + t.Format("15:04")
+	}
+	h, m := int(d.Hours()), int(d.Minutes())%60
+	if h > 0 {
+		return fmt.Sprintf("in %d h %d min (%s)", h, m, t.Format("15:04"))
+	}
+	return fmt.Sprintf("in %d min (%s)", m, t.Format("15:04"))
+}
+
+// execWithLogin runs client.Exec; if the profile needs a login and stdin is
+// a terminal, it logs in first and tries once more.
+func execWithLogin(o client.ExecOptions) (int, error) {
+	code, err := client.Exec(o)
+	if !isLoginNeeded(err) {
+		return code, err
+	}
+	if _, lerr := promptLogin(o.Profile, err); lerr != nil {
+		return 1, lerr
+	}
+	return client.Exec(o)
+}

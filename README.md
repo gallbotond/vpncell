@@ -616,6 +616,7 @@ sudo vpncell import corp --openconnect https://vpn.example.com/eng \
 | `--cert F [--key F]` | a client certificate: PEM (the key in the same file or in `--key`) or PKCS#12 without a passphrase (converted to PEM). Encrypted keys are rejected: nothing could type the passphrase. Alone it is the login (`login = "certificate"`); with `--password-file` the gateway gets both |
 | `--usergroup G` | the gateway's user group (authgroup) |
 | `--allow-host H` | a host the login may be redirected to (load balancing); its certificate must match a pin too |
+| `--login interactive` | no stored secret: you type the password (and a one-time code) with `vpncell login NAME` |
 | `--no-dtls` | TLS only |
 | `--reconnect-timeout S` | how long openconnect keeps reconnecting before it gives up (default 300 s) |
 
@@ -632,6 +633,39 @@ it fails closed. The gateway's split routes are shown in `vpncell status`
 (`gateway routes`, `gateway excludes`) but not applied: the profile sends
 its own `[routing] routes` (by default everything) into the tunnel, and
 what the gateway does not carry fails instead of going direct.
+
+### Logging in yourself (password and one-time code)
+
+A profile imported with `--login interactive` stores nothing secret. When it
+needs a login, `vpncell up`, `vpncell shell` and `vpncell run` ask for it
+if they run in a terminal (otherwise they fail with `login-needed`, and
+the profile stays fail-closed: no tunnel, no route). Or run it yourself:
+
+```bash
+vpncell login corp          # runs openconnect as you; asks for password and code
+vpncell status corp         # login expires in 7 h 12 min; logged in as: you
+```
+
+`vpncell login` runs `openconnect --authenticate` as **you**, in the host
+network (it refuses to run inside a profile): the daemon never sees your
+password, only the session cookie, which it keeps in memory and gives only
+to the profile's own unit. Reconnects inside the session need no new
+login. The profile goes back to `login-needed` when the gateway refuses or
+ends the session, when its login expires, and after `vpncell down`
+(`down` logs the session off at the gateway). A daemon restart keeps a
+running tunnel up but loses the cookie, so a tunnel that then drops for
+longer than `reconnect_timeout` needs a login again.
+
+A login in use is never replaced: while a tunnel runs or a cookie is held,
+`vpncell login` says `already_up` and names who logged in; run `vpncell down`
+first (it refuses while others have sessions, unless `--force` or `--kill`).
+`vpncell status` shows the local user who logged in, so users of a shared
+profile can see whose gateway account the traffic uses.
+
+Gateways that load-balance a login to another host (Cisco ASA/FTD) need
+`--allow-host HOST` for that host, and its certificate must match a pin
+(`--servercert` again). A redirect to any other host fails the login with a
+message that names the host.
 
 A refused login (`auth-failure`), a login form vpncell did not expect
 (`login-failed`, for example a one-time code), a gateway certificate that

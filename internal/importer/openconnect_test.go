@@ -47,7 +47,8 @@ func TestParseOpenConnect(t *testing.T) {
 		"no user":        func(i *OCInput) { i.User = "" },
 		"option user":    func(i *OCInput) { i.User = "--script=x" },
 		"protocol":       func(i *OCInput) { i.Protocol = "gp" },
-		"interactive":    func(i *OCInput) { i.Login = "interactive"; i.HasPasswordFile = false },
+		"interactive+pw": func(i *OCInput) { i.Login = "interactive" },
+		"sso":            func(i *OCInput) { i.Login = "sso"; i.HasPasswordFile = false },
 		"allow-host URL": func(i *OCInput) { i.AllowHosts = []string{"https://other"} },
 		"timeout":        func(i *OCInput) { i.ReconnectTimeout = 1 },
 		"too many pins": func(i *OCInput) {

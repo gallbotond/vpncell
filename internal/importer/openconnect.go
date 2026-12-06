@@ -139,10 +139,17 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 		if in.HasPasswordFile {
 			rej = append(rej, "--password-file is for login password-file (a certificate can go with it: omit --login)")
 		}
+	case profile.LoginInteractive:
+		// The user logs in with `vpncell login` (password, one-time
+		// code); nothing secret is stored.
+		if in.HasPasswordFile || len(in.Cert) > 0 {
+			rej = append(rej, "--login interactive stores no password or certificate: the user logs in with vpncell login")
+		}
 	case "":
-		rej = append(rej, "no login method: give --password-file or --cert")
+		rej = append(rej, "no login method: give --password-file, --cert or --login interactive")
 	default:
-		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s, %s)", printable(c.Login), profile.LoginPasswordFile, profile.LoginCertificate))
+		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s, %s, %s)", printable(c.Login),
+			profile.LoginPasswordFile, profile.LoginCertificate, profile.LoginInteractive))
 	}
 	if c.ReconnectTimeout != 0 && (c.ReconnectTimeout < 10 || c.ReconnectTimeout > 86400) {
 		rej = append(rej, fmt.Sprintf("--reconnect-timeout %d out of range (10–86400 s)", c.ReconnectTimeout))
@@ -158,6 +165,9 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 		rep.Kept = append(rep.Kept, "allowed host "+h)
 	}
 	rep.Kept = append(rep.Kept, "login "+c.Login)
+	if c.Login == profile.LoginInteractive {
+		rep.Warnings = append(rep.Warnings, "users log in with: vpncell login NAME (vpncell up, shell and run ask for the login in a terminal)")
+	}
 	if c.User != "" {
 		rep.Kept = append(rep.Kept, "gateway user "+c.User)
 	}

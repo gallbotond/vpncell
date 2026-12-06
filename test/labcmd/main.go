@@ -17,6 +17,7 @@ func main() {
 	novpn := flag.Int("ovpn", 0, "number of OpenVPN servers")
 	noc := flag.Int("oc", 0, "number of ocserv (OpenConnect) servers")
 	ocotp := flag.Bool("ocotp", false, "the ocserv servers ask for password and TOTP")
+	ocsess := flag.Int("ocsess", 0, "the ocserv servers' session-timeout in seconds")
 	occert := flag.Bool("occert", false, "the ocserv servers ask for a client certificate")
 	cleanup := flag.Bool("cleanup", false, "only remove leftovers")
 	flag.Parse()
@@ -45,7 +46,7 @@ func main() {
 		fmt.Println("openvpn", s.Name, s.ClientConfig)
 	}
 	for i := 1; i <= *noc; i++ {
-		s, err := l.AddOcservWith(fmt.Sprintf("oc%d", i), 20+i, lab.OcservOptions{OTP: *ocotp, CertAuth: *occert})
+		s, err := l.AddOcservWith(fmt.Sprintf("oc%d", i), 20+i, lab.OcservOptions{OTP: *ocotp, CertAuth: *occert, SessionTimeout: *ocsess})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lab:", err)
 			l.Close()

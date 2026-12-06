@@ -19,6 +19,37 @@ type Request struct {
 
 	Exec   *ExecRequest   `json:"exec,omitempty"`
 	Import *ImportRequest `json:"import,omitempty"`
+	// Login: OpenConnect interactive/sso login (DESIGN.md §4.5.8, §11).
+	// Without a cookie it asks for the login parameters.
+	Login *LoginRequest `json:"login,omitempty"`
+}
+
+// LoginRequest carries what `openconnect --authenticate` printed. Cookie
+// is a secret: it goes only from the client to the daemon.
+type LoginRequest struct {
+	Cookie      string `json:"cookie,omitempty"`
+	ConnectURL  string `json:"connect_url,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Resolve     string `json:"resolve,omitempty"`
+}
+
+// LoginParams are the profile's login parameters (reply to a login
+// request without a cookie); the user never chooses the gateway.
+type LoginParams struct {
+	Gateway    string   `json:"gateway"`
+	Protocol   string   `json:"protocol"`
+	ServerCert []string `json:"server_cert"`
+	Usergroup  string   `json:"usergroup,omitempty"`
+	User       string   `json:"user,omitempty"`
+	Method     string   `json:"method"` // "interactive" | "sso"
+}
+
+// TunnelSecret is the reply to tunnel_secret (root, only from the
+// profile's own unit): what oc-exec passes to openconnect.
+type TunnelSecret struct {
+	Cookie     string `json:"cookie"`
+	ConnectURL string `json:"connect_url"`
+	Resolve    string `json:"resolve,omitempty"`
 }
 
 // ExecRequest starts a command in a profile. For non-TTY sessions the client
@@ -99,6 +130,10 @@ type Response struct {
 	Current  *CurrentInfo `json:"current,omitempty"`
 	ExitCode *int         `json:"exit_code,omitempty"`
 	Signal   int          `json:"signal,omitempty"`
+
+	// OpenConnect logins.
+	Login  *LoginParams  `json:"login,omitempty"`
+	Secret *TunnelSecret `json:"secret,omitempty"`
 }
 
 type Error struct {
@@ -119,6 +154,11 @@ const (
 	ErrInternal    = "internal"
 	ErrImport      = "import_rejected"
 	ErrUnsupported = "unsupported"
+	// ErrAlreadyUp: a login is in use (a cookie held or the tunnel
+	// running); it is never replaced (DESIGN.md §4.5.8).
+	ErrAlreadyUp = "already_up"
+	// ErrLoginNeeded: the profile cannot come up until a user logs in.
+	ErrLoginNeeded = "login_needed"
 )
 
 func Errorf(code, format string, args ...any) *Error {
@@ -174,6 +214,12 @@ type ProfileStatus struct {
 	// Connections outside vpncell that use the same client identity
 	// (issue #19); not while the profile is down.
 	Warnings []string `json:"warnings,omitempty"`
+	// OpenConnect (DESIGN.md §4.5.5, §11): when the login expires (unix
+	// seconds), who logged in (interactive/sso), and the command that logs
+	// in while one is needed.
+	LoginExpires int64  `json:"login_expires,omitempty"`
+	LoginUser    string `json:"login_user,omitempty"`
+	LoginCommand string `json:"login_command,omitempty"`
 }
 
 type SessionInfo struct {
@@ -241,6 +287,8 @@ type Event struct {
 	Kind    string `json:"kind"` // profile_changed, credentials_changed
 	Profile string `json:"profile"`
 	State   string `json:"state,omitempty"`
+	// Reason with state "login-needed": no-login, cookie-rejected, expired.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Session messages exchanged between client and session helper after

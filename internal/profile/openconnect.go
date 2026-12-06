@@ -49,7 +49,7 @@ const (
 
 // supportedLogins are the login methods this build implements; the others
 // come with later layers (DESIGN.md §4.5.10).
-var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true}
+var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true, LoginInteractive: true}
 
 // supportedProtocols: anyconnect first; OC8 adds the others.
 var supportedProtocols = map[string]bool{ProtocolAnyConnect: true}
@@ -107,7 +107,7 @@ func (o *OpenConnect) validate() error {
 		return fmt.Errorf("login is required")
 	}
 	if !supportedLogins[o.Login] {
-		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s)", o.Login, LoginPasswordFile, LoginCertificate)
+		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s, %s)", o.Login, LoginPasswordFile, LoginCertificate, LoginInteractive)
 	}
 	if o.User != "" {
 		if err := CheckLoginName(o.User); err != nil {
@@ -137,8 +137,12 @@ func (o *OpenConnect) validate() error {
 			return fmt.Errorf("password_file is only for login = %q", LoginPasswordFile)
 		}
 	}
-	// A client certificate can go with any login (some gateways ask for
-	// both; DESIGN.md §4.5.2).
+	// A client certificate can go with an automatic login (some gateways
+	// ask for both; DESIGN.md §4.5.2). Not with a login the user runs: it
+	// runs as the user, and the key is readable by root only.
+	if o.Cert != "" && (o.Login == LoginInteractive || o.Login == LoginSSO) {
+		return fmt.Errorf("cert: not supported with login = %q (the login runs as the user; the key is root-only)", o.Login)
+	}
 	if o.Cert != "" {
 		if err := checkAbsPath(o.Cert); err != nil {
 			return fmt.Errorf("cert: %w", err)
