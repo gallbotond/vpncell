@@ -9,8 +9,9 @@ uses:
   command.
 - **Firefox:** a WebExtension maps Multi-Account Containers to profiles.
 
-WireGuard, OpenVPN and OpenConnect (Cisco AnyConnect) profiles are
-supported, side by side.
+WireGuard, OpenVPN and OpenConnect (Cisco AnyConnect first; GlobalProtect,
+F5, Fortinet and others as described under "OpenConnect profiles") profiles
+are supported, side by side.
 
 Profiles may use the same private address ranges and internal hostnames; they
 never see each other, the host's `localhost` or the LAN. If a tunnel is down,
@@ -123,6 +124,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"
 # config = "/etc/vpncell/secrets/lab/client.ovpn"
 # [openconnect]                # see "OpenConnect profiles"
 # gateway       = "https://vpn.example.com/eng"
+# protocol      = "anyconnect"  # or gp, pulse, nc, f5, fortinet, array
 # server_cert   = ["pin-sha256:…"]
 # login         = "password-file"
 # user          = "alice"
@@ -596,8 +598,8 @@ the guarantee that profile traffic never goes direct.
 
 ## OpenConnect profiles
 
-OpenConnect (Cisco AnyConnect / Secure Client gateways, and ocserv) needs
-the `openconnect` package; the vpncell package recommends it, so apt
+OpenConnect (Cisco AnyConnect / Secure Client gateways and ocserv; other
+vendors, see "Other vendors" below) needs the `openconnect` package; the vpncell package recommends it, so apt
 installs it by default (`sudo apt install openconnect` if you left it
 out). There is no client file to import: the import takes options, each
 with a fixed meaning.
@@ -610,6 +612,7 @@ sudo vpncell import corp --openconnect https://vpn.example.com/eng \
 | Option | What |
 |---|---|
 | `--openconnect URL` | the gateway: `https://host[:port][/path]`, no user, query or fragment |
+| `--protocol P` | `anyconnect` (the default), `gp`, `pulse`, `nc`, `f5`, `fortinet` or `array` (openconnect's own names; see "Other vendors") |
 | `--servercert pin-sha256:…` | the gateway's public key pin (repeatable). Without it, and with a terminal, `import` shows the gateway's certificate and asks whether to trust it. vpncell trusts pins only, never the system CAs |
 | `--login-user U` | the user name for the gateway (`--user` stays the local user allowed to use the profile) |
 | `--password-file F` | the password is the file's first line; stored root-only in `/etc/vpncell/secrets/NAME/password` |
@@ -634,6 +637,71 @@ it fails closed. The gateway's split routes are shown in `vpncell status`
 (`gateway routes`, `gateway excludes`) but not applied: the profile sends
 its own `[routing] routes` (by default everything) into the tunnel, and
 what the gateway does not carry fails instead of going direct.
+
+### Other vendors (GlobalProtect, Pulse, F5, Fortinet, Juniper, Array)
+
+`--protocol` selects the protocol openconnect speaks; everything else (pins,
+logins, the unit, the hook, fail-closed behaviour) is the same as for
+AnyConnect. **Only AnyConnect is tested end to end.** For the others vpncell
+has only OpenConnect's own fake servers (openconnect 9.12's test stubs,
+which `test/scripts/lab-setup.sh` installs), and those answer the login and
+the gateway's configuration, then refuse the tunnel. No real gateway of
+these vendors has been tried.
+
+| Vendor | `--protocol` | What is tested |
+|---|---|---|
+| Cisco AnyConnect, ocserv | `anyconnect` | **End to end** against ocserv (tunnel, reconnect, DTLS and TLS fallback, IPv4 and IPv6, split routes, pushed DNS, password, certificate, one-time code and SSO logins, daemon restart, overlap, leak captures; also on a VM over IPv6). Not yet against a real Cisco ASA/FTD |
+| Palo Alto GlobalProtect | `gp` | **Login phase only**: password login through the portal and the gateway, including a portal that names a gateway on another host (works with that host in `--allow-host`, is refused without it), and the cookie handed to the tunnel openconnect |
+| F5 BIG-IP | `f5` | **Login phase only** |
+| Fortinet SSL VPN | `fortinet` | **Login phase only** (Fortinet removed the SSL VPN tunnel mode in FortiOS 7.6.3: no special effort here) |
+| Juniper Network Connect | `nc` | **Login phase only** |
+| Ivanti / Pulse Connect Secure | `pulse` | **Not tested**: no fake server speaks it. Accepted and passed to openconnect |
+| Array Networks | `array` | **Not tested**: no fake server. Accepted and passed to openconnect |
+
+"Login phase only" means: the profile imports, `openconnect --authenticate`
+runs (in the tests as root's unit with a password file for all four
+protocols, and as you with `vpncell login` for GlobalProtect only), the
+cookie and the connect URL are checked against the profile, the cookie goes
+to the tunnel openconnect, and the fake gateway ends the session there
+(`failed: cookie-rejected` in the tests). So the hook's handling of what
+these gateways push (addresses, DNS, routes, domains; the checks are the
+same as for AnyConnect) is covered by unit tests, but no tunnel with these
+gateways has run: the environments in those tests come from the fake F5 and
+Fortinet servers' configuration and, for the other protocols, from the
+documentation of the variables. In particular, some
+of these protocols carry traffic in UDP (ESP) on ports other than 443: the
+leak captures that show "only TCP/UDP 443 to the gateway" were taken for
+AnyConnect only. The profile's namespace stays fail-closed whatever the
+transport; `--no-dtls` turns the UDP transport off.
+
+What differs from AnyConnect:
+
+- `--usergroup G` is openconnect's `--authgroup`: the gateway name (GlobalProtect), the
+  realm (Juniper, Pulse, Fortinet) or the domain (F5). The path in the URL is
+  kept as given.
+- **GlobalProtect** logs in at a portal first and then at the gateway the
+  portal names, often another host: add it with `--allow-host GATEWAY`. Its
+  certificate must match a pin: if it uses another key than the portal, add
+  that pin with another `--servercert`. The pin is what protects the password:
+  openconnect logs in at the gateway before vpncell can check the host
+  against `--allow-host`, so a gateway whose key matches a pin has received
+  the login even when the host is then refused (the cookie is never used).
+- `--login sso` works only with `anyconnect`: openconnect 9.12 does not use
+  `--external-browser` for the other protocols' SAML logins (GlobalProtect
+  prints the SAML URL and expects the cookie back through a form field).
+  `import` refuses it; use `--login interactive` where the gateway asks for a
+  password and a code.
+- A second factor on a profile with a password file is a form vpncell does
+  not expect: `login-failed`, not retried (one attempt; tested with
+  GlobalProtect and Fortinet). A refused password is `auth-failure` for
+  AnyConnect, and for Fortinet by its message as the fake server shows it (a
+  unit test; no end-to-end test); for the others vpncell does not know the
+  gateway's message, so it is `login-failed` (also not retried).
+- Only AnyConnect gateways send the session lifetime, so for the others
+  `vpncell status` shows no "login expires".
+- Gateways that tunnel everything as two halves (`0.0.0.0/1` and
+  `128.0.0.0/1`, `::/1` and `8000::/1`) count as a full tunnel in
+  `vpncell status`.
 
 ### Logging in yourself (password and one-time code)
 

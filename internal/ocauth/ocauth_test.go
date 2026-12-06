@@ -225,3 +225,68 @@ func TestCheckConnectTarget(t *testing.T) {
 		t.Errorf("loopback literal gateway: %v", err)
 	}
 }
+
+// What `openconnect --authenticate` prints for the other protocols (OC8),
+// from OpenConnect's fake servers (9.12; ports and values shortened): the
+// same five names, but the cookie has another shape.
+func TestVendorCookies(t *testing.T) {
+	const tail = "HOST='127.0.0.1'\nCONNECT_URL='https://127.0.0.1:38501/'\nFINGERPRINT='" + pinA + "'\nRESOLVE='127.0.0.1:127.0.0.1'\n"
+	for name, c := range map[string]string{
+		// GlobalProtect: URL-encoded fields joined with '&'.
+		"gp": "authcookie=FAKE&portal=P&user=u&domain=D&preferred-ip=192.0.2.60&preferred-ipv6=fd00%3a%3a1&computer=h",
+		// F5: two cookies, '; ' between them.
+		"f5": "MRHSession=FAKEcookie2; F5_ST=1z1z1z1111111111z3600",
+		// Fortinet and Juniper: one cookie, base64 with padding.
+		"fortinet": "SVPNCOOKIE=FAKEcookie3==",
+		"nc":       "DSID=FAKEcookie4==",
+	} {
+		r, err := Parse("COOKIE='" + c + "'\n" + tail)
+		if err != nil || r.Cookie != c {
+			t.Errorf("%s: %q %v", name, r.Cookie, err)
+			continue
+		}
+		o := &profile.OpenConnect{Gateway: "https://127.0.0.1:38501/", ServerCert: []string{pinA}}
+		ck, err := Check(o, r)
+		if err != nil || ck.Cookie != c || ck.ConnectURL != "https://127.0.0.1:38501/" {
+			t.Errorf("%s: %+v %v", name, ck, err)
+		}
+	}
+}
+
+// GlobalProtect's portal answers with a gateway on another host: the login
+// ends there (CONNECT_URL, RESOLVE), so it needs allowed_hosts like a
+// redirect (DESIGN.md §4.5.8).
+func TestGlobalProtectPortalToGateway(t *testing.T) {
+	out := "COOKIE='authcookie=abc&portal=P&user=u'\nHOST='gw1.example.com'\nCONNECT_URL='https://gw1.example.com/'\n" +
+		"FINGERPRINT='" + pinA + "'\nRESOLVE='gw1.example.com:203.0.113.5'\n"
+	r, err := Parse(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &profile.OpenConnect{Gateway: "https://portal.example.com/", Protocol: "gp", ServerCert: []string{pinA}}
+	if _, err := Check(o, r); err == nil || !strings.Contains(err.Error(), "gw1.example.com") || !strings.Contains(err.Error(), "allowed_hosts") {
+		t.Errorf("gateway not allowed: %v", err)
+	}
+	o.AllowedHosts = []string{"gw1.example.com"}
+	c, err := Check(o, r)
+	if err != nil || c.ConnectURL != "https://gw1.example.com/" || c.Resolve != "gw1.example.com:203.0.113.5" {
+		t.Errorf("gateway allowed: %+v %v", c, err)
+	}
+	// The gateway's own key is checked against the pins: a gateway with a
+	// key the profile does not list is refused, allowed or not.
+	r.Fingerprint = pinB
+	if _, err := Check(o, r); err == nil || !strings.Contains(err.Error(), "matches none of the profile's pins") {
+		t.Errorf("gateway with another key: %v", err)
+	}
+	// A gateway on a port of its own is fine (the portal says host:port).
+	r.Fingerprint = pinA
+	r.ConnectURL, r.Resolve = "https://gw1.example.com:4443/", "gw1.example.com:203.0.113.5"
+	if c, err := Check(o, r); err != nil || c.ConnectURL != "https://gw1.example.com:4443/" {
+		t.Errorf("gateway on a port: %+v %v", c, err)
+	}
+	// The portal's name pointed at a local address is refused.
+	r.ConnectURL, r.Resolve = "https://gw1.example.com/", "gw1.example.com:127.0.0.1"
+	if _, err := Check(o, r); err == nil {
+		t.Error("gateway name pointed at loopback accepted")
+	}
+}

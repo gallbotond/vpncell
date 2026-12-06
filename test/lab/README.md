@@ -1,7 +1,7 @@
 # Test lab
 
 This directory holds the Go helpers for the integration tests' local lab
-(`lab.go`, `openvpn.go`, `ocserv.go`, `strongswan.go`, `forward.go`,
+(`lab.go`, `openvpn.go`, `ocserv.go`, `fake.go`, `strongswan.go`, `forward.go`,
 `hoststate.go`). This file also records the homelab VMs that the interop
 tests use (DESIGN.md §15.5, #63). Nothing in `make itest` depends on them.
 
@@ -25,6 +25,7 @@ the repository.
 | `AddWireGuard` | kernel WireGuard; the device is created in the host namespace and moved into the lab namespace | `127.0.0.1:51900+index` (UDP) | 1–6 |
 | `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
+| `AddFake` | OpenConnect's fake servers for GlobalProtect, F5, Fortinet and Juniper (OC8, #89), as nobody inside the lab namespace | `https://127.0.99.<index>:4443/` (GlobalProtect also `127.0.98.<index>`), TCP | 71–74 (self-test), 81–94 |
 | `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500, from the lab namespace `vclab-<name>-h` only (not from the host yet) | 31 |
 
 Server indexes are 1–155 (`lab.MaxIndex`): `10.99.0.(100+index)` and the
@@ -121,6 +122,64 @@ DESIGN.md §4.5.1, `FINGERPRINT` = the pin), and fail with a wrong password
 (`Login failed.`) and with a wrong pin. ocserv must run outside the host
 namespace, the password must not be in its log, and `HostState` must be
 the same before, while the server runs, and after `Remove`.
+
+### Fake servers (`AddFake`)
+
+OpenConnect 9.12's test stubs (`fake-gp-server.py`, `fake-f5-server.py`,
+`fake-fortinet-server.py`, `fake-juniper-server.py`, installed and
+checksum-pinned by `test/scripts/lab-setup.sh` in
+`/opt/vpncell-lab/openconnect-tests/`) as login servers for the other
+vendors' protocols (DESIGN.md §4.5.12, OC8, #89). `AddFake(name, index,
+kind)` with kind `gp`, `f5`, `fortinet` or `nc` (Juniper Network Connect):
+
+- **What they do.** They serve the login (any non-empty user and password;
+  the stubs only check that the fields are there), the gateway's
+  configuration (F5 and Fortinet push DNS, routes and addresses) and then
+  end the session at the tunnel request, so no tunnel is ever up:
+  `openconnect --cookie-on-stdin` against them exits 2 (`Cookie was
+  rejected by server`), which vpncell reports as `failed: cookie-rejected`
+  after a fresh login. They test the **login phase and the cookie
+  hand-over only**. There is no stub for Pulse (the Juniper one answers
+  Pulse's IF-T/TLS request with HTTP 501) or for Array.
+- **Where they run.** Flask as `nobody` (`setpriv`) in the lab namespace, listening on
+  `127.0.99.<index>:4443` there; a forwarder in the test process offers the
+  same address on the host loopback, so the host namespace gets no
+  addresses or routes. For GlobalProtect, whose portal names its own listen
+  address as the gateway, a second forwarder offers `127.0.98.<index>`
+  (`Server.PortalURL`): a profile that uses it as the portal gets a gateway
+  on another host (`Server.Gateway`), as with a real GlobalProtect.
+- **The Werkzeug shim.** The F5, Fortinet and Juniper stubs pass bytes to
+  `Response.set_cookie`, which the Werkzeug 3.1 of Ubuntu 26.04 refuses
+  (HTTP 500 at the end of the login). The pinned scripts are not edited:
+  the lab writes `shim.py` (decodes the bytes, then runs the script with
+  `runpy`) to the server's directory and starts that. The shim also
+  switches off Werkzeug's debugger and reloader, which the stubs turn on
+  (`debug=True`): the servers are reachable on the host loopback, and every
+  path, `/CONFIGURE` included, is forwarded, so any local user can change a
+  running stub's behaviour (test servers on a test host). GlobalProtect's
+  stub does not need the cookie fix.
+- **Files and helpers.** The server's directory has the certificate and key
+  (a lab PKI like ocserv's, `Server.Pin` is the key's pin), `fake.log`
+  (Werkzeug's access log: `FakeLog`, `FakeRequests(method, path)` count the
+  requests) and the generated test user and password (`Server.User`,
+  `Server.Password`, `Server.PasswordFile`). `FakeConfigure(form)` posts to
+  the stub's `/CONFIGURE` (2FA variants, gateway lists; an empty form
+  resets it) from inside the namespace.
+- Cookies: GlobalProtect `authcookie=…&portal=…`, F5 `MRHSession=…; F5_ST=…`,
+  Fortinet `SVPNCOOKIE=…`, Juniper `DSID=…`. The stubs put the password in
+  the cookie (base64), so a "password not in the journal" check cannot use the
+  cookie's absence.
+
+Self-test: `make itest RUN='^TestLabFakeServers$' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
+VPNCELL_TEST_VM=0'` (`test/integration/lab_fake_test.go`): for each stub
+`openconnect --authenticate` as the test user succeeds with the pin (the
+five assignments, `FINGERPRINT` = the pin, the stub's cookie shape) and fails
+with a wrong pin; GlobalProtect and Fortinet refuse an empty password; the
+GlobalProtect portal on `127.0.98.x` ends the login at the gateway host;
+Pulse against the Juniper stub fails with 501; Fortinet's 2FA variant
+through `FakeConfigure`; the stubs run outside the host namespace and
+`HostState` is the same before, during and after.
+The vpncell tests on top of them are `test/integration/openconnect_vendors_test.go`.
 
 ### strongSwan (`AddStrongSwan`)
 

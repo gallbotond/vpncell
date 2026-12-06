@@ -5,6 +5,13 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**OC8 (#89, other vendor protocols) done (2026-12-06), package 0.9.43**
+(PR #144; see "#89 OC8" in "New backends, layer 2 and up"). The OpenConnect
+backend now accepts `gp`, `pulse`, `nc`, `f5`, `fortinet` and `array`; only
+AnyConnect is tested end to end, GlobalProtect, F5, Fortinet and Juniper
+(`nc`) through the login phase against OpenConnect's fake servers, Pulse and
+Array not at all (README says so). Next: OC9 (#90) and the IKEv2 layers.
+
 **OpenConnect layers OC2–OC6 done (2026-11-30 to 2026-12-06).** All five
 are merged (PRs #122, #123, #130, #131, #132; issues #83–#87 closed): the
 password-file walking skeleton, IPv6 and certificates, robustness and the
@@ -365,6 +372,7 @@ passed before each run. Tests run against the installed package
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
 | #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
+| #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | [#144](https://github.com/gallbotond/vpncell/pull/144) | merged |
 | OpenConnect hook: split route cap 64 → 1024 (review finding on #123; the routes are only reported) | `fix/oc-split-route-cap` | [#139](https://github.com/gallbotond/vpncell/pull/139) | open |
 
 ### #83 OC2 (package 0.9.26)
@@ -613,6 +621,75 @@ passed before each run. Tests run against the installed package
   (`TestPackageUpgradeAndRemove`), 0 failed. The review fixes came after
   that run; every OpenConnect test (`RUN=OpenConnect`, 25 tests, VM off)
   passes again on 0.9.39, which is the installed package.
+
+### #89 OC8 (package 0.9.43)
+
+- `protocol` takes openconnect's names (`profile.Protocols`) in the profile,
+  the importer and `vpncell import --protocol`; the name reaches
+  `--protocol=` only after validation. `login = "sso"` stays AnyConnect-only
+  (profile parser and importer refuse it with the other protocols). **Found
+  against the fake GlobalProtect server:** openconnect 9.12's GlobalProtect
+  SAML ignores `--external-browser` (it prints the SAML URL and wants the
+  cookie back through a form field), so vpncell's SSO flow cannot work
+  there; DESIGN.md §4.5.12 records it. Lifting it needs a design: your call
+  (open item 20).
+- Vendor differences handled (DESIGN.md §4.5.12): cookie shapes (GlobalProtect
+  `authcookie=…&…`, F5 `MRHSession=…; F5_ST=…`, Fortinet `SVPNCOOKIE=…`,
+  Juniper `DSID=…`: no change needed in the checks); GlobalProtect portal →
+  gateway (needs the gateway host in `allowed_hosts`, any port; refused with
+  the host named otherwise); the hook treats `::/1` + `8000::/1` (what the
+  F5 fake pushes) and `0/1` + `128/1` as a full tunnel; no X-CSTP headers,
+  so no `login_expires` for these protocols; Fortinet's `Invalid
+  credentials; try again.` is `auth-failure`; GlobalProtect's HTTP 512 and a
+  second factor stay `login-failed` (not retried). Not verified:
+  the ESP/UDP transports of these protocols (the leak captures are for
+  AnyConnect).
+- **The fake servers need a shim.** The F5, Fortinet and Juniper stubs crash
+  on Ubuntu 26.04's Werkzeug 3.1 (`set_cookie` gets bytes: HTTP 500 at the
+  end of the login); only GlobalProtect's works as shipped. The pinned
+  scripts stay untouched: `test/lab/fake.go` writes a small `shim.py` that
+  decodes the bytes, switches Werkzeug's debugger and reloader off (the stubs
+  force them on, and the server is on the host loopback), and runs the
+  script. There is no stub for Pulse (the Juniper one answers Pulse's
+  IF-T/TLS request with 501) or Array.
+- Lab: `(*Lab).AddFake(name, index, kind)` runs a stub as `nobody` in a lab
+  namespace on `127.0.99.<index>:4443` with a forwarder on the host loopback
+  (GlobalProtect also on `127.0.98.<index>` as a portal on another host than
+  the gateway the stub names), `FakeConfigure`, `FakeLog`, `FakeRequests`.
+  Documented in `test/lab/README.md`.
+- Tests: unit (vendor hook environments, two-halves full tunnel, protocol
+  lists, importer and profile for every protocol, SSO refusal, classification
+  lines, cookie shapes, `Check` for portal → gateway, command lines). Importer
+  fuzz target now varies the protocol. Integration (0.9.43): `TestLabFakeServers`
+  (harness self-test per protocol: five assignments, pin, wrong pin, outside
+  the host namespace, host state unchanged), `TestOpenConnectVendorLogin` (per
+  protocol through the daemon: `failed: cookie-rejected`, one login, one
+  tunnel request, not retried, cookie prefix not in argv, journal or
+  `/run/vpncell`), `TestOpenConnectVendorFormNotExpected` (GlobalProtect and
+  Fortinet second factor: `login-failed`, one attempt),
+  `TestOpenConnectGlobalProtectGateway` (portal → gateway, password-file and
+  interactive, with and without `allowed_hosts`), `TestImportVendorProtocols`.
+  `TestImportSafetyOpenConnect` used `--protocol gp` as its invalid example:
+  it now uses `ipsec` (the semantics changed, the check is the same).
+- Review (fresh subagent), fixed on the branch: README/DESIGN claimed the
+  unit-test environments all come from the fake servers (only F5 and
+  Fortinet do; the others are made up from the variables' documentation);
+  README narrowed (`vpncell login` tested with GlobalProtect only;
+  Fortinet's refusal message is a unit test); the stubs' debugger was
+  reachable on the host loopback (now off); the cookie-leak check for the new
+  cookie shapes; `allowed_hosts` is checked after openconnect has logged in
+  at the gateway (the pin protects the password; README says so); the
+  self-test indexes moved off the ocserv tests' (71–74, 81–94).
+- Full suite against 0.9.43 (with `free-vm`): 87 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 4 failed: three were mistakes in my new
+  tests (the profile file aligns `=`, a cookie prefix too short for the
+  secret check, an existing test that used `gp` as an invalid protocol), fixed
+  and re-run; `TestVMExitIP/vm-ovpn` timed out resolving once (`curl (28)
+  Resolving timed out`, the VM path while another session may have used
+  the shared `vm-ovpn` client certificate) and passed on the re-run. All
+  OC8 tests and `TestImportSafetyOpenConnect` pass on 0.9.43, the
+  installed package. Host state unchanged in each self-check;
+  `lab-setup.sh --check` passed before and after.
 
 ## Issue run (2026-11-28)
 
@@ -1148,6 +1225,20 @@ have the ping fix; new ones do.
     use `pkill -f` with a pattern that is in your own command line. I
     stopped my own `make itest` run once to free the VM for the Windows
     session (their request); no profile of yours was touched at any time.
+20. **`login = "sso"` is AnyConnect-only (OC8).** GlobalProtect, Pulse and the
+    other protocols' SAML logins do not use openconnect's
+    `--external-browser` (verified for GlobalProtect with the fake server:
+    openconnect prints the SAML URL and wants the cookie via a form field), so
+    the import and the profile refuse `sso` with them and point to `interactive`.
+    Real GlobalProtect deployments with SAML are common: supporting them
+    needs a design (e.g. a wrapper that does what gp-saml-gui does). Your call.
+21. **Only AnyConnect is tested end to end; the other protocols not at all
+    against real gateways.** README and DESIGN.md §4.5.12 say which vendor
+    was tested how. Pulse and Array have no fake server. The F5, Fortinet and
+    Juniper fake servers only run through a Werkzeug shim in the lab (the
+    upstream scripts crash on Ubuntu 26.04's Werkzeug 3.1). A real
+    GlobalProtect, F5 or Fortinet gateway (volunteer or a paid cloud VM,
+    #64) is the next evidence.
 
 ## Final report
 

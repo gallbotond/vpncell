@@ -39,7 +39,7 @@ type ocFlags struct {
 func addOCFlags(fs *flag.FlagSet) *ocFlags {
 	o := &ocFlags{}
 	fs.StringVar(&o.url, "openconnect", "", "OpenConnect: the gateway URL, https://host[:port][/path]")
-	fs.StringVar(&o.protocol, "protocol", "", "OpenConnect: protocol (anyconnect)")
+	fs.StringVar(&o.protocol, "protocol", "", "OpenConnect: protocol ("+profile.ProtocolList()+"; default anyconnect)")
 	fs.Var(&o.servercert, "servercert", "OpenConnect: the gateway's pin-sha256: pin (repeatable); without it, the certificate is shown for confirmation")
 	fs.Var(&o.allowHosts, "allow-host", "OpenConnect: a host the login may be redirected to (repeatable)")
 	fs.StringVar(&o.usergroup, "usergroup", "", "OpenConnect: user group (authgroup)")
