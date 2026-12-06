@@ -6,7 +6,6 @@
 import { NATIVE_HOST, REFRESH_MS, DAEMON_GRACE_MS, PRODUCT } from "./constants.js";
 import {
   State,
-  ProfileView,
   decideWithReason,
   FAIL_CLOSED,
   DIRECT,
@@ -14,9 +13,8 @@ import {
   isLoopbackHost,
   ProxyResult,
   TunnelProblem,
-  problemFromStatus,
-  reachFromStatus,
   ReachView,
+  applyStatus,
 } from "./decide.js";
 import { badgeFor, blockedReason } from "./view.js";
 
@@ -123,7 +121,10 @@ function scheduleRefresh(delay: number): void {
   }, delay) as unknown as number;
 }
 
-async function refresh(): Promise<void> {
+// refetch: fetch every profile's credentials again. Otherwise only unknown
+// ones and those whose port moved (credentials change only when the daemon
+// restarted after a reboot, or the port changed).
+async function refresh(refetch = false): Promise<void> {
   let status: any[];
   try {
     status = (await call("status")) ?? [];
@@ -131,24 +132,7 @@ async function refresh(): Promise<void> {
     updateBadge();
     return;
   }
-  const seen = new Set<string>();
-  for (const s of status) {
-    seen.add(s.name);
-    const old = st.profiles[s.name];
-    const v: ProfileView = { state: s.state, autostart: s.autostart, exitIP: s.exit_ip || undefined, socks: old?.socks, problem: problemFromStatus(s), reach: reachFromStatus(s) };
-    st.profiles[s.name] = v;
-    // Credentials change only when the daemon restarted after a reboot or
-    // the port changed; fetch them when unknown or when the port moved.
-    if (!v.socks || v.socks.port !== s.socks_port) {
-      try {
-        const c = await call("socks", s.name);
-        v.socks = { host: c.host, port: c.port, username: c.username, password: c.password };
-      } catch {
-        v.socks = undefined;
-      }
-    }
-  }
-  for (const name of Object.keys(st.profiles)) if (!seen.has(name)) delete st.profiles[name];
+  await applyStatus(st, status, refetch, (name) => call("socks", name));
   st.daemonUp = true;
   st.daemonDownSince = 0;
   firstContact();
@@ -156,9 +140,9 @@ async function refresh(): Promise<void> {
 }
 
 async function refreshCredentials(): Promise<void> {
-  // After a daemon event saying credentials changed, drop all and refetch.
-  for (const v of Object.values(st.profiles)) v.socks = undefined;
-  await refresh();
+  // After "daemon_up" or "credentials_changed": refetch all. The old
+  // credentials stay in use until the new ones arrive (applyStatus).
+  await refresh(true);
 }
 
 // ---- failure reporting ----

@@ -1361,7 +1361,9 @@ life and is never returned to the Go scheduler:
   (`FileDescriptorStoreMax=`, `FileDescriptorStorePreserve=yes`, systemd 259
   here). During a daemon restart the port stays bound, and new connections
   wait in the backlog until the new daemon accepts them; they are not refused.
-  Established proxied connections are closed when the old process exits.
+  On SIGTERM the old daemon stops accepting before it closes anything and
+  lets requests in progress finish (§12 item 48). Established proxied
+  connections are closed when the old process exits.
 - Listeners exist for every configured profile while the daemon runs. When
   the profile is down, a request is answered with SOCKS reply `0x01`
   (general failure). The port stays reserved and the extension's view stays
@@ -2087,6 +2089,21 @@ daemon, and from the daemon only to its own unit).
     when it is down). The "Only Multi-Account Containers can be mapped"
     footer moved to an ⓘ tooltip in the header; it stays visible only in
     the empty state (no containers).
+48. **SOCKS drain on stop** (#145, §7, §13). On SIGTERM the daemon first
+    stops accepting on every SOCKS listener (it closes only its own handle;
+    the descriptor stays in the fd store), then waits up to 5 s for the
+    requests in progress: handshakes, and relays that started less than 2 s
+    ago. Only then does it close the namespace factories. Before this, a
+    connection accepted between SIGTERM and exit got reply `0x01` (factory
+    closed) or was reset. Firefox showed `proxyConnectFailure`. A restart
+    with no requests in progress waits about 10 ms. `SIGKILL` and crashes
+    still drop the connections the old process had accepted.
+    The extension had a second gap: on `daemon_up` it cleared every
+    profile's cached SOCKS credentials before fetching them again, so a
+    request made during those round trips failed closed ("no
+    credentials"). It now keeps the old credentials until the new ones
+    arrive. The proxy refuses stale credentials, so this still fails
+    closed.
 
 ## 13. Lifecycle
 

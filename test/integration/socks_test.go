@@ -461,6 +461,78 @@ func TestSocksDaemonRestart(t *testing.T) {
 	})
 }
 
+// Graceful restarts under steady SOCKS load: no request may fail (DESIGN.md
+// §7, §13). A stopping daemon must stop accepting before it closes its
+// namespace factories, and let requests already in their handshake finish;
+// new connections wait in the backlog for the next daemon. Before the fix a
+// connection accepted after SIGTERM got "general SOCKS server failure" (the
+// factory was closed) or was reset at exit. TestSocksDaemonRestart sees this
+// rarely; many clients and many restarts make it show every time.
+func TestSocksRestartUnderLoad(t *testing.T) {
+	s := labSets()[0]
+	ensureUp(t, s.a)
+	info, _ := socksOf(t, userAllowed, s.a)
+	var ok, fail atomic.Int64
+	var mu sync.Mutex
+	var errs []string
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				body, err := rawSocksHTTP(info, "10.99.0.10", 80, 15*time.Second)
+				if err == nil && strings.Contains(body, s.sa) {
+					ok.Add(1)
+					continue
+				}
+				fail.Add(1)
+				mu.Lock()
+				errs = append(errs, fmt.Sprintf("%s: %v %q", time.Now().Format("15:04:05.000"), err, trim(body)))
+				mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	// A failed restart must not leave the daemon stopped.
+	t.Cleanup(func() {
+		if out, _ := sh("systemctl is-active vpncelld"); strings.TrimSpace(out) != "active" {
+			sh("systemctl reset-failed vpncelld; systemctl start vpncelld")
+		}
+	})
+	time.Sleep(500 * time.Millisecond)
+	// systemd allows 5 starts in 10 s (StartLimitBurst); stay below that.
+	const restarts = 12
+	for i := 0; i < restarts; i++ {
+		t0 := time.Now()
+		if out, err := sh("systemctl restart vpncelld"); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("restart %d: %v %s", i, err, out)
+		}
+		t.Logf("restart %d at %s took %v", i, t0.Format("15:04:05.000"), time.Since(t0).Round(time.Millisecond))
+		time.Sleep(2300 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	for _, e := range errs {
+		t.Logf("request failed: %s", e)
+	}
+	if fail.Load() > 0 || ok.Load() < restarts*10 {
+		t.Fatalf("across %d graceful restarts: ok=%d fail=%d", restarts, ok.Load(), fail.Load())
+	}
+	t.Logf("across %d graceful restarts: ok=%d fail=0", restarts, ok.Load())
+	if after, _ := socksOf(t, userAllowed, s.a); after != info {
+		t.Errorf("SOCKS details changed across restarts: %v -> %v", info.port, after.port)
+	}
+}
+
 // SOCKS against the real VPN: exit IP and the VM's own DNS.
 func TestVMSocks(t *testing.T) {
 	for _, p := range vmProfiles() {

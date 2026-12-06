@@ -119,6 +119,40 @@ export interface State {
   daemonDownSince: number; // ms epoch, 0 if up
 }
 
+/**
+ * Updates the cached profiles from a `status` reply. Credentials are fetched
+ * (fetchSocks) for profiles that have none, whose port moved, or all of them
+ * when refetch is set (after "daemon_up" or "credentials_changed"). Until a
+ * fetch returns, the old credentials stay in use: replacing them only when
+ * the new ones arrive means a request made meanwhile is never failed closed
+ * for "no credentials" (#145). The old ones are still right after a daemon
+ * restart; when they are not (after a reboot), the proxy refuses them,
+ * which also fails closed. A failed fetch removes the credentials.
+ */
+export async function applyStatus(
+  st: State,
+  status: any[],
+  refetch: boolean,
+  fetchSocks: (profile: string) => Promise<SocksDetails>,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const s of status) {
+    seen.add(s.name);
+    const old = st.profiles[s.name];
+    const v: ProfileView = { state: s.state, autostart: s.autostart, exitIP: s.exit_ip || undefined, socks: old?.socks, problem: problemFromStatus(s), reach: reachFromStatus(s) };
+    st.profiles[s.name] = v;
+    if (refetch || !v.socks || v.socks.port !== s.socks_port) {
+      try {
+        const c = await fetchSocks(s.name);
+        v.socks = { host: c.host, port: c.port, username: c.username, password: c.password };
+      } catch {
+        v.socks = undefined;
+      }
+    }
+  }
+  for (const name of Object.keys(st.profiles)) if (!seen.has(name)) delete st.profiles[name];
+}
+
 export type ProxyResult =
   | { type: "direct" }
   | {

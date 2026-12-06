@@ -198,6 +198,9 @@ func Run(ctx context.Context, opt Options) error {
 	<-ctx.Done()
 	sdNotify("STOPPING=1")
 	ln.Close()
+	// Stop accepting SOCKS connections before the namespace factories
+	// close, so none is accepted only to fail (DESIGN.md §7, §13).
+	d.socks.drain(socksDrainTimeout)
 	d.shutdown()
 	return nil
 }
