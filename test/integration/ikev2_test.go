@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/backend/ikev2"
 	"github.com/gallbotond/vpncell/internal/brand"
+	"github.com/gallbotond/vpncell/internal/control"
 	"github.com/gallbotond/vpncell/internal/platform"
 	"github.com/gallbotond/vpncell/test/lab"
 	"github.com/strongswan/govici/vici"
@@ -190,6 +192,20 @@ func assertHostXfrm(t testing.TB, allowed ...uint32) (sas, policies map[uint32]i
 	ok := map[uint32]bool{}
 	for _, a := range allowed {
 		ok[a] = true
+	}
+	// Other IKEv2 profiles that are up (an earlier test may have left one
+	// up) have their own entries, with their own vpncell if_ids.
+	if r := root(t, "status", "--json"); r.code == 0 {
+		var all []control.ProfileStatus
+		if json.Unmarshal([]byte(r.stdout), &all) == nil {
+			for _, ps := range all {
+				if ps.Backend == "ikev2" && strings.HasPrefix(ps.Interface, "vpnik") && ps.State != "down" {
+					if id, err := ikev2.IfID(ps.Interface); err == nil {
+						ok[id] = true
+					}
+				}
+			}
+		}
 	}
 	sas, policies, encap = map[uint32]int{}, map[uint32]int{}, map[uint32]int{}
 	for _, b := range xfrmBlocks(hostXfrm(t, "state")) {

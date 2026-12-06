@@ -19,6 +19,10 @@ vpncell_apparmor() {
 		: > "$local_file"
 	fi
 	if ! grep -qxF "$line" "$local_file"; then
+		# The admin's last line may lack its newline: never glue to it.
+		if [ -s "$local_file" ] && [ "$(tail -c 1 "$local_file" | od -An -c | tr -d ' ')" != '\n' ]; then
+			printf '\n' >> "$local_file"
+		fi
 		printf '%s\n' "$line" >> "$local_file"
 	fi
 	if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && command -v apparmor_parser >/dev/null 2>&1; then

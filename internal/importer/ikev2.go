@@ -71,10 +71,19 @@ var ikeRejected = map[string]string{
 
 // weak and legacy proposal tokens (DESIGN.md §10.2).
 var (
-	ikeWeak = map[string]bool{"modp768": true, "modp1024": true, "des": true, "3des": true, "des3": true,
-		"md5": true, "md5_128": true, "prfmd5": true, "null": true}
-	ikeLegacy = map[string]bool{"sha1": true, "sha1_160": true, "prfsha1": true}
+	ikeWeakExact    = map[string]bool{"des": true, "null": true}
+	ikeWeakPrefixes = []string{"modp768", "modp1024", "3des", "des3", "md5", "prfmd5"} // also modp1024s160, md5_128, …
+	ikeLegacy       = []string{"sha1", "prfsha1"}                                      // also sha1_160
 )
+
+func hasPrefixIn(t string, ps []string) bool {
+	for _, p := range ps {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // IKEv2Config is a checked IKEv2 import. The certificate and key are
 // stored root-only; the rest becomes the profile's [ikev2] table.
@@ -295,9 +304,9 @@ func weakTokens(p string) (weak, legacy []string) {
 		// A key length or an integrity length suffix does not change the
 		// algorithm: "aes256gcm16", "sha256_128".
 		switch {
-		case ikeWeak[t]:
+		case ikeWeakExact[t] || hasPrefixIn(t, ikeWeakPrefixes):
 			weak = append(weak, t)
-		case ikeLegacy[t]:
+		case hasPrefixIn(t, ikeLegacy):
 			legacy = append(legacy, t)
 		}
 	}

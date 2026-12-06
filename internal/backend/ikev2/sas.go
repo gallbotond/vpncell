@@ -138,19 +138,48 @@ func ListSAs(ctx context.Context, s *vici.Session, conn string) ([]SA, error) {
 	return out, nil
 }
 
-// connLoaded reports whether charon has a connection of that name.
-func connLoaded(ctx context.Context, s *vici.Session, conn string) (bool, error) {
+// loadedConns returns the names of charon's connections. It reads the whole
+// stream: leaving a streamed vici call early (govici then unregisters the
+// event while more arrive) would hand a stale event to the next call on the
+// same session.
+func loadedConns(ctx context.Context, s *vici.Session) ([]string, error) {
+	var names []string
 	for m, err := range s.CallStreaming(ctx, "list-conns", "list-conn", vici.NewMessage()) {
 		if err != nil {
-			return false, fmt.Errorf("list-conns: %w", err)
+			return nil, fmt.Errorf("list-conns: %w", err)
 		}
-		for _, k := range m.Keys() {
-			if k == conn {
-				return true, nil
-			}
+		names = append(names, m.Keys()...)
+	}
+	return names, nil
+}
+
+// connLoaded reports whether charon has a connection of that name.
+func connLoaded(ctx context.Context, s *vici.Session, conn string) (bool, error) {
+	names, err := loadedConns(ctx, s)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range names {
+		if k == conn {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// otherVpncellConn reports whether charon has a vpncell connection other
+// than conn.
+func otherVpncellConn(ctx context.Context, s *vici.Session, conn string) bool {
+	names, err := loadedConns(ctx, s)
+	if err != nil {
+		return true // unknown: assume yes, never unload on a guess
+	}
+	for _, k := range names {
+		if k != conn && strings.HasPrefix(k, "vpncell-") {
+			return true
+		}
+	}
+	return false
 }
 
 // since returns when an SA that has been up for secs seconds came up.

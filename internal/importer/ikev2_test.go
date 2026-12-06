@@ -113,6 +113,9 @@ func TestParseIKEv2Rejects(t *testing.T) {
 		{`ike_proposals = ["3des-sha256-modp2048"]`, "weak"},
 		{`esp_proposals = ["aes128-md5"]`, "weak"},
 		{`esp_proposals = ["aes128-prfmd5"]`, "weak"},
+		{`ike_proposals = ["aes256-sha256-modp1024s160"]`, "weak"},
+		{`esp_proposals = ["aes128-md5_128"]`, "weak"},
+		{`ike_proposals = ["3des-sha256-modp2048"]`, "weak"},
 		{`ike_proposals = ["AES"]`, "not a proposal"},
 		{`mobike = "yes"`, "import file"},
 		{`[nested]

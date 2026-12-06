@@ -202,6 +202,15 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp, path)
 }
 
+func readHookState(name string) (HookState, bool) {
+	var h HookState
+	data, err := os.ReadFile(HookStatePath(name))
+	if err != nil || json.Unmarshal(data, &h) != nil {
+		return h, false
+	}
+	return h, true
+}
+
 func writeHookState(name string, s HookState) {
 	s.At = time.Now().Unix()
 	data, _ := json.Marshal(s)

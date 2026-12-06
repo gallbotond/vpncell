@@ -380,3 +380,17 @@ func TestTunnelMTU(t *testing.T) {
 		t.Errorf("loopback: %d", got)
 	}
 }
+
+func TestHookStateRoundTrip(t *testing.T) {
+	old := brand.RunDir
+	brand.RunDir = t.TempDir()
+	defer func() { brand.RunDir = old }()
+	if _, ok := readHookState("corp"); ok {
+		t.Error("state of a profile that never ran the hook")
+	}
+	writeHookState("corp", HookState{Verb: "failed", Err: "PLUTO_MY_SOURCEIP4_1: missing"})
+	h, ok := readHookState("corp")
+	if !ok || h.Verb != "failed" || !strings.Contains(h.Err, "SOURCEIP4") || h.At == 0 {
+		t.Errorf("%+v %v", h, ok)
+	}
+}

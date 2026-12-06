@@ -31,6 +31,7 @@ const (
 	ReasonAuthFailure = "auth-failure"
 	ReasonProposal    = "no-proposal"
 	ReasonCharon      = "charon"
+	ReasonHook        = "hook"
 	ReasonFailed      = "failed"
 )
 
@@ -40,6 +41,7 @@ var reasonTexts = map[string][2]string{
 	ReasonAuthFailure: {"the gateway or the client certificate was refused", "check that the CA file is the gateway certificate's CA, that remote_id and local_id are the identities the gateway uses, and that the client certificate is valid and from a CA the gateway trusts; vpncell keeps trying"},
 	ReasonProposal:    {"the gateway accepts none of the proposed algorithms", "set ike_proposals and esp_proposals to what the gateway uses; vpncell keeps trying"},
 	ReasonCharon:      {"vpncell's charon is not running", "see journalctl -u " + brand.CharonUnit + "; vpncell starts it again"},
+	ReasonHook:        {"the gateway's configuration could not be applied", "see journalctl -u " + brand.CharonUnit + " (ik-hook); vpncell keeps trying"},
 	ReasonFailed:      {"the connection could not be established", "see the log; vpncell keeps trying"},
 }
 
@@ -143,16 +145,18 @@ func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) err
 	started, err := EnsureCharon(ctx)
 	if err == nil {
 		b.active[p.Name] = true
+		if started {
+			// A charon that was not running knows no SAs: whatever
+			// vpncell's range still has in the kernel is left from one
+			// that died. Under the lock, so that no other profile's Up
+			// installs SAs before this wipe is done.
+			CleanupXFRM(b.Log, 0)
+		}
 	}
 	b.mu.Unlock()
 	if err != nil {
 		b.setFailure(p.Name, ReasonCharon, err.Error())
 		return err
-	}
-	if started {
-		// A charon that was not running knows no SAs: whatever vpncell's
-		// range still has in the kernel is left from one that died.
-		CleanupXFRM(b.Log, 0)
 	}
 	sess, err := viciSession()
 	if err != nil {
@@ -200,6 +204,16 @@ func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) err
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if st, _ := b.Status(ctx, p, ifname); st.State == backend.StateUp {
 			return nil
+		}
+		if h, ok := readHookState(p.Name); ok && h.Verb == "failed" {
+			// The SA is installed but the interface could not be
+			// configured (no virtual IP, a bad value): nothing carries
+			// traffic. End the attempt so the profile shows why and the
+			// daemon tries again with backoff.
+			text := "the gateway's configuration could not be applied: " + cleanLine(h.Err)
+			b.setFailure(p.Name, ReasonHook, text)
+			b.dropConn(ctx, sess, p.Name)
+			return fmt.Errorf("%s", text)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -295,7 +309,10 @@ func (b *Backend) dropConn(ctx context.Context, sess *vici.Session, name string)
 		}
 	}
 	if id, err := os.ReadFile(KeyIDPath(name)); err == nil {
-		if k := strings.TrimSpace(string(id)); k != "" {
+		// Two profiles may use the same key file, and charon names a key
+		// by a hash of it: unload it only when no other vpncell
+		// connection is loaded (the last one out unloads it).
+		if k := strings.TrimSpace(string(id)); k != "" && !otherVpncellConn(tctx, sess, conn) {
 			if _, err := viciCall(tctx, sess, "unload-key", msg("id", k)); err != nil {
 				b.Log.Debug("ikev2: unload-key", "profile", name, "err", err)
 			}
@@ -361,11 +378,8 @@ func (b *Backend) stopCharonIfIdle(ctx context.Context) {
 		defer sess.Close()
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		for m, err := range sess.CallStreaming(cctx, "list-conns", "list-conn", vici.NewMessage()) {
-			if err != nil {
-				break
-			}
-			for _, k := range m.Keys() {
+		if names, err := loadedConns(cctx, sess); err == nil {
+			for _, k := range names {
 				if strings.HasPrefix(k, "vpncell-") {
 					return
 				}
