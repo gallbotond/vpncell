@@ -6,7 +6,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 ## Current step
 
 **OC8 (#89, other vendor protocols) done (2026-12-06), package 0.9.43**
-(PR in "New backends, layer 2 and up"; see "#89 OC8" there). The OpenConnect
+(PR #144; see "#89 OC8" in "New backends, layer 2 and up"). The OpenConnect
 backend now accepts `gp`, `pulse`, `nc`, `f5`, `fortinet` and `array`; only
 AnyConnect is tested end to end, GlobalProtect, F5, Fortinet and Juniper
 (`nc`) through the login phase against OpenConnect's fake servers, Pulse and
@@ -372,7 +372,7 @@ passed before each run. Tests run against the installed package
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
 | #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
-| #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | PR_OC8 | open |
+| #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | [#144](https://github.com/gallbotond/vpncell/pull/144) | merged |
 | OpenConnect hook: split route cap 64 → 1024 (review finding on #123; the routes are only reported) | `fix/oc-split-route-cap` | [#139](https://github.com/gallbotond/vpncell/pull/139) | open |
 
 ### #83 OC2 (package 0.9.26)
