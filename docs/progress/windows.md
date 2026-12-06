@@ -7,15 +7,22 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W3 (#113) is done. In a WSL2 profile
-session `/run/WSL` is an empty read-only tmpfs and `WSL_INTEROP` is
-dropped, so Windows programs (`cmd.exe`, `.exe` files under `/mnt/c`)
-cannot start; a seccomp filter fails `socket(AF_VSOCK)` with `EPERM`.
-Together they also block the deliberate route through
-`/proc/<pid>/root/run/WSL` (WSL's `/init` needs vsock for interop), and
-a session cannot reach any Windows hvsocket listener. The shell banner
-says so; `/mnt/c` stays readable. Nested sessions behave the same.
-Plain Ubuntu is unchanged. Next: W4 (#114), then W5 (#115).
+**Current step (2026-12-06):** W4 (#114) is done, with no product change:
+`SetupResolver` already binds the profile's file over the target of the
+`/etc/resolv.conf` link on WSL. `TestWSLSessionDNSFilesPrivate` shows that
+`/mnt/wsl/resolv.conf`, which all distros share, is unchanged while a
+session is open (in this distro and in a second one, Debian), and after
+it, and that the file inside the session is the profile's and read-only.
+`TestDNSIsolationShell` compares the host's resolver with its state before
+the session instead of expecting systemd-resolved's stub (still checked on
+Ubuntu). systemd-resolved is active on Ubuntu's WSL image. After W4 the
+only failures in a full WSL run are the 7 `TestBrowser*` tests (W7).
+Next: W5 (#115), the relay `vpncell-native-wsl.exe`.
+
+W4 run (mirrored mode, `0.9.49`, free-vm included, 2026-12-06): 84 pass,
+7 fail (`TestBrowser*`, W7), 6 skip (NetworkManager ×4, strongSwan, package
+lifecycle). Unchanged Linux tests: `TestDNSIsolationShell` passes on the
+dev host.
 
 W3 runs (2026-12-06): Linux suite on `0.9.47`: 91 pass, 0 fail. On
 `lab-win11` with `VPNCELL_TEST_VM=0`: the new `TestWSL*` tests pass; the
@@ -34,7 +41,7 @@ After W2 (mirrored mode, `0.9.41`, 2026-12-06): 71 pass, 11 fail, 6 skip.
 | `TestImportFromNM*` (2), `TestNMActiveConnectionsReadable`, `TestNMIdentityInactiveNoWarning` | skip: no NetworkManager in the distro; `TestNMAbsentOnWSL` passes instead | W2, done |
 | `TestLabStrongSwan` | skip: no `CONFIG_XFRM_INTERFACE` (DESIGN.md §17.6.1) | W2, done |
 | `TestBrowser*` (7) | fail: snap Firefox, no desktop portal in the distro | W7 #117 decides whether Linux Firefox in WSL is supported; DESIGN.md §17.4 says WSLg Firefox "also works" |
-| `TestDNSIsolationShell` | fail: host-side check only (`/mnt/wsl/resolv.conf`) | W4 #114 |
+| `TestDNSIsolationShell` | fail: host-side check only (`/mnt/wsl/resolv.conf`) | W4 #114, done |
 | `TestOpenConnectSSO`, `TestOpenConnectSSOPort`, `TestOpenConnectSSOExpiry` | fail: the distro lacks the `test/scripts/lab-setup.sh` lab (ocserv 1.6.0, Dex) | test harness: fixed, `itest-distro.sh` runs `lab-setup.sh` (table below) |
 | `TestVMSocks/vm-ovpn`, `TestVMOpenVPNConfigAsDownloaded`, `TestSocksDaemonRestart/oc+wireguard` | failed in the full run, pass on a rerun. The OpenVPN ones: the dev host's `vm-ovpn` test profile was still up with the shared certificate; take it down first (`lab-win11` has no OpenVPN certificate of its own). The SOCKS one: 1 of 65 requests failed across daemon restarts | harness note; the restart failure is intermittent on Linux too |
 
@@ -66,3 +73,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #112 (W2) | `feat/win-w2-wsl-detection` | [#143](https://github.com/gallbotond/vpncell/pull/143) | WSL detection, networking mode, module check, clock-jump resume, status warnings, NM/IKEv2 handling on WSL; `itest.sh` sends `vm-oc.env` |
 | #113 (W3) | `feat/win-w3-interop-block` | [#147](https://github.com/gallbotond/vpncell/pull/147) | `/run/WSL` hidden and `WSL_INTEROP` dropped in sessions; seccomp denies `socket(AF_VSOCK)`; shell banner note; `TestWSL*` integration tests |
 | test lab in the distro | `fix/win-itest-lab-setup` | [#148](https://github.com/gallbotond/vpncell/pull/148) | `itest-distro.sh` runs `lab-setup.sh --check` and installs the lab when a check fails; `lab-setup.sh` adds `libcrypt-dev` and retries reset downloads; `TestLabFakeServers`, `TestOpenConnectSSO*` (3), `TestOpenConnectVendor*` (2), `TestOpenConnectGlobalProtectGateway` pass on `lab-win11` |
+| #114 (W4) | `feat/win-w4-session-dns` | [#149](https://github.com/gallbotond/vpncell/pull/149) | verified: session DNS files are private on WSL (no code change); `TestWSLSessionDNSFilesPrivate`, DNS isolation test compares with the host before the session; Debian as second distro |

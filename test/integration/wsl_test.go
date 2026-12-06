@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,122 @@ func TestWSLNestedSessionBlocked(t *testing.T) {
 	}
 	if r := nested("env", "WSL_INTEROP="+interop, wslCmdExe, "/c", "echo", "nested-escape"); r.code == 0 || strings.Contains(r.stdout, "nested-escape") {
 		t.Fatalf("cmd.exe in a nested session: %v", r)
+	}
+}
+
+const wslSharedResolv = "/mnt/wsl/resolv.conf"
+
+// otherWSLDistro returns a distro other than this one (WSL_DISTRO_NAME),
+// or "". It asks Windows through interop, from outside any session.
+func otherWSLDistro(t *testing.T) string {
+	t.Helper()
+	self := os.Getenv("WSL_DISTRO_NAME")
+	cmd := exec.Command("wsl.exe", "--list", "--quiet")
+	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
+	cmd.Dir = "/mnt/c" // wsl.exe cannot start from a Linux directory
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("wsl.exe --list --quiet: %v\n%s", err, out)
+	}
+	for _, l := range strings.Split(string(out), "\n") {
+		l = strings.TrimSpace(strings.ReplaceAll(l, "\x00", ""))
+		if l != "" && l != self && !strings.HasPrefix(l, "docker-desktop") {
+			return l
+		}
+	}
+	return ""
+}
+
+// W4 (#114, DESIGN.md §17.4 item 2): the profile's resolver files are
+// private to the session. /etc/resolv.conf links to /mnt/wsl/resolv.conf,
+// which all distros share; the session's bind mount over it must not
+// reach the shared file, this distro outside the session, or another
+// distro. The mount is read-only inside.
+func TestWSLSessionDNSFilesPrivate(t *testing.T) {
+	requireWSL(t)
+	const p = "t-wg1"
+	ensureUp(t, p)
+	before, err := os.ReadFile(wslSharedResolv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := otherWSLDistro(t)
+	readOther := func() string {
+		cmd := exec.Command("wsl.exe", "-d", other, "--exec", "cat", "/etc/resolv.conf")
+		cmd.Env = append(os.Environ(), "WSL_UTF8=1")
+		cmd.Dir = "/mnt/c" // wsl.exe cannot start from a Linux directory
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("read /etc/resolv.conf in %s: %v\n%s", other, err, out)
+		}
+		return string(out)
+	}
+	var otherBefore string
+	if other != "" {
+		otherBefore = readOther()
+	} else {
+		t.Log("no second WSL distro: the cross-distro check is not run (test/lab/README.md, lab-win11)")
+	}
+
+	// A session that stays open while the checks run outside it.
+	// Under /tmp, reachable by the test user (t.TempDir's parents are 0700).
+	dir, err := os.MkdirTemp("/tmp", "vpncell-w4-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	os.Chmod(dir, 0o777)
+	ready, done := dir+"/ready", dir+"/done"
+	script := `cat /mnt/wsl/resolv.conf > ` + dir + `/inside; ` +
+		`(echo x >> /mnt/wsl/resolv.conf) 2> ` + dir + `/write-err && echo wrote > ` + dir + `/wrote; ` +
+		`touch ` + ready + `; n=0; while [ ! -e ` + done + ` ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done`
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	resc := make(chan result, 1)
+	go func() { resc <- asUser(ctx, userAllowed, "", cliPath, "run", "-T", p, "--", "sh", "-c", script) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		select {
+		case r := <-resc:
+			t.Fatalf("the session ended before it was ready: %v", r)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the session did not start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// While the session is open: nothing changed outside it.
+	during, _ := os.ReadFile(wslSharedResolv)
+	if string(during) != string(before) {
+		t.Errorf("%s changed while a session was open:\nbefore:\n%s\nduring:\n%s", wslSharedResolv, before, during)
+	}
+	if other != "" {
+		if got := readOther(); got != otherBefore {
+			t.Errorf("/etc/resolv.conf in %s changed while a session was open:\nbefore:\n%s\nduring:\n%s", other, otherBefore, got)
+		}
+	}
+	os.WriteFile(done, nil, 0o644)
+	if r := <-resc; r.code != 0 {
+		t.Fatalf("session: %v", r)
+	}
+
+	inside, _ := os.ReadFile(dir + "/inside")
+	if !strings.Contains(string(inside), "nameserver 10.99.0.53") || strings.Contains(string(inside), "10.255.255.254") {
+		t.Errorf("/mnt/wsl/resolv.conf inside the session is not the profile's:\n%s", inside)
+	}
+	if _, err := os.Stat(dir + "/wrote"); err == nil {
+		t.Errorf("the session could write /mnt/wsl/resolv.conf")
+	}
+	if e, _ := os.ReadFile(dir + "/write-err"); !strings.Contains(string(e), "Read-only") && !strings.Contains(string(e), "denied") {
+		t.Errorf("write attempt error: %q", e)
+	}
+	// After the session: still unchanged.
+	if after, _ := os.ReadFile(wslSharedResolv); string(after) != string(before) {
+		t.Errorf("%s changed after the session", wslSharedResolv)
 	}
 }
