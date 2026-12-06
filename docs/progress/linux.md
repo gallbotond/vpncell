@@ -7,7 +7,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 **OpenConnect layers OC2–OC6 (2026-11-30 to 2026-12-06).** OC2–OC5
 (#83–#86, PRs #122, #123, #130, #131) are merged; OC6 (#87, SSO) is in
-PR_OC6. See "New backends, layer 2 and up". Next: OC7 (#88) and the IKEv2
+[#132](https://github.com/gallbotond/vpncell/pull/132). See "New backends, layer 2 and up". Next: OC7 (#88) and the IKEv2
 layers (IK2 #93 can start: its lab decision is DESIGN.md 4.6.10 item 6).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
@@ -360,7 +360,7 @@ passed before each run. Tests run against the installed package
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
-| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | PR_OC6 | open |
+| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
 
 ### #83 OC2 (package 0.9.26)
 
