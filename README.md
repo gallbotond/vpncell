@@ -53,6 +53,8 @@ The package installs:
 | `/usr/lib/vpncell/vpncell-native` | Firefox native messaging host |
 | `/usr/lib/mozilla/native-messaging-hosts/vpncell.json` | its manifest (deb, tarball and snap Firefox) |
 | `/usr/lib/systemd/system/vpncell-openvpn@.service` | one OpenVPN tunnel per profile, started by the daemon |
+| `/usr/lib/systemd/system/vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf` | vpncell's own strongSwan charon for IKEv2 profiles, started and stopped by the daemon (needs `charon-systemd`, see "IKEv2 profiles") |
+| `/usr/share/vpncell/apparmor/charon-systemd` | AppArmor rules for vpncell's charon, included from `/etc/apparmor.d/local/usr.sbin.charon-systemd` by the package |
 | `/usr/lib/NetworkManager/conf.d/90-vpncell.conf` | keeps NetworkManager away from tunnel devices |
 | `/usr/share/vpncell/vpncell-unsigned.xpi` | the Firefox extension (unsigned) |
 | `/etc/vpncell/vpncell.toml` | global settings (SOCKS port range) |
@@ -115,7 +117,7 @@ make test               # unit tests
 edit as root and run `sudo vpncell reload`:
 
 ```toml
-backend   = "wireguard"        # or "openvpn", "openconnect"
+backend   = "wireguard"        # or "openvpn", "openconnect", "ikev2"
 autostart = "on-use"           # "boot" | "on-use" (shell, run, SOCKS bring it up) | "manual"
 
 [wireguard]
@@ -129,6 +131,12 @@ config = "/etc/vpncell/secrets/work/wg.conf"
 # login         = "password-file"
 # user          = "alice"
 # password_file = "/etc/vpncell/secrets/corp/password"
+# [ikev2]                      # see "IKEv2 profiles"
+# server        = "vpn.example.com"
+# remote_id     = "vpn.example.com"
+# ca            = "/etc/vpncell/secrets/corp/ca.pem"
+# cert          = "/etc/vpncell/secrets/corp/cert.pem"
+# key           = "/etc/vpncell/secrets/corp/key.pem"
 
 [dns]
 servers    = ["10.99.0.53"]
@@ -780,6 +788,75 @@ growing to 5 minutes. `vpncell down`
 logs the session off at the gateway. Logins that need a one-time code or a
 browser (SSO) come in later versions.
 
+## IKEv2 profiles
+
+IPsec IKEv2 with strongSwan. This version logs in with a **client
+certificate** (`auth = "pubkey"`), asks for a virtual **IPv4** address and
+DNS servers, and sends everything into the tunnel (full tunnel). PSK, EAP,
+IPv6 inside the tunnel and split routes come in later versions. Needs
+Linux with XFRM interfaces (not WSL2's current x64 kernel).
+
+**One-time setup.** vpncell only suggests `charon-systemd`, because its
+package starts a system strongSwan that would conflict with vpncell's own
+charon (it adds an `ip rule`, binds UDP 500 and 4500 and changes the
+host's DNS). Mask the system service first:
+
+```bash
+sudo systemctl mask strongswan.service
+sudo apt install charon-systemd
+```
+
+vpncell refuses to bring an IKEv2 profile up while `strongswan.service`,
+`strongswan-starter.service`, `strongswan-swanctl.service` or
+`ipsec.service` is active. It also needs the AppArmor include its package
+added to `/etc/apparmor.d/local/usr.sbin.charon-systemd`; if that line is
+missing (for example after you purged and reinstalled `charon-systemd`),
+`sudo dpkg-reconfigure vpncell` adds it again.
+
+**Import.** vendors have no common client file, so vpncell takes a small
+TOML file of its own:
+
+```toml
+server    = "vpn.example.com"      # host name or IP address
+remote_id = "vpn.example.com"      # the gateway's identity (default: server)
+local_id  = "alice@example.com"    # your identity (default: the certificate's subject)
+auth      = "pubkey"
+ca        = "ca.pem"               # the CA of the gateway's certificate (PEM)
+cert      = "client.pem"           # your certificate (PEM, or PKCS#12 without a passphrase)
+key       = "client.key"           # unencrypted PEM; may be in the cert file
+remote_ts = ["0.0.0.0/0"]          # optional: what to send into the tunnel
+ike_proposals = []                 # optional strongSwan proposals, e.g. "aes256-sha256-modp2048"
+esp_proposals = []
+mobike    = true
+```
+
+```bash
+sudo vpncell import corp --ikev2 corp-ikev2.toml
+```
+
+The CA, certificate and key are copied to `/etc/vpncell/secrets/NAME/`
+(root-only) and given to charon over its control socket; charon never
+reads them from disk. The CA is pinned **per profile**: a gateway whose
+certificate does not chain to *that* profile's CA is refused, and the system CAs are
+never trusted. Weak algorithms in the proposals (`md5`, `des`, `3des`,
+`modp768`, `modp1024`) are rejected. Keys that run programs or that vpncell
+sets itself (`updown`, `if_id_in`, `vips`, `start_action`, `version = 1`,
+…) are rejected with the reason.
+
+How it runs: vpncell starts **one** charon for all IKEv2 profiles
+(`vpncell-charon.service`, `journalctl -u vpncell-charon`) when the first
+profile comes up, and stops it with the last. Each profile gets an XFRM
+interface that is moved into the profile's namespace before any SA exists.
+The SAs and policies stay in the host's XFRM tables, where no process of a
+profile can see them. Every one of them carries the profile's `if_id`
+(`ip xfrm state` as root shows them, keys included), and they match only
+packets that come out of that interface: your own traffic is never
+encrypted by them. charon installs no routes, rules or addresses on the
+host and never touches the host's DNS; the virtual IP, the DNS servers and
+the routes are applied inside the namespace by vpncell. If charon dies,
+its SAs stay in the kernel until they expire, and vpncell replaces them
+when it starts a new one.
+
 ## Import safety
 
 Imported configs are untrusted. Nothing from a config is ever executed.
@@ -804,6 +881,12 @@ Imported configs are untrusted. Nothing from a config is ever executed.
   pins, host names, user names). Options that would run programs or leak
   the session (`--script`, `--csd-wrapper`, `--setuid`, `--printcookie`,
   `--token-secret`, …) do not exist in vpncell.
+- **IKEv2:** a small TOML file with an allowlist of keys. Keys that run
+  programs (`updown`) or that vpncell sets itself (`if_id_*`, `mark_*`,
+  `vips`, `local_addrs`, `start_action`, …), IKEv1 (`version = 1`, XAuth),
+  encrypted keys and weak algorithms are rejected; unknown keys are
+  rejected. The CA and the client certificate are checked, and the key
+  must belong to the certificate.
 
 ## Tests
 
@@ -986,6 +1069,11 @@ See also DESIGN.md §12 (every change made during the build) and §16.
   (`firefox <url>`, `code`, `xdg-open`) escape the profile.
 - IPv6 works in a profile only when its tunnel has an IPv6 address;
   otherwise IPv6 connections fail at once (no fallback).
+- IKEv2 (this version): certificate login, IPv4 only, full tunnel; PSK, EAP,
+  IPv6 inside the tunnel and narrowed selectors come later. The host's
+  XFRM tables hold the profile's SAs (see "IKEv2 profiles"); a system
+  strongSwan service must stay masked; WSL2's x64 kernel has no XFRM
+  interfaces.
 - OpenVPN: `dev tap`, static-key mode, interactive logins (OTP, password
   prompts) and encrypted private keys are not supported. DCO is turned
   off.

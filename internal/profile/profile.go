@@ -27,6 +27,8 @@ const (
 	BackendOpenVPN   = "openvpn"
 	// BackendOpenConnect is openconnect (DESIGN.md §4.5).
 	BackendOpenConnect = "openconnect"
+	// BackendIKEv2 is IPsec IKEv2 with strongSwan (DESIGN.md §4.6).
+	BackendIKEv2 = "ikev2"
 
 	AutostartBoot   = "boot"
 	AutostartOnUse  = "on-use"
@@ -46,6 +48,7 @@ type Profile struct {
 		AuthFile string `toml:"auth_file"`
 	} `toml:"openvpn"`
 	OpenConnect OpenConnect `toml:"openconnect"`
+	IKEv2       IKEv2       `toml:"ikev2"`
 	DNS         struct {
 		Servers   []string `toml:"servers"`
 		Search    []string `toml:"search"`
@@ -78,7 +81,7 @@ func (p *Profile) UsePushedDNS() bool {
 	if p.DNS.UsePushed != nil {
 		return *p.DNS.UsePushed
 	}
-	return p.Backend == BackendOpenVPN || p.Backend == BackendOpenConnect
+	return p.Backend == BackendOpenVPN || p.Backend == BackendOpenConnect || p.Backend == BackendIKEv2
 }
 
 // NftablesEnabled reports whether the in-namespace nftables layer is on.
@@ -123,8 +126,12 @@ func (p *Profile) validate() error {
 		if err := p.OpenConnect.validate(); err != nil {
 			return fmt.Errorf("openconnect.%w", err)
 		}
+	case BackendIKEv2:
+		if err := p.IKEv2.validate(); err != nil {
+			return fmt.Errorf("ikev2.%w", err)
+		}
 	default:
-		return fmt.Errorf("backend must be %q, %q or %q", BackendWireGuard, BackendOpenVPN, BackendOpenConnect)
+		return fmt.Errorf("backend must be %q, %q, %q or %q", BackendWireGuard, BackendOpenVPN, BackendOpenConnect, BackendIKEv2)
 	}
 	switch p.Autostart {
 	case "":

@@ -106,6 +106,28 @@ func buildImportText(name, kind, text, base, authFile string, tlsAuth bool) (*co
 	return req, nil
 }
 
+// buildImportIKEv2 reads an IKEv2 import file (DESIGN.md §10.2) and the files
+// it refers to; relative names are read from the import file's folder.
+func buildImportIKEv2(name, path string) (*control.ImportRequest, error) {
+	text, err := readLimited(path)
+	if err != nil {
+		return nil, err
+	}
+	req := &control.ImportRequest{Name: name, Kind: "ikev2", Config: text, Files: map[string]string{}}
+	for _, ref := range importer.IKEv2FileRefs(text) {
+		p := ref
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(filepath.Dir(path), p)
+		}
+		content, err := readLimited(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s refers to %s: %w", path, ref, err)
+		}
+		req.Files[ref] = content
+	}
+	return req, nil
+}
+
 // nativeManifest is the Firefox native messaging manifest for vpncell-native.
 func nativeManifest(path string) string {
 	return fmt.Sprintf(`{

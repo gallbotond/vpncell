@@ -7,6 +7,9 @@
 //
 //	VPNCELL_TEST_INSTALLED=1  test the installed .deb instead of the dev build
 //	VPNCELL_TEST_VM=0         skip profiles against the test VM
+//	VPNCELL_TEST_IK=0         no IKEv2 lab responders (they need charon-systemd and
+//	                          vpncell's strongswan.conf; also off on a host that
+//	                          lacks them, and in the WSL2 distro)
 //	VPNCELL_TEST_OC=0         no OpenConnect lab gateways (they need ocserv,
 //	                          openconnect, openssl and oathtool; for hosts
 //	                          that have none, e.g. the WSL2 distro)
@@ -23,6 +26,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,6 +186,10 @@ func setup() error {
 		sh("systemctl clean --what=fdstore vpncelld 2>/dev/null")
 	}
 	sh("systemctl stop 'vpncell-openvpn@t-*' 'vpncell-openvpn@vm-*' 'vpncell-openconnect@t-*' 'vpncell-openconnect@vm-*' 2>/dev/null")
+	if !otherIKEv2Profiles() {
+		// Leftovers of an earlier run: charon with test connections.
+		sh("systemctl stop vpncell-charon.service 2>/dev/null")
+	}
 	sh(`for n in /run/netns/vpncell-t-* /run/netns/vpncell-vm-*; do [ -e "$n" ] && umount -l "$n"; rm -f "$n"; done; rm -rf /run/vpncell/profiles/t-* /run/vpncell/profiles/vm-*`)
 	sh("rm -f /etc/vpncell/profiles.d/t-*.toml /etc/vpncell/profiles.d/vm-*.toml; rm -rf /etc/vpncell/secrets/t-* /etc/vpncell/secrets/vm-*")
 	if out, err := sh("systemctl start vpncelld"); err != nil {
@@ -204,6 +212,14 @@ func setup() error {
 		if err := setupOpenConnectLab(); err != nil {
 			return err
 		}
+	}
+	if ikOff, ikBroken = ikOffReason(); ikOff == "" {
+		useIK = true
+		if err := setupIKEv2Lab(); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "IKEv2 lab off:", ikOff)
 	}
 	if useVM {
 		if _, err := os.Stat(filepath.Join(vmConfigs, "vm-wg.conf")); err != nil {
@@ -262,6 +278,22 @@ func teardown() {
 
 // daemonWasActive: the daemon ran before the tests; it keeps running after.
 var daemonWasActive bool
+
+// otherIKEv2Profiles reports whether a profile other than the test ones uses
+// the IKEv2 backend (then its charon is not ours to stop).
+func otherIKEv2Profiles() bool {
+	ms, _ := filepath.Glob("/etc/vpncell/profiles.d/*.toml")
+	for _, m := range ms {
+		b := filepath.Base(m)
+		if strings.HasPrefix(b, "t-") || strings.HasPrefix(b, "vm-") {
+			continue
+		}
+		if data, err := os.ReadFile(m); err == nil && regexp.MustCompile(`(?m)^backend\s*=\s*"ikev2"`).Match(data) {
+			return true
+		}
+	}
+	return false
+}
 
 // otherProfiles reports whether profiles other than the test ones exist.
 func otherProfiles() bool {
@@ -406,6 +438,9 @@ func labSets() []profileSet {
 	if useOC {
 		sets = append(sets, openConnectLabSets()...)
 	}
+	if useIK {
+		sets = append(sets, ikLabSets()...)
+	}
 	return sets
 }
 
@@ -437,7 +472,7 @@ func tunnelIf(t testing.TB, profile string) string {
 		f := strings.Fields(line)
 		if len(f) > 1 {
 			n := strings.TrimSuffix(strings.Split(f[1], "@")[0], ":")
-			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") || strings.HasPrefix(n, "vpnoc") {
+			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") || strings.HasPrefix(n, "vpnoc") || strings.HasPrefix(n, "vpnik") {
 				return n
 			}
 		}
@@ -467,6 +502,9 @@ func stressProfiles() [][2]string {
 	out = append(out, openVPNStressProfiles()...)
 	if useOC {
 		out = append(out, [2]string{"t-oc1", ocGW1}, [2]string{"t-oc2", ocGW2})
+	}
+	if useIK {
+		out = append(out, [2]string{"t-ik1", ikGW1}, [2]string{"t-ik2", ikGW2})
 	}
 	return out
 }

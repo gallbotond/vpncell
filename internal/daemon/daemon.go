@@ -416,6 +416,7 @@ func (d *Daemon) cleanupLeftovers() {
 	removeHostLinks(d.log)
 	d.cleanupOpenVPNUnits()
 	openconnect.CleanupUnits(d.log)
+	cleanupIKEv2(d)
 	ents, _ := os.ReadDir(filepath.Join(brand.RunDir, "profiles"))
 	for _, e := range ents {
 		os.RemoveAll(filepath.Join(brand.RunDir, "profiles", e.Name()))

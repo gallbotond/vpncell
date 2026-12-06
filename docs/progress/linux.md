@@ -5,6 +5,16 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK2 (#93, IKEv2 walking skeleton) done (2026-12-06), package 0.9.53**
+(PR #152; see "#93 IK2" in "New backends: IKEv2"). `backend = "ikev2"`:
+certificate login, virtual IPv4 and DNS from the configuration payload,
+full tunnel, one vpncell charon (`vpncell-charon.service`), one XFRM
+interface per profile, status from vici. The charon unit ships **without
+`NoNewPrivileges`** (the hook could not `setns` otherwise; you approved it,
+DESIGN.md 4.6.4). The host-network watcher now ignores IPv6 link-local
+changes (charon's start-up probe made it reconnect your OpenVPN profiles
+before; open item 23). Next: IK3 (#94) and the other layers.
+
 **OC8 (#89, other vendor protocols) done (2026-12-06), package 0.9.43**
 (PR #144; see "#89 OC8" in "New backends, layer 2 and up"). The OpenConnect
 backend now accepts `gp`, `pulse`, `nc`, `f5`, `fortinet` and `array`; only
@@ -691,6 +701,97 @@ passed before each run. Tests run against the installed package
   installed package. Host state unchanged in each self-check;
   `lab-setup.sh --check` passed before and after.
 
+## New backends: IKEv2 (2026-12-06)
+
+| Issue / PR | Branch | PR | State |
+|---|---|---|---|
+| #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
+
+### #93 IK2 (package 0.9.53)
+
+- Backend `ikev2` (`internal/backend/ikev2`, Linux only), as DESIGN.md
+  4.6 describes: `Up` starts `vpncell-charon.service` if needed (and deletes
+  vpncell's stale XFRM entries when it started it), terminates and unloads
+  an old connection of the profile, deletes the profile's `if_id` entries,
+  creates `vpnik<N>` (`if_id = 0x76630000 + N`) in the host namespace and
+  moves it into the profile namespace, loads the key (`load-key`) and the
+  connection (`load-conn`: CA pinned in `remote.cacerts`, certificate
+  inline, child with the `if_id` and `updown = "<vpncelld> ik-hook <p>"`,
+  `start_action = none`, `dpd_action = restart`), `initiate`, and waits for
+  the hook. `Down` terminates, unloads the connection and (when no other
+  vpncell connection needs it) the key, deletes the profile's SAs and
+  policies by `if_id` (never a flush), deletes the interface and stops charon
+  when no IKEv2 profile is left. `Adopt` finds the IKE_SA in `list-sas`;
+  `Status` is `up` for ESTABLISHED + INSTALLED + the virtual IP on the
+  interface, `Present` is false (the supervisor brings it up again with
+  backoff) when charon is down, knows no IKE_SA of the profile or the
+  interface is gone. Failure reasons from `initiate`'s log: `unreachable`,
+  `auth-failure`, `no-proposal`, `hook`, `charon`.
+- `vpncelld ik-hook <profile>` (charon's updown script): checks
+  `PLUTO_CONNECTION`, `PLUTO_IF_ID_IN/OUT`, the virtual IPv4, DNS; configures
+  address, MTU (path MTU minus 80, from the host's route to the peer), routes
+  and DNS files inside the namespace; never creates or moves the interface.
+- Preconditions before every up: `charon-systemd` and
+  `/usr/lib/vpncell/strongswan.conf` present; none of `strongswan.service`,
+  `strongswan-starter.service`, `strongswan-swanctl.service`, `ipsec.service`
+  active; AppArmor include present when charon-systemd's profile exists and
+  AppArmor is on ("run `sudo dpkg-reconfigure vpncell`").
+- Import: `sudo vpncell import NAME --ikev2 FILE` (DESIGN.md 10.2): allowlisted
+  TOML keys, `updown`/`if_id_*`/`vips`/`start_action`/`version` etc. refused
+  with reasons, weak proposals refused, IK3 keys (`psk_file`, EAP, `ipv6 =
+  true`, IPv6 selectors) refused as "not supported by this version"; CA,
+  certificate and key checked and stored root-only.
+- Packaging: `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf` (a
+  unit test keeps the plugin list and compares it with the lab's),
+  `/usr/share/vpncell/apparmor/charon-systemd`, postinst/postrm/prerm
+  (the include line is appended to
+  `/etc/apparmor.d/local/usr.sbin.charon-systemd` and removed again; a dpkg
+  file trigger `interest-noawait /etc/apparmor.d/usr.sbin.charon-systemd`),
+  `Suggests: charon-systemd`, NetworkManager drop-in with `vpnik*`, README
+  "IKEv2 profiles" with the mask step.
+- **Design changes found while building** (both in DESIGN.md): no
+  `NoNewPrivileges` in the charon unit (charon drops to `CAP_NET_ADMIN`;
+  with `NoNewPrivs` the hook cannot regain `CAP_SYS_ADMIN`; approved by you
+  on 2026-12-06); charon's `kernel-netlink` makes a transient `xfrmi-test-*`
+  link at start, which gave an `fe80::` address and route and made the host
+  network watcher reconnect other profiles, so the watcher ignores IPv6
+  link-local addresses and `fe80::/64` routes (`isLinkLocal6`, with a test).
+- Lab (DESIGN.md 4.6.10 item 6): `(*Server).RelayIKE` relays UDP 500 and
+  4500 from `127.0.99.<index>` to the responder from its host-side
+  namespace; the source address changes, so charon uses NAT-T and every SA
+  has `encap espinudp` (asserted). `StopIKERelay` makes it silent. Responders
+  `ikgw1` (41) and `ikgw2` (45), profiles `t-ik1`, `t-ik2`, in the shared
+  overlap/fail-closed/stress scenarios (`ikev2`, `ikev2+wireguard`,
+  `ikev2+openvpn`). `VPNCELL_TEST_IK=0` turns it off; it is also off without
+  `charon-systemd` or in a WSL2 distro without XFRM interfaces.
+- Tests. Unit: hook environment (fuzzed), `BuildConn`, `list-sas` parsing,
+  failure classification, AppArmor include check, strongswan.conf and unit
+  files, profile and importer (fuzzed, weak prefixes), daemon import, the
+  watcher's link-local rule. Integration: `TestIKEv2Skeleton` (up, status,
+  vici, interface, host XFRM with `encap espinudp`, shell, DNS, SOCKS,
+  IPv4 only, leak capture on the physical interface and on `lo`: only UDP
+  500/4500 to the gateway, host state unchanged, charon stopped after
+  down), `TestIKEv2Isolation`, `TestIKEv2FailClosed` (SA terminated,
+  interface deleted, charon `kill -9` with stale SAs replaced),
+  `TestIKEv2Unreachable` (reason, fail closed, reconnect when the gateway is
+  back), `TestIKEv2WrongCA`, `TestIKEv2Preconditions` (include missing),
+  `TestIKEv2DaemonRestart`, `TestImportSafetyIKEv2`, `TestIKEv2CleanupXFRM`
+  (in a lab namespace), `TestIKEv2Prerequisites`; each also checks that
+  your own profiles kept their state (`guardUserProfiles`). System
+  strongSwan active is a unit test only (the units must stay masked).
+- Review (fresh agent, 2026-12-06): fixed on the same branch an early exit
+  from a streamed vici call (stale events on the session), a failed hook
+  going unreported, the range cleanup running after the lock, a key shared
+  by two profiles unloaded early, the postinst gluing onto a last line
+  without newline, and the weak-proposal match (prefixes). Not changed: a
+  failed `Up` keeps charon running while it retries; `TestIKEv2Preconditions`
+  edits the real AppArmor local file for a moment and restores it.
+- Results (0.9.53 installed): `make build && make test` pass;
+  `lab-setup.sh --check` pass; `TestIKEv2*`, `TestImportSafetyIKEv2`,
+  `TestLabStrongSwan` pass; full suite on 0.9.53 (99 tests and 196 subtests passed, the rest WSL/package skips); two failures, neither a product defect: `TestIKEv2Skeleton` assumed no other IKEv2 profile was up (a test left `t-ik2` up, so charon correctly stayed; the test now takes both down first, and passes), and `TestBrowserDaemonRestart/snap`, the known flake of #145 (fix in PR #146, not mine; it passed on rerun together with `TestSocksDaemonRestart`). The first full run, on 0.9.50 before the review fixes, had the same IKEv2 test failure (a different assertion of the same assumption) and nothing else. Not tested: raw ESP
+  (no NAT), MOBIKE, rekey overlap, DPD timing, NAT through a lab NAT (IK4),
+  PSK/EAP, IPv6, split routes (IK3).
+
 ## Issue run (2026-11-28)
 
 | Issue(s) / PR | Branch | PR | State |
@@ -1239,6 +1340,21 @@ have the ping fix; new ones do.
     upstream scripts crash on Ubuntu 26.04's Werkzeug 3.1). A real
     GlobalProtect, F5 or Fortinet gateway (volunteer or a paid cloud VM,
     #64) is the next evidence.
+22. **AppArmor change on this host (IK2, 2026-12-06).** vpncell's postinst
+    added one line, `#include "/usr/share/vpncell/apparmor/charon-systemd"`,
+    to `/etc/apparmor.d/local/usr.sbin.charon-systemd` and reloaded
+    charon-systemd's profile (complain mode). `postrm` removes only that line.
+    The profile's rules are in `/usr/share/vpncell/apparmor/charon-systemd`.
+23. **vpncell's watcher no longer reacts to IPv6 link-local changes (IK2).**
+    Before the fix, every IKEv2 start (charon's `xfrmi-test-*` probe) made
+    vpncelld reconnect your `demo-openvpn` and `sonrisa` three times during
+    my first runs (each about 12–25 s in "connecting", 14:30–14:33 on
+    2026-12-06; `demo-wireguard` was not affected). No such event since;
+    every IKEv2 test now fails if one of your profiles changes state.
+24. **`vpncell-charon.service` runs without `NoNewPrivileges` (IK2),** as you
+    approved: charon drops its capabilities and the hook needs
+    `CAP_SYS_ADMIN` for `setns`. The bounding set (four capabilities) is the
+    limit.
 
 ## Final report
 

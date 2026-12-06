@@ -1,12 +1,28 @@
 #!/bin/sh
 # vpncell postrm
 set -e
+
+# Take vpncell's include line out of charon-systemd's local AppArmor
+# override (other lines stay as the admin wrote them) and reload the
+# profile. charon-systemd's own postrm may have deleted the file already.
+vpncell_apparmor_remove() {
+	local_file=/etc/apparmor.d/local/usr.sbin.charon-systemd
+	prof=/etc/apparmor.d/usr.sbin.charon-systemd
+	[ -e "$local_file" ] || return 0
+	sed -i '\|^#include "/usr/share/vpncell/apparmor/charon-systemd"$|d' "$local_file" || true
+	if [ -e "$prof" ] && [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && command -v apparmor_parser >/dev/null 2>&1; then
+		apparmor_parser -r "$prof" >/dev/null 2>&1 || true
+	fi
+}
+
 case "$1" in
 remove)
+	vpncell_apparmor_remove
 	[ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
 	systemctl try-reload-or-restart NetworkManager.service >/dev/null 2>&1 || true
 	;;
 purge)
+	vpncell_apparmor_remove
 	rm -rf /etc/vpncell /var/lib/vpncell /run/vpncell
 	getent group vpncell >/dev/null && delgroup --system vpncell >/dev/null 2>&1 || true
 	;;

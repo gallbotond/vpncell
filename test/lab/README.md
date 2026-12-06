@@ -26,7 +26,7 @@ the repository.
 | `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
 | `AddFake` | OpenConnect's fake servers for GlobalProtect, F5, Fortinet and Juniper (OC8, #89), as nobody inside the lab namespace | `https://127.0.99.<index>:4443/` (GlobalProtect also `127.0.98.<index>`), TCP | 71–74 (self-test), 81–94 |
-| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500, from the lab namespace `vclab-<name>-h` only (not from the host yet) | 31 |
+| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500 from the lab namespace `vclab-<name>-h`; from the host namespace through `RelayIKE` on `127.0.99.<index>` UDP 500 and 4500 (IK2, #93) | 31 (self-test), 41, 45 |
 
 Server indexes are 1–155 (`lab.MaxIndex`): `10.99.0.(100+index)` and the
 `10.20x.<index>.0/24` pools must stay valid addresses. The `Add…` helpers
@@ -241,15 +241,35 @@ apart from charon's socket policies, nothing in the profile namespace, no
 `ip rule … lookup 220`; both charons outside the host namespace; no
 `/run/charon*` files; and `HostState` the same before, during and after.
 
-Not covered yet: reaching the responder from the real host namespace,
-where vpncell's charon runs in IK2 (#93). The lab has no veth into the
-host namespace (it would add routes), and a host-loopback forwarder like
-ocserv's needs UDP encapsulation (NAT-T) for ESP. Decided on 2026-11-29
-(DESIGN.md 4.6.10 item 6): IK2 reuses the forwarder. It changes the
-source address, so charon detects NAT and moves to port 4500 (ESP in
-UDP). The forwarder must then relay both 500 and 4500, and the test
-should check that the SAs have `encap espinudp`, so that IK2 really tests
-the NAT-T path.
+**Reaching the responder from the host namespace (IK2, #93; DESIGN.md
+4.6.10 item 6).** vpncell's charon runs in the real host namespace, and
+the lab has no veth into it (that would add host routes). `Server.RelayIKE`
+starts a UDP relay in the test process: it listens on UDP 500 and 4500 of
+the host loopback address `127.0.99.<index>` (`Server.HostGateway`) and
+sends each client's datagrams to the responder from the responder's
+"host side" namespace (`vclab-<name>-h`, address `198.51.100.2`), so the
+responder answers a client at that address. The relay changes the source
+address and port, so charon detects NAT, moves to port 4500 and uses ESP in
+UDP: `TestIKEv2Skeleton` asserts `encap espinudp` on every SA and that the
+loopback capture shows packets to port 4500. Raw ESP waits for the
+`free-vm` tests (IK4). `StopIKERelay` makes the responder silent (the
+unreachable test). Nothing is added to the host namespace: no address, no
+route, no firewall rule; the relay's sockets are UDP listeners on
+`127.0.99.<index>:500/4500`, which `HostState` lists as "UDP 500/4500
+listeners" (they exist from the start of the run, so the comparison
+holds). The harness (`setupIKEv2Lab`) creates two responders, `ikgw1` (41)
+and `ikgw2` (45), with the profiles `t-ik1` and `t-ik2`; they join the
+shared overlap, fail-closed and stress scenarios. `VPNCELL_TEST_IK=0` turns
+the IKEv2 lab off; it is also off when `charon-systemd` or vpncell's
+`strongswan.conf` is missing, or in a WSL2 distro without XFRM interfaces
+(`TestIKEv2Prerequisites` fails when the installed package should have
+worked).
+
+The IKEv2 tests never touch the user's own profiles: each test records
+their states and the daemon's journal and fails if one of them changed
+(`guardUserProfiles`), and compares `lab.HostState` (XFRM entries aside
+while a tunnel is up: they are checked separately, every one with a
+vpncell `if_id`).
 
 ## lab-idp (Keycloak)
 

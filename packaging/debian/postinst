@@ -1,8 +1,41 @@
 #!/bin/sh
 # vpncell postinst
 set -e
+
+# AppArmor: charon-systemd's profile includes vpncell's rules for its own
+# paths (DESIGN.md §4.6.4). charon-systemd is only suggested, so this runs
+# on every configure and when that package installs or upgrades its profile
+# (the file trigger). It appends one line to the admin's local override
+# file, creating the file as charon-systemd's postinst would, and never
+# touches other lines. Nothing happens while charon-systemd's profile is
+# not installed: the trigger comes later.
+vpncell_apparmor() {
+	prof=/etc/apparmor.d/usr.sbin.charon-systemd
+	local_file=/etc/apparmor.d/local/usr.sbin.charon-systemd
+	line='#include "/usr/share/vpncell/apparmor/charon-systemd"'
+	[ -e "$prof" ] || return 0
+	if [ ! -e "$local_file" ]; then
+		install -d -m 0755 /etc/apparmor.d/local
+		: > "$local_file"
+	fi
+	if ! grep -qxF "$line" "$local_file"; then
+		# The admin's last line may lack its newline: never glue to it.
+		if [ -s "$local_file" ] && [ "$(tail -c 1 "$local_file" | od -An -c | tr -d ' ')" != '\n' ]; then
+			printf '\n' >> "$local_file"
+		fi
+		printf '%s\n' "$line" >> "$local_file"
+	fi
+	if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && command -v apparmor_parser >/dev/null 2>&1; then
+		apparmor_parser -r "$prof" >/dev/null 2>&1 || echo "vpncell: could not reload the AppArmor profile of charon-systemd" >&2
+	fi
+}
+
 case "$1" in
+triggered)
+	vpncell_apparmor
+	;;
 configure)
+	vpncell_apparmor
 	getent group vpncell >/dev/null || addgroup --system vpncell >/dev/null
 	install -d -m 0755 /etc/vpncell/profiles.d
 	install -d -m 0700 /etc/vpncell/secrets

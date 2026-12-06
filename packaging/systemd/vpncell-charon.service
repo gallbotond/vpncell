@@ -1,0 +1,35 @@
+[Unit]
+Description=vpncell IKEv2 daemon (strongSwan charon)
+Documentation=https://github.com/gallbotond/vpncell
+After=network-online.target
+Wants=network-online.target
+# Started and stopped by vpncelld (the first IKEv2 profile up, the last one
+# down); not part of vpncelld.service, so tunnels survive daemon restarts
+# (DESIGN.md §4.6.4).
+
+[Service]
+Type=notify
+Environment=STRONGSWAN_CONF=@CHARON_CONF@
+ExecStart=/usr/sbin/charon-systemd
+Restart=on-failure
+RestartSec=2s
+# vpncelld ik-hook (charon's updown script, a child of charon) needs
+# CAP_SYS_ADMIN for setns into the profile namespace. charon drops its own
+# capabilities to CAP_NET_ADMIN at start; the hook, run as root, gets the
+# bounding set back at exec. That works only without NoNewPrivileges: with
+# it, an exec cannot regain what the parent dropped (measured on Ubuntu
+# 26.04, charon-systemd 6.0.4; DESIGN.md 4.6.4). So the unit has no
+# NoNewPrivileges=yes; the bounding set below is the limit.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_IPC_LOCK CAP_SYS_ADMIN
+ProtectSystem=strict
+ReadWritePaths=/run/vpncell
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+# kernel-netlink writes /proc/sys/net/core/xfrm_acq_expires at start; with
+# this the write fails and the host's value stays (DESIGN.md §4.6.5).
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+SyslogIdentifier=vpncell-charon

@@ -91,6 +91,9 @@ type Server struct {
 	ClientID   string
 	ClientDir  string
 	Responder  *Charon
+	// HostGateway is the relay's address on the host loopback (RelayIKE),
+	// where vpncell's charon reaches the responder.
+	HostGateway string
 
 	lab       *Lab
 	listeners []net.Listener
@@ -99,6 +102,7 @@ type Server struct {
 	ovpn      *os.Process
 	procs     []*proc
 	fwd       []*forwarder
+	relay     []*forwarder // RelayIKE's, stopped by StopIKERelay
 	charons   []*Charon
 	extraNS   []string // more lab namespaces (short names) of this server
 }
@@ -463,6 +467,7 @@ func (s *Server) close() {
 	for _, f := range s.fwd {
 		f.Close()
 	}
+	s.StopIKERelay()
 	for _, p := range s.procs {
 		p.stop()
 	}

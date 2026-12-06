@@ -42,6 +42,7 @@ Profiles:
 Administration (root):
   import [options] <name> <wg.conf|file.ovpn>
   import <name> --openconnect URL [options]  (see README "OpenConnect profiles")
+  import <name> --ikev2 FILE        (see README "IKEv2 profiles")
   remove [--force|--kill] <profile> take a profile down and delete its files
   reload                            re-read /etc/vpncell/profiles.d
 
@@ -287,7 +288,7 @@ func cmdUpDown(op string, args []string) error {
 		// Another connection with the same identity (issue #19).
 		printWarnings(os.Stderr, r.Status[0].Warnings, "")
 	}
-	if op == "up" && len(r.Status) == 1 && (r.Status[0].Backend == "openvpn" || r.Status[0].Backend == "openconnect") && r.Status[0].State != "up" {
+	if op == "up" && len(r.Status) == 1 && (r.Status[0].Backend == "openvpn" || r.Status[0].Backend == "openconnect" || r.Status[0].Backend == "ikev2") && r.Status[0].State != "up" {
 		// The daemon waited 20 s for OpenVPN or OpenConnect to connect,
 		// without success.
 		// (WireGuard has no connection step: it is "connecting" until the
@@ -564,6 +565,7 @@ func cmdImport(args []string) error {
 	replace := fs.Bool("replace", false, "replace an existing profile's config (it must be down); its settings are kept unless a flag says otherwise")
 	tlsAuth := fs.Bool("tls-auth", false, "OpenVPN: use the config's tls-crypt key as tls-auth with key-direction 1 (only for servers that use tls-auth; README \"OpenVPN profiles\")")
 	fromNM := fs.Bool("from-nm", false, "import from a NetworkManager connection: --from-nm <connection> <name>; without arguments, list them")
+	ikev2 := fs.String("ikev2", "", "IKEv2: import this vpncell IKEv2 file (README \"IKEv2 profiles\")")
 	oc := addOCFlags(fs)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -572,7 +574,11 @@ func cmdImport(args []string) error {
 	if *fromNM && len(pos) == 0 {
 		return listNM()
 	}
-	if oc.url != "" {
+	if *ikev2 != "" {
+		if len(pos) != 1 || oc.url != "" || oc.used() || *fromNM || *authFile != "" || *tlsAuth {
+			return fmt.Errorf("usage: sudo vpncell import NAME --ikev2 FILE [--user u] [--group g] [--autostart a] [--replace]")
+		}
+	} else if oc.url != "" {
 		if len(pos) != 1 || *fromNM || *authFile != "" || *tlsAuth {
 			return fmt.Errorf("usage: sudo vpncell import NAME --openconnect URL [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U] [--password-file F] [--no-dtls] [--reconnect-timeout S] [--user u] [--group g] [--autostart a] [--replace]")
 		}
@@ -586,6 +592,8 @@ func cmdImport(args []string) error {
 	}
 	var req *control.ImportRequest
 	switch {
+	case *ikev2 != "":
+		req, err = buildImportIKEv2(pos[0], *ikev2)
 	case oc.url != "":
 		req, err = oc.build(pos[0])
 	case *fromNM:
@@ -660,7 +668,7 @@ func printReach(s control.ProfileStatus) {
 	case "allowed-ips":
 		fmt.Printf("  reaches:        %s\n", s.Reaches)
 	case "pushed":
-		if s.Backend == "openconnect" {
+		if s.Backend == "openconnect" || s.Backend == "ikev2" {
 			kind := "split tunnel"
 			if s.RedirectGateway {
 				kind = "full tunnel"
