@@ -453,8 +453,10 @@ firewall or DNS, and it never runs vpnc-script.
   - search and split-DNS domains with `profile.ValidDomain`;
   - MTU (`INTERNAL_IP4_MTU`) a number from 576 to 9000, and at least 1280
     when an IPv6 address is configured;
-  - at most 64 split routes per list, 8 DNS servers and 8 search
-    domains;
+  - at most 1024 split routes (or split DNS domains) per list, 8 DNS
+    servers and 8 search domains. The long limit is for the lists the
+    hook only reports: gateways push hundreds of routes, and a connection
+    must not fail for routes it never applies;
   - `X-CSTP-Session-Timeout-Remaining` a decimal number, `0` or `none`;
   - no newline or other control character in any value it uses.
   An invalid value fails the hook (phase `failed`, `error: "hook: <name>:
@@ -2776,7 +2778,15 @@ not change:
      replies arrive on the distro's `eth0`, and ping, HTTP and internet
      exit (IPv4 and IPv6) work through the tunnel. In NAT mode the same
      run sends nothing: the distro has no IPv6 route, as expected. The
-     user-space socket fallback is not needed.
+     user-space socket fallback is not needed for an IPv6 endpoint.
+   - **Not verified: an IPv4 endpoint in mirrored mode.** The lab's
+     endpoints are IPv6 only (DECISIONS.md), so the spike and the W1
+     suite never send an IPv4 WireGuard handshake through mirrored
+     mode. IPv4 is the common case in practice, and the IPv4 loopback
+     case already fails (W1, #112): Windows reflects UDP only to ports a
+     Linux process bound. Test an IPv4 endpoint before relying on kernel
+     WireGuard for IPv4 profiles; the user-space socket fallback stays
+     open until then.
 7. **Lifetime.** While Firefox runs, its native messaging relay holds the
    distro. A WSL terminal holds it too. Once neither is running, the
    distro stops and every profile goes down (fail closed: nothing listens
@@ -3380,6 +3390,9 @@ The user decided these on 2026-11-29:
    runners only (§17.12).
 
 Open items (to settle during implementation, not decisions):
+
+- WSL2, mirrored mode: kernel WireGuard handshake with an **IPv4**
+  endpoint (§17.4 item 6). The first spike used an IPv6 endpoint only.
 
 - Native Windows throughput (fallback only): 18.5 MB/s on the runner
   over loopback. Measure against a real server; check the RIO bind and

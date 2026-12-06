@@ -43,8 +43,9 @@ merged to `main`, no Windows or macOS platform code is written.
   `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
   get. Mirrored networking mode is supported and tested first; NAT mode
   follows. The spike behind mirrored mode first passed on 2026-11-29:
-  kernel WireGuard handshake replies reach the distro in that mode
-  (§17.4 item 6, `test/spikes/wslwg`).
+  kernel WireGuard handshake replies reach the distro in that mode, for
+  an IPv6 endpoint (§17.4 item 6, `test/spikes/wslwg`). An IPv4 endpoint
+  is not tested yet: the lab has none.
 - **OpenConnect and IKEv2 off Linux** (§17.6.1): in WSL2, OpenConnect
   should work as on Linux (tun device; not tested). IKEv2 needs
   `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does not

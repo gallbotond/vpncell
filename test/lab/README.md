@@ -318,7 +318,9 @@ The install is unattended, from two files in `test/lab/win11/`:
   `__PASSWORD__` is replaced with the generated password at build time.
 - `lab-setup.ps1`: runs at first logon. Installs the virtio guest tools
   and QEMU guest agent, OpenSSH Server with the dev host's key in
-  `administrators_authorized_keys`, allows SSH from the local subnet only
+  `administrators_authorized_keys`, sets `PasswordAuthentication no` (the
+  Windows OpenSSH default allows passwords), allows SSH from the local
+  subnet only
   (any network profile; the LAN comes up as Public), allows ping, turns
   off sleep, and enables the `Microsoft-Windows-Subsystem-Linux` and
   `VirtualMachinePlatform` features. Then it reboots.
@@ -377,7 +379,11 @@ ssh "root@$LAB_WIN11_PVE_HOST" qm shutdown "$LAB_WIN11_VMID"
 `win.sh` sends the PowerShell script over stdin, because sshd's
 PowerShell default shell mangles double quotes in a command-line
 argument. `wsl.sh` passes the bash script base64-encoded for the same
-reason (Windows PowerShell 5.1 and arguments to native programs). Set
+reason (Windows PowerShell 5.1 and arguments to native programs), on the
+stdin of `wsl.exe` and never in its command line: scripts carry the
+`free-vm` client configs, and a command line is readable by every user of
+the distro (`/proc/<pid>/cmdline`) and by Windows for as long as it runs.
+Do not put secrets in the arguments of `wsl.sh` or `win.sh` either. Set
 `WSL_UTF8=1` (the helper does) or `wsl.exe` prints UTF-16.
 
 ### Checks done at creation
@@ -412,7 +418,14 @@ strongSwan units, as `test/scripts/lab-setup.sh` does on the dev host,
 and creates the test users `vctest1`–`vctest3`; `vpncell` (the distro
 user) is in the group `vpncell`.
 
-Changes on Windows after `clean-setup`: on 2026-12-06 Windows Update
+Changes on Windows after `clean-setup`: on 2026-12-06 `lab-setup.ps1`'s
+`PasswordAuthentication no` was applied by hand to `sshd_config` (backup
+`sshd_config.bak` next to it): the file still had the default
+`#PasswordAuthentication yes`. Key login works and a password login is
+refused. Rolling back to `clean-setup`
+brings the old setting back; apply the block again.
+
+Other changes on Windows after `clean-setup`: on 2026-12-06 Windows Update
 installed KB5132061 (build 26200.9974) and restarted Windows in the middle
 of a suite run. Since then the policy key
 `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU` has
