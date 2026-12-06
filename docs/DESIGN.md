@@ -2952,8 +2952,48 @@ not change:
      name (`$WSL_DISTRO_NAME`) into the relay's settings, and refuses when
      that distro's `/etc/os-release` is not a supported release (Ubuntu
      26.04).
+   - **Built (W6, #116).** Steps: `reg.exe add` of the manifest path as the
+     default value of
+     `HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell` (Firefox reads
+     both registry views); the relay `.exe`, `vpncell-native-wsl.json` and
+     the manifest `vpncell-native.json` (path = the relay's Windows path)
+     in `%LOCALAPPDATA%\vpncell\`. The relay is not copied again when it
+     is identical (a running relay cannot be replaced on Windows; a
+     different one is written under a temporary name and renamed, and a
+     failure says to close Firefox). `--remove` deletes the key, the three
+     files and the directory (not a directory that holds other files, and
+     not the Mozilla-owned parent key) and is no error when nothing is set
+     up. Refusals, checked before anything is written: not WSL; the caller
+     is in a profile session (asked from the daemon, which finds it from
+     the cgroup; the environment is the fallback); not Ubuntu 26.04; the
+     distro name is unknown or not valid. Windows programs are found in
+     `PATH` or `/mnt/*/Windows/System32` and run from `/mnt/c`: `sudo`
+     drops `PATH`, `WSL_DISTRO_NAME` and `WSL_INTEROP` (the name then
+     comes from `wslpath -w /`), and `cmd.exe` is run with `chcp 65001` so
+     user names with accents read correctly.
    - The Firefox policy (§17.10) needs `HKLM`, so the setup prints one
-     elevated command that adds it, and one that removes it.
+     elevated command that adds it, and one that removes it. Both are one
+     PowerShell line. Firefox reads a registry policy as a tree: for
+     `Preferences` a subkey per preference with `Value` (a DWORD; 0 and 1
+     become booleans, see the Windows note in `Policies.sys.mjs`) and
+     `Status` (`locked`)
+     ([WindowsGPOParser.sys.mjs](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/components/enterprisepolicies/WindowsGPOParser.sys.mjs)).
+     `--strict` adds the HTTPS-First preferences, as
+     `firefox-policy install --strict`. The remove command deletes all
+     preferences vpncell may have added and then the Preferences, Firefox
+     and Mozilla keys if they are empty (a key with other policies stays).
+     Checked on `lab-win11` in an elevated PowerShell: add (twice), read
+     back, remove, in both cases. Firefox itself is not installed there
+     yet, so that Firefox applies the policy is checked with W7.
+   - `vpncell env [--powershell] <profile>` (§17.7, T1) prints the three
+     proxy variables (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, with
+     `socks5h://`) and the T1 warning on standard error, so that standard
+     output can be evaluated: `eval "$(vpncell env work)"` in a POSIX
+     shell, `wsl vpncell env --powershell work | Invoke-Expression` in
+     PowerShell (the SOCKS port is reachable from Windows as in §17.4).
+     Verified on `lab-win11`: the output parses in Windows PowerShell 5.1,
+     and `curl.exe` with the variables exits where a confined WSL shell
+     does, not where a direct connection does.
 
 **What is weaker than on Linux:**
 

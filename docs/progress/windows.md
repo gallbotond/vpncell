@@ -7,18 +7,19 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W5 (#115) is done. The Windows relay
-`vpncell-native-wsl.exe` (`internal/wslrelay`, `cmd/vpncell-native-wsl`)
-starts `wsl.exe -d <distro> --exec /usr/lib/vpncell/vpncell-native` and
-copies bytes both ways; the `.deb` ships it as
-`/usr/lib/vpncell/windows/vpncell-native-wsl.exe` (same version). Checked
-on `lab-win11` through the real `wsl.exe`: it is binary-safe (frames of 1
-byte to 1 MiB, every byte value, EOF, exit codes, both directions), its
-warnings go to stderr, and a hard kill of the relay leaves no `wsl.exe` and
-no host in the distro (its own job object). From the `.deb`'s `.exe`, a
-real native messaging request reached the daemon in about 130 ms. Next: W6
-(#116), `vpncell windows-setup` and `vpncell env --powershell`, which
-install and register the relay.
+**Current step (2026-12-06):** W6 (#116) is done. `vpncell windows-setup`
+(inside the distro, no admin) copies the relay to `%LOCALAPPDATA%\vpncell\`,
+writes its settings and Firefox's manifest, and registers it under `HKCU`;
+`--remove` undoes it; it refuses outside Ubuntu 26.04, inside a profile
+session, and on a non-WSL system. It prints the elevated PowerShell commands
+that add and remove the Firefox policy (`--strict` adds HTTPS-First). The new
+`vpncell env [--powershell] <profile>` prints the proxy variables with the T1
+warning. Checked on `lab-win11`: the host resolves and answers like Firefox
+would start it (registry, manifest, relay, daemon); the policy commands work
+in an elevated PowerShell (two registry scenarios); `curl.exe` with the
+variables exits at the profile's exit. Real Windows Firefox is not installed
+there yet. Next: W7 (#117), Windows Firefox containers end to end (needs
+Firefox on `lab-win11`).
 
 W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
 `-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
@@ -81,3 +82,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | test lab in the distro | `fix/win-itest-lab-setup` | [#148](https://github.com/gallbotond/vpncell/pull/148) | `itest-distro.sh` runs `lab-setup.sh --check` and installs the lab when a check fails; `lab-setup.sh` adds `libcrypt-dev` and retries reset downloads; `TestLabFakeServers`, `TestOpenConnectSSO*` (3), `TestOpenConnectVendor*` (2), `TestOpenConnectGlobalProtectGateway` pass on `lab-win11` |
 | #114 (W4) | `feat/win-w4-session-dns` | [#149](https://github.com/gallbotond/vpncell/pull/149) | verified: session DNS files are private on WSL (no code change); `TestWSLSessionDNSFilesPrivate`, DNS isolation test compares with the host before the session; Debian as second distro |
 | #115 (W5) | `feat/win-w5-relay` | [#150](https://github.com/gallbotond/vpncell/pull/150) | relay `vpncell-native-wsl.exe` (`internal/wslrelay`), shipped in the `.deb`; job object; tests incl. `windows-relay` CI job and `relay-test.sh` |
+| #116 (W6) | `feat/win-w6-setup` | [#151](https://github.com/gallbotond/vpncell/pull/151) | `vpncell windows-setup [--strict\|--remove]`, `vpncell env [--powershell]`; policy commands for HKLM; refusals |
