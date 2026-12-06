@@ -36,6 +36,14 @@ type OpenConnect struct {
 // OpenConnect protocols and login methods.
 const (
 	ProtocolAnyConnect = "anyconnect"
+	// The other vendors (OC8, DESIGN.md §4.5.10): the names are
+	// openconnect's own --protocol values.
+	ProtocolGlobalProtect = "gp"       // Palo Alto GlobalProtect
+	ProtocolPulse         = "pulse"    // Ivanti / Pulse Connect Secure
+	ProtocolNC            = "nc"       // Juniper Network Connect
+	ProtocolF5            = "f5"       // F5 BIG-IP
+	ProtocolFortinet      = "fortinet" // FortiGate SSL VPN
+	ProtocolArray         = "array"    // Array Networks
 
 	LoginPasswordFile = "password-file"
 	LoginCertificate  = "certificate"
@@ -51,8 +59,30 @@ const (
 // come with later layers (DESIGN.md §4.5.10).
 var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true, LoginInteractive: true, LoginSSO: true}
 
-// supportedProtocols: anyconnect first; OC8 adds the others.
-var supportedProtocols = map[string]bool{ProtocolAnyConnect: true}
+// Protocols lists the OpenConnect protocols a profile may use, in the order
+// messages show them.
+var Protocols = []string{ProtocolAnyConnect, ProtocolGlobalProtect, ProtocolPulse, ProtocolNC, ProtocolF5, ProtocolFortinet, ProtocolArray}
+
+// ValidProtocol reports whether p is one of Protocols.
+func ValidProtocol(p string) bool {
+	for _, q := range Protocols {
+		if p == q {
+			return true
+		}
+	}
+	return false
+}
+
+// ProtocolList is Protocols as "a, b, c" for messages.
+func ProtocolList() string { return strings.Join(Protocols, ", ") }
+
+// SSOSupported reports whether login = "sso" works with a protocol:
+// vpncell's SSO login is openconnect's --external-browser, which only
+// AnyConnect's single-sign-on-v2 uses. openconnect 9.12's GlobalProtect
+// SAML flow ignores it (it prints the SAML URL and wants the cookie back
+// through a form field), and the other vendors' SAML flows are not covered
+// (DESIGN.md §4.5.8, OC8).
+func SSOSupported(protocol string) bool { return protocol == ProtocolAnyConnect }
 
 // DTLSEnabled reports whether openconnect may use DTLS (default true).
 func (o *OpenConnect) DTLSEnabled() bool { return o.DTLS == nil || *o.DTLS }
@@ -81,8 +111,8 @@ func (o *OpenConnect) validate() error {
 	if o.Protocol == "" {
 		o.Protocol = ProtocolAnyConnect
 	}
-	if !supportedProtocols[o.Protocol] {
-		return fmt.Errorf("protocol: %q is not supported (supported: %s)", o.Protocol, ProtocolAnyConnect)
+	if !ValidProtocol(o.Protocol) {
+		return fmt.Errorf("protocol: %q is not supported (supported: %s)", o.Protocol, ProtocolList())
 	}
 	if len(o.ServerCert) == 0 {
 		return fmt.Errorf("server_cert: at least one pin-sha256: pin is required")
@@ -108,6 +138,9 @@ func (o *OpenConnect) validate() error {
 	}
 	if !supportedLogins[o.Login] {
 		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s, %s, %s)", o.Login, LoginPasswordFile, LoginCertificate, LoginInteractive, LoginSSO)
+	}
+	if o.Login == LoginSSO && !SSOSupported(o.Protocol) {
+		return fmt.Errorf("login: %q works only with protocol = %q (the %s protocol's single sign-on does not use openconnect's --external-browser)", LoginSSO, ProtocolAnyConnect, o.Protocol)
 	}
 	if o.User != "" {
 		if err := CheckLoginName(o.User); err != nil {

@@ -57,8 +57,8 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 	if c.Protocol == "" {
 		c.Protocol = profile.ProtocolAnyConnect
 	}
-	if c.Protocol != profile.ProtocolAnyConnect {
-		rej = append(rej, fmt.Sprintf("--protocol %q is not supported (supported: %s)", printable(c.Protocol), profile.ProtocolAnyConnect))
+	if !profile.ValidProtocol(c.Protocol) {
+		rej = append(rej, fmt.Sprintf("--protocol %q is not supported (supported: %s)", printable(c.Protocol), profile.ProtocolList()))
 	}
 	if len(in.ServerCert) == 0 {
 		rej = append(rej, "no server certificate pin (--servercert pin-sha256:…)")
@@ -140,6 +140,9 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 			rej = append(rej, "--password-file is for login password-file (a certificate can go with it: omit --login)")
 		}
 	case profile.LoginInteractive, profile.LoginSSO:
+		if c.Login == profile.LoginSSO && profile.ValidProtocol(c.Protocol) && !profile.SSOSupported(c.Protocol) {
+			rej = append(rej, fmt.Sprintf("--login sso works only with --protocol %s (the %s protocol's single sign-on does not use openconnect's --external-browser); use --login interactive", profile.ProtocolAnyConnect, c.Protocol))
+		}
 		// The user logs in with `vpncell login` (password and one-time
 		// code in the terminal, or single sign-on in their browser);
 		// nothing secret is stored.

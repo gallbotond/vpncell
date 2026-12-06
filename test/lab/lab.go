@@ -41,7 +41,7 @@ const NetnsPrefix = "vclab-"
 // Server is one lab VPN server.
 type Server struct {
 	Name     string
-	Kind     string // "wireguard" | "openvpn" | "ocserv" | "strongswan"
+	Kind     string // "wireguard" | "openvpn" | "ocserv" | "strongswan" | "fake-gp" | "fake-f5" | "fake-fortinet" | "fake-nc"
 	Index    int
 	Port     int
 	SvcIP    netip.Addr // server-specific service address 10.99.0.(100+i)
@@ -57,12 +57,16 @@ type Server struct {
 	// its URL, the server key's pin for openconnect --servercert, and the
 	// test login, generated at runtime. PasswordFile holds the password
 	// (0600, root).
-	Gateway      string
-	URL          string
-	Pin          string
-	User         string
-	Password     string
-	PasswordFile string
+	Gateway string
+	URL     string
+	// Fake servers (OC8): Protocol is the openconnect --protocol value
+	// the stub speaks; PortalURL (GlobalProtect only) reaches the same
+	// server through another host than the gateway the stub names.
+	Protocol, PortalURL string
+	Pin                 string
+	User                string
+	Password            string
+	PasswordFile        string
 	// OTPSecret (hex) for ocserv's OTP variant; ClientCert, ClientKey
 	// (PEM) and ClientP12 (PKCS#12, no passphrase) for its certificate
 	// variant.

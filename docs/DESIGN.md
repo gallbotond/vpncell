@@ -216,7 +216,7 @@ management /run/vpncell/<profile>/mgmt.sock unix
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
 
-### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30, OC4, OC5 2026-12)
+### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30, OC4–OC6, OC8 2026-12)
 
 Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
 4.5.11). Layers
@@ -550,7 +550,7 @@ uses a cookie and so cannot lock an account.
 | Reason | Source (verified in 4.5.1) | Phase | Unit exit | Retried |
 |---|---|---|---|---|
 | `server-cert` | `None of the … fingerprint(s) specified via --servercert match` | both (also on a reconnect) | 4 | no |
-| `auth-failure` | `Login failed.`, `401 Authentication failed` | login | 3 | no |
+| `auth-failure` | `Login failed.`, `401 Authentication failed`; Fortinet (OC8): `Invalid credentials; try again.` | login | 3 | no |
 | `login-failed` | any other login failure, including `User input required in non-interactive mode` after a form vpncell did not expect (password change, extra OTP field, banner) | login | 3 | no |
 | `login-needed` | `Cookie was rejected by server`, or no cookie (`interactive`/`sso`) | tunnel | 2 | no |
 | `cookie-rejected` | a cookie the unit has just obtained is refused (`password-file`/`certificate`) | tunnel | 3 | no |
@@ -799,7 +799,7 @@ new portable package.
 | OC5 #86 | `login = "interactive"`, `vpncell login`, the `login` request, `tunnel_secret`, state `login-needed` and its event, `login_expires`, `login_user`, `allowed_hosts` (`--allow-host`); ocserv with password + TOTP | TOTP from `oathtool`; unit tests: a `connect_url` or `resolve` on a host that is neither the gateway nor in `allowed_hosts` is refused, by the daemon (`interactive`) and by `oc-exec` (`password-file`); redirect test: an HTTP 302 from the lab gateway to a second host makes `--authenticate` fail when that host's key is not pinned (proves the pins are checked after a redirect), and succeeds only when the host is pinned and in `allowed_hosts`; cookie never in `ps`, the journal or `/run/vpncell` (grep for it); short ocserv `session-timeout` and a refused cookie lead to `login-needed`; a user not allowed for the profile cannot log in; a second user's `login` while the first's is in use gets `already_up` and the first's sessions keep working; after a `vpncelld` restart the adopted tunnel shows `up`, not `login-needed`; a `password-file` profile past `login_expires` logs in again and never shows `login-needed`; `down` logs the session off |
 | OC6 #87 | `login = "sso"` with `--external-browser`; ocserv ≥ 1.6 from a pinned tarball, Dex | a scripted browser fills in Dex's form; an expired session gives `login-needed`; the port-29786 check of 4.5.8 |
 | OC7 #88 | popup and badge for `login-needed` with the command; `import --from-nm` for NetworkManager-openconnect | extension unit tests; golden test with a sanitized `vpn.data` |
-| OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` | login phase against OpenConnect's fake servers, including GlobalProtect's portal → gateway step with the gateway in `allowed_hosts` (and refused without it); README says which vendors are tested end to end |
+| OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` (the importer, the profile, `oc-exec`, the login, the hook); `sso` stays AnyConnect-only; see 4.5.12 | login phase against OpenConnect's fake servers (GlobalProtect, F5, Fortinet, Juniper `nc`), including GlobalProtect's portal → gateway step with the gateway in `allowed_hosts` (and refused without it); README says which vendors are tested end to end (AnyConnect only), which only through the login phase and which not at all (Pulse, Array) |
 | OC9 #90 | interop checks (Keycloak, ASAv if obtainable, a volunteer's real ASA/FTD, a load-balanced ASA/FTD that redirects the login), release notes | manual checklist |
 
 Until OC7, clients that do not know `login-needed` show it like a failure:
@@ -834,6 +834,79 @@ the popup's state pill is red and the badge shows `!` (fail closed).
    starts anything on the host. When the binary is missing, import and
    `up` of an `openconnect` profile fail with a clear error that says to
    install it. OC2 (#83) adds the line.
+
+#### 4.5.12 Other vendors (OC8, built 2026-12-06)
+
+`protocol` takes openconnect's own names: `anyconnect` (default), `gp`,
+`pulse`, `nc`, `f5`, `fortinet`, `array` (`profile.Protocols`). The command
+lines, the unit, `oc-exec`, the cookie handoff and the checks of 4.5.3 and
+4.5.8 are the same for every protocol; the name goes to `--protocol=` only
+after validation. What the protocols change, and how each case is handled:
+
+- **Logins.** `--user`, `--authgroup` (`usergroup`: gateway name for
+  GlobalProtect, realm for Juniper, Pulse and Fortinet, domain for F5) and
+  `--passwd-on-stdin` work the same; GlobalProtect's two steps (portal,
+  then gateway) reuse the one password. The five assignments are the same;
+  the cookie has another shape (GlobalProtect: `authcookie=…&portal=…&user=…`,
+  F5: `MRHSession=…; F5_ST=…`, Fortinet `SVPNCOOKIE=…`, Juniper `DSID=…`),
+  all printable ASCII well under 4 KiB, so the checks of 4.5.8 step 5 need no
+  change.
+- **Portal → gateway.** GlobalProtect's portal names the gateway as
+  `host:port`; after the login `CONNECT_URL` and `RESOLVE` name that host.
+  It is accepted only if it is the profile's gateway host or in
+  `allowed_hosts` (any port for a listed host), and its certificate must
+  match a pin: openconnect checks the `--servercert` list on every
+  connection (tested in OC5 with a redirect; in OC8 the portal and the
+  gateway of the fake server use one key, and the daemon's own check of
+  `FINGERPRINT` against the pins is a unit test). Without `allowed_hosts` the login fails with the message that names
+  the host (exit 3, the cookie never used).
+- **`login = "sso"` is AnyConnect only.** vpncell's SSO is openconnect's
+  `--external-browser`, which only AnyConnect's single-sign-on-v2 uses.
+  openconnect 9.12's GlobalProtect SAML ignores it (it prints the SAML URL
+  and expects the cookie back as a form field; verified against the fake
+  GlobalProtect server). `import` and the profile parser refuse `sso` with
+  the other protocols, saying to use `interactive`. Lifting this needs a
+  design for those flows.
+- **Failure reasons (4.5.6).** The login lines are mostly shared:
+  `fingerprint(s) specified via --servercert match`, `Failed to open HTTPS
+  connection`, `Cookie was rejected by server`. A refused password is
+  `Invalid credentials; try again.` for Fortinet (seen against the fake) and
+  is now `auth-failure`; GlobalProtect answers HTTP 512 and prompts again,
+  which is not known to mean "refused", so it stays `login-failed`; every
+  unknown output stays a never-retried `login-failed`. A second factor on
+  a `password-file` profile is `login-failed` with one attempt for GlobalProtect
+  and Fortinet (tested).
+- **The hook environment (4.5.4).** openconnect sets the same vpnc-script
+  variables for every protocol, but the gateways differ: no X-CSTP headers
+  (so no `login_expires`), `INTERNAL_IP4_MTU` often unset, a netmask without
+  a length, split DNS domains separated by commas (accepted), IPv6 DNS in
+  `INTERNAL_IP6_DNS`, an IPv6 address with its prefix, split excludes, and
+  full tunnels pushed as two halves (`0.0.0.0/1` + `128.0.0.0/1`, `::/1` +
+  `8000::/1` from F5). The hook treats two /1 halves like a /0 for
+  `redirect_gateway`/`redirect_gateway6` (reporting only: vpncell applies
+  its own routes, 4.5.4). The input checks are unchanged: they do not depend
+  on the protocol, and the OC8 gateways' XML and JSON can carry any
+  character. Unit tests use environments from the fake F5 and Fortinet servers'
+  configuration; those of the other protocols are made up from the variables'
+  documentation (the GlobalProtect fake pushes only an address, the Juniper one
+  nothing, Pulse and Array have no fake).
+- **Transport.** Some of these protocols carry traffic as ESP in UDP on
+  ports other than 443 (e.g. GlobalProtect, Pulse, Juniper). The unit's
+  hardening allows UDP sockets already; the namespace is fail-closed whatever
+  the transport. The leak captures of OC2–OC4 ("only TCP/UDP 443 to the
+  gateway") are for AnyConnect only. `dtls = false` (`--no-dtls`) disables
+  the UDP transports too.
+- **What is tested.** OpenConnect 9.12's fake servers (lab-setup.sh):
+  GlobalProtect, F5, Fortinet and Juniper (protocol `nc`) serve the login and
+  the gateway's configuration and end the session at the tunnel request, so
+  they test the login phase and the hand-over of the cookie only
+  (`failed: cookie-rejected`); there is no fake for Pulse (the Juniper stub
+  answers its IF-T/TLS request with 501) or Array, so those two are
+  accepted but untested. The F5, Fortinet and Juniper stubs crash on the
+  Werkzeug 3 of Ubuntu 26.04 (`set_cookie` with bytes), so the lab runs them
+  through a four-line shim written at runtime (`test/lab/fake.go`) that
+  decodes the bytes; the pinned scripts are not edited. README states all of
+  this.
 
 ### 4.6 IPsec IKEv2 (design for #60 and #91, not built yet)
 
@@ -1525,7 +1598,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 
 # [openconnect]                 # §4.5 (OC2: password-file), backend = "openconnect"
 # gateway       = "https://vpn.example.com/engineering"
-# protocol      = "anyconnect"  # OC8: gp, pulse, nc, f5, fortinet, array
+# protocol      = "anyconnect"  # or gp, pulse, nc, f5, fortinet, array (OC8)
 # server_cert   = ["pin-sha256:…"]
 # allowed_hosts = []            # hosts the login may redirect to (§4.5.8)
 # login         = "password-file"  # "certificate" | "interactive" | "sso"
@@ -1634,7 +1707,7 @@ client, not a connection. The import takes flags, and every field has a
 fixed meaning; there is no command-line passthrough:
 
 ```
-sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
+sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5|fortinet|array]
      [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U]
      [--password-file F | --cert F [--key F] | --login interactive | --login sso]
      [--no-dtls] [--reconnect-timeout S]
