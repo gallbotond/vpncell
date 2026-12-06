@@ -695,7 +695,7 @@ passed before each run. Tests run against the installed package
 
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
-| #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | PR_TBD | open |
+| #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
 
 ### #145 (package 0.9.46)
 
