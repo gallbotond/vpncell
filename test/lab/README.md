@@ -527,6 +527,33 @@ a second distro that part is not run (the test logs "no second WSL
 distro"), so keep Debian installed. Ubuntu-26.04 stays the default distro. Rolling back
 to `clean-setup` removes Debian; install it again.
 
+Firefox and geckodriver (W7, #117, 2026-12-06, lasting changes on the
+Windows side, not in the distro): Firefox 161.0.1 (the official installer
+from download.mozilla.org, win64 en-US, Authenticode signature of Mozilla
+Corporation checked, installed with `/S`) in `C:\Program Files\Mozilla
+Firefox`, and geckodriver 0.37.1 (`geckodriver-v0.37.1-win64.zip` from
+the `mozilla/geckodriver` release, SHA-256 compared with GitHub's digest)
+in `C:\w7`. `C:\w7` also receives the test binary, the extension and the
+lab command from `test/lab/win11/browser-test.sh`. Firefox updates itself
+unless a test disables it (the tests do). Rolling back to `clean-setup`
+removes both; install them again the same way.
+
+Windows Firefox tests (W7, #117): `test/lab/win11/browser-test.sh
+[-test.run=Regexp]` builds `bin/vpncell.xpi`, `bin/vpncell-lab` and the
+`test/winbrowser` test binary, copies them to `C:\w7` and runs the tests on
+Windows. The tests start the lab (two WireGuard servers, overlapping
+subnets) and two profiles in the distro, register the host with
+`vpncell windows-setup`, drive Firefox with geckodriver, capture the
+adapters with `pktmon`, stop and restart the distro (the relay's settings
+point at a non-existent distro meanwhile, because the extension's reconnect
+would restart the distro through the relay within 2 s), and clean up. The
+distro needs the `vpncell` package under test. Notes: `pktmon` and the
+registry need the elevated SSH session; `TestFailClosedTargets` and
+`TestWinSystemProxyFallback` change nothing that outlives them (the system
+proxy settings are restored); a hard kill of the test binary can leave the
+HKCU proxy settings, the relay's settings, or `C:\w7\cap.etl`, and a
+running `pktmon` (`pktmon stop`).
+
 Windows-side tests (W5, #115): `test/lab/win11/relay-test.sh` cross-compiles
 the `internal/wslrelay` test binary, copies it to the Windows profile and
 runs it on Windows twice, with the tests' fake `wsl.exe` and with the real

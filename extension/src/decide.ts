@@ -1,6 +1,12 @@
 // The proxy decision for one request. Pure, so it can be unit-tested; the
 // background page calls it from proxy.onRequest with its in-memory cache.
-import { DAEMON_GRACE_MS, FAIL_CLOSED_PORT } from "./constants.js";
+import {
+  DAEMON_GRACE_MS,
+  DAEMON_GRACE_MS_WINDOWS,
+  FAIL_CLOSED_HOST,
+  FAIL_CLOSED_HOST_WINDOWS,
+  FAIL_CLOSED_PORT,
+} from "./constants.js";
 
 export interface SocksDetails {
   host: string;
@@ -117,6 +123,17 @@ export interface State {
   profiles: Record<string, ProfileView>;
   daemonUp: boolean;
   daemonDownSince: number; // ms epoch, 0 if up
+  // Running on Windows: no grace period and another fail-closed target
+  // (constants.ts). Unset means Linux or macOS.
+  windows?: boolean;
+}
+
+/** Windows Firefox, from the values of navigator.platform and
+ * navigator.userAgent (both available synchronously: the proxy listener must
+ * never run with the wrong fail-closed target, and browser.runtime.
+ * getPlatformInfo() is asynchronous). */
+export function isWindowsPlatform(platform: string, userAgent: string): boolean {
+  return /^win/i.test(platform) || /\bWindows\b/.test(userAgent);
 }
 
 export type ProxyResult =
@@ -135,12 +152,36 @@ export const DIRECT: ProxyResult = { type: "direct" };
 
 export const FAIL_CLOSED: ProxyResult = {
   type: "socks",
-  host: "127.0.0.1",
+  host: FAIL_CLOSED_HOST,
   port: FAIL_CLOSED_PORT,
   username: "-",
   password: "-",
   proxyDNS: true,
 };
+
+/** The fail-closed proxy of Windows (see FAIL_CLOSED_HOST_WINDOWS). */
+export const FAIL_CLOSED_WINDOWS: ProxyResult = { ...FAIL_CLOSED, host: FAIL_CLOSED_HOST_WINDOWS };
+
+export function failClosedFor(st: State): ProxyResult {
+  return st.windows ? FAIL_CLOSED_WINDOWS : FAIL_CLOSED;
+}
+
+export function graceMsFor(st: State): number {
+  return st.windows ? DAEMON_GRACE_MS_WINDOWS : DAEMON_GRACE_MS;
+}
+
+/** What proxy.onRequest returns: one proxy, or an array of failovers. */
+export type ProxyAnswer = ProxyResult | (ProxyResult | null)[];
+
+/** Ends a SOCKS answer with `null`. Without it Firefox fails a request over to
+ * the browser-defined proxy when the first one is unreachable (MDN,
+ * proxy.onRequest): a system proxy, a PAC file or a manual proxy, for
+ * example a corporate proxy. A mapped container whose profile fails must
+ * fail, not leave through that proxy outside the VPN (DESIGN.md §17.10;
+ * found by test/winbrowser, TestWinSystemProxyFallback). */
+export function noFailover(r: ProxyResult): ProxyAnswer {
+  return r.type === "socks" ? [r, null] : r;
+}
 
 export interface RequestView {
   cookieStoreId?: string;
@@ -162,12 +203,14 @@ export function decideWithReason(req: RequestView, st: State, now: number): [Pro
   const profile = st.mapping[id!];
   if (!profile) return [DIRECT, "direct"];
   // From here on the container is mapped: never direct.
-  if (!st.ready) return [FAIL_CLOSED, "not-ready", profile];
+  const closed = failClosedFor(st);
+  if (!st.ready) return [closed, "not-ready", profile];
   const p = st.profiles[profile];
-  if (!p) return [FAIL_CLOSED, "unknown-profile", profile];
-  if (!st.daemonUp && now - st.daemonDownSince > DAEMON_GRACE_MS) return [FAIL_CLOSED, "daemon-down", profile];
-  if (!p.socks) return [FAIL_CLOSED, "no-credentials", profile];
-  if (p.state === "down" && p.autostart === "manual") return [FAIL_CLOSED, "profile-down", profile];
+  if (!p) return [closed, "unknown-profile", profile];
+  const grace = graceMsFor(st);
+  if (!st.daemonUp && (grace === 0 || now - st.daemonDownSince > grace)) return [closed, "daemon-down", profile];
+  if (!p.socks) return [closed, "no-credentials", profile];
+  if (p.state === "down" && p.autostart === "manual") return [closed, "profile-down", profile];
   return [
     {
       type: "socks",
