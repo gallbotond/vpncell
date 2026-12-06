@@ -36,7 +36,7 @@ type heldLogin struct {
 
 // loginLimiter: a user can send a few login requests a minute; each is a
 // failed or successful authentication from the host at the gateway.
-var loginLimiter = &rateLimiter{hits: map[uint32][]time.Time{}, burst: 10, window: time.Minute}
+var loginLimiter = &rateLimiter{hits: map[uint32][]time.Time{}, burst: 20, window: time.Minute}
 
 type loginStore struct {
 	mu sync.Mutex
@@ -224,9 +224,6 @@ func (d *Daemon) handleLogin(c *caller, req *control.Request) (*control.Response
 		return nil, control.Errorf(control.ErrAlreadyUp, "profile %q already has a login in use%s; it is never replaced: run %s down %s first", p.Name, who, brand.Name, p.Name)
 	}
 	o := &p.OpenConnect
-	if req.Login != nil && req.Login.Cookie != "" && !loginLimiter.allow(c.UID) {
-		return nil, control.Errorf(control.ErrDenied, "too many logins; wait a minute")
-	}
 	if req.Login == nil || req.Login.Cookie == "" {
 		return &control.Response{Type: "ok", Login: &control.LoginParams{
 			Gateway: o.Gateway, Protocol: o.Protocol, ServerCert: o.ServerCert,
@@ -240,6 +237,11 @@ func (d *Daemon) handleLogin(c *caller, req *control.Request) (*control.Response
 	checked, err := ocauth.Check(o, ocauth.Result{Cookie: l.Cookie, ConnectURL: l.ConnectURL, Fingerprint: l.Fingerprint, Resolve: l.Resolve})
 	if err != nil {
 		return nil, control.Errorf(control.ErrBadRequest, "login refused: %v", err)
+	}
+	// Only a login that fits the profile counts: it starts the unit and
+	// touches the gateway; the refused ones cost nothing.
+	if !loginLimiter.allow(c.UID) {
+		return nil, control.Errorf(control.ErrDenied, "too many logins; wait a minute")
 	}
 	d.logins.put(p.Name, &heldLogin{cookie: Secret(checked.Cookie), connectURL: checked.ConnectURL, resolve: checked.Resolve,
 		uid: c.UID, user: userName(c.UID), at: time.Now()})

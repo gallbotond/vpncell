@@ -634,8 +634,16 @@ func TestOpenConnectLoginAuthorization(t *testing.T) {
 	bad2 := startCLI(t, userAllowed, nil, "login", p)
 	bad2.expect(`(?i)password:`, 20*time.Second)
 	bad2.send("not-" + s.Password + "\r")
+	// openconnect asks again after a refused password; give up (Ctrl-C).
+	bad2.expect(`(?i)login failed|password:`, 20*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	bad2.send("\x03")
 	if code := bad2.wait(30 * time.Second); code == 0 {
-		t.Error("a login with a wrong password exited 0")
+		t.Error("a login with a wrong password, given up, exited 0")
+	}
+	// (Down stays down: a failed login does not bring the profile up.)
+	if st := statusOf(t, p); st.State != "down" {
+		t.Errorf("after the failed login: %q, want down", st.State)
 	}
 	ensureDown(t, "t-wg1")
 	ensureDown(t, p)

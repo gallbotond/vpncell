@@ -636,8 +636,20 @@ side is `internal/daemon/oclogin.go`; `oc-exec` fetches the cookie with
 `cmd/vpncell/login.go` and `internal/ocauth/run.go`. A `cert` setting is
 refused with these logins (the login runs as the user, the key is
 root-only). The first version of `tunnel_secret` treats any request from
-the unit's cgroup (`vpncell-openconnect@<profile>.service`, checked like
-`current`) as the unit.*
+the unit's cgroup (`vpncell-openconnect@<profile>.service`, under
+`/system.slice`, checked like `current`) as the unit. Review changes
+(2026-12-06): a login may not ask the tunnel to connect to a URL with a
+query or fragment, to another port on the gateway's own host, or to a host
+name pointed at a loopback, link-local, multicast or unspecified address;
+login requests that fit the profile are rate limited per user (20 a
+minute: each reaches the gateway); `oc-exec` checks the held login against
+the profile again (it may have been edited since) and treats a denied
+`tunnel_secret` as a setup error (exit 5), not "login needed"; an expired
+login only drops the daemon's cookie (a running unit keeps its tunnel; the
+next start finds no cookie: `login-needed`, reason `expired`); a login
+given right after the unit failed starts the unit instead of being adopted
+away; `vpncell login` and `up` exit non-zero when the profile does not come
+up.*
 
 `vpncell login <profile>` (and `vpncell up`, or `vpncell shell` /
 `vpncell run` on an `on-use` profile, when the state is `login-needed` and
