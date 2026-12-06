@@ -230,21 +230,43 @@ dtls-legacy = true
 		return nil, err
 	}
 
-	logf, err := os.Create(filepath.Join(dir, "ocserv.log"))
-	if err != nil {
+	os.Remove(filepath.Join(dir, "ocserv.log")) // a log of an earlier run with this name
+	if err := s.startOcserv(); err != nil {
 		return nil, err
+	}
+	nsAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(s.Port))
+	hostAddr := net.JoinHostPort(s.Gateway, fmt.Sprint(s.Port))
+	f, err := newForwarder(name, hostAddr, nsAddr, true, true)
+	if err != nil {
+		// A wildcard listener on the same port in the host namespace
+		// (a web server on *:443, QUIC on UDP 443) takes 127.0.99.x too.
+		return nil, fmt.Errorf("ocserv lab server %s: forwarder on %s (TCP and UDP) in the host namespace: %w; "+
+			"if another service listens on port %d there, set Lab.OcservHostPort to a free port", name, hostAddr, err, s.Port)
+	}
+	s.fwd = append(s.fwd, f)
+	return s, nil
+}
+
+// startOcserv starts ocserv with the server's config in its lab namespace
+// and waits until it accepts TCP inside the namespace. The log is appended
+// to.
+func (s *Server) startOcserv() error {
+	dir := s.Dir()
+	logf, err := os.OpenFile(filepath.Join(dir, "ocserv.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
 	}
 	defer logf.Close()
 	// ip netns exec execs ocserv (no fork), so the process is ocserv's main
 	// process. Only what ocserv needs from the environment.
-	oc := exec.Command("ip", "netns", "exec", NetnsPrefix+name, OcservBin, "-f", "--log-stderr", "-c", confPath)
+	oc := exec.Command("ip", "netns", "exec", NetnsPrefix+s.Name, OcservBin, "-f", "--log-stderr", "-c", filepath.Join(dir, "ocserv.conf"))
 	oc.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	oc.Stdout, oc.Stderr = logf, logf
 	pr, err := startProc(oc)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	s.procs = append(s.procs, pr)
+	s.procs = append([]*proc{pr}, s.procs...)
 	exited := pr.done
 
 	// Ready when ocserv accepts TCP on 127.0.0.1:<port> inside the namespace.
@@ -257,7 +279,7 @@ dtls-legacy = true
 			continue
 		default:
 		}
-		inNS(name, func() error {
+		inNS(s.Name, func() error {
 			c, err := net.DialTimeout("tcp", nsAddr, time.Second)
 			if err == nil {
 				c.Close()
@@ -271,18 +293,61 @@ dtls-legacy = true
 	}
 	if !ready {
 		log, _ := os.ReadFile(filepath.Join(dir, "ocserv.log"))
-		return nil, fmt.Errorf("ocserv lab server %s did not come up:\n%s", name, log)
+		return fmt.Errorf("ocserv lab server %s did not come up:\n%s", s.Name, log)
 	}
-	hostAddr := net.JoinHostPort(s.Gateway, fmt.Sprint(s.Port))
-	f, err := newForwarder(name, hostAddr, nsAddr, true, true)
+	return nil
+}
+
+// RotateKey gives the gateway a new server key and certificate and
+// restarts ocserv (its sessions end; clients reconnect and meet the new
+// key). It returns the new pin.
+func (s *Server) RotateKey() (string, error) {
+	if s.Kind != "ocserv" || len(s.procs) == 0 {
+		return "", fmt.Errorf("%s is not an ocserv lab server", s.Name)
+	}
+	p, err := newPKI(s.Name)
 	if err != nil {
-		// A wildcard listener on the same port in the host namespace
-		// (a web server on *:443, QUIC on UDP 443) takes 127.0.99.x too.
-		return nil, fmt.Errorf("ocserv lab server %s: forwarder on %s (TCP and UDP) in the host namespace: %w; "+
-			"if another service listens on port %d there, set Lab.OcservHostPort to a free port", name, hostAddr, err, s.Port)
+		return "", err
 	}
-	s.fwd = append(s.fwd, f)
-	return s, nil
+	pin, err := pinSHA256(p.srvCert)
+	if err != nil {
+		return "", err
+	}
+	// A hard stop (no goodbye to the clients), as the client sees a gateway
+	// whose key was replaced and restarted.
+	killNS(s.Name) // ocserv, sec-mod and workers
+	<-s.procs[0].done
+	s.procs = s.procs[1:]
+	for f, b := range map[string][]byte{"server.pem": p.srvCert, "server.key": p.srvKey} {
+		if err := os.WriteFile(filepath.Join(s.Dir(), f), b, 0o600); err != nil {
+			return "", err
+		}
+	}
+	if err := s.startOcserv(); err != nil {
+		return "", err
+	}
+	s.Pin = pin
+	return pin, nil
+}
+
+// BlockUDP drops (on) or passes (off) UDP to the gateway's port inside its
+// lab namespace, so DTLS fails and openconnect falls back to TLS. The rule
+// lives in the lab namespace only.
+func (s *Server) BlockUDP(on bool) error {
+	var script string
+	if on {
+		// Both directions: a one-way block leaves the client receiving the
+		// server's DTLS packets, so it never judges DTLS dead.
+		script = fmt.Sprintf("table inet vclab_block {\n chain input {\n  type filter hook input priority 0; policy accept;\n  udp dport %[1]d drop\n }\n chain output {\n  type filter hook output priority 0; policy accept;\n  udp sport %[1]d drop\n }\n}\n", s.Port)
+	} else {
+		script = "delete table inet vclab_block\n"
+	}
+	cmd := exec.Command("ip", "netns", "exec", NetnsPrefix+s.Name, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft in %s: %v: %s", s.Name, err, out)
+	}
+	return nil
 }
 
 // OcservPID returns the pid of the server's ocserv main process.

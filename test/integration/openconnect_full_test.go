@@ -58,6 +58,7 @@ func ocLog(t testing.TB, s *lab.Server) string {
 // split DNS reported in status (not applied: vpncell routes the profile's
 // own routes); search domains in the profile's resolv.conf; byte counts.
 func TestOpenConnectIPv6SplitDomains(t *testing.T) {
+	needOC(t)
 	const p, name, idx = "t-oc6", "ocv6", 32
 	s := ocVariant(t, name, idx, lab.OcservOptions{IPv6: true,
 		Routes: []string{"10.99.0.0/24", "fd99::/64"}, NoRoutes: []string{"10.99.0.200/32"},
@@ -136,6 +137,7 @@ func TestOpenConnectIPv6SplitDomains(t *testing.T) {
 // TestOpenConnectCertificate: certificate logins with PEM (separate key)
 // and PKCS#12 without a passphrase; an encrypted key is rejected at import.
 func TestOpenConnectCertificate(t *testing.T) {
+	needOC(t)
 	const name, idx = "occert", 33
 	s := ocVariant(t, name, idx, lab.OcservOptions{CertAuth: true})
 	for _, c := range []struct {
@@ -233,6 +235,7 @@ func dropListener(t *testing.T) (string, func()) {
 // §4.5.6). A wrong password and a gateway that is down: OC2's
 // TestOpenConnectLoginRefused and TestOpenConnectUnreachable.
 func TestOpenConnectFailureReasons(t *testing.T) {
+	needOC(t)
 	s := theLab.Servers[ocGW1]
 	notRetried := func(t *testing.T, p, reason string, exit int) {
 		t.Helper()
@@ -358,7 +361,10 @@ func ocRun(t *testing.T, s *lab.Server, stdin string, timeout time.Duration, arg
 // with --authenticate everything goes to stderr; in the tunnel phase
 // errors go to stderr and information to stdout.
 func TestOpenConnectOutputLines(t *testing.T) {
-	s := theLab.Servers[ocGW1]
+	needOC(t)
+	// Its own gateway: the last case ends the user's sessions with occtl,
+	// which would end the profile t-oc1's session too.
+	s := ocVariant(t, "ocout", 41, lab.OcservOptions{})
 	gw := "https://127.0.0.1/"
 	type want struct{ stream, line string }
 	check := func(t *testing.T, so, se string, ws ...want) {
@@ -441,6 +447,7 @@ func TestOpenConnectOutputLines(t *testing.T) {
 // IPv6 (the common setup): status counts ::/0 as reachable, not 0.0.0.0/0;
 // and an IPv4-only gateway gives no IPv6 route at all.
 func TestOpenConnectSplitFamilies(t *testing.T) {
+	needOC(t)
 	const p, name, idx = "t-ocfam", "ocfam", 40
 	s := ocVariant(t, name, idx, lab.OcservOptions{IPv6: true, Routes: []string{"10.99.0.0/24"}})
 	ocProfile(t, p, s, "--login-user", s.User, "--password-file", s.PasswordFile)

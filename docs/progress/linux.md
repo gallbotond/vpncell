@@ -6,8 +6,8 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 ## Current step
 
 **OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
-PR #122, merged) and OC3 (#84, PR #123): see "New backends, layer 2 and
-up". Next: OC4 (#85).
+PR #122, merged), OC3 (#84, PR #123, merged) and OC4 (#85): see "New
+backends, layer 2 and up". Next: OC5 (#86).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -356,7 +356,8 @@ passed before each run. Tests run against the installed package
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
-| #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | open |
+| #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
+| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | PR_OC4 | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -444,6 +445,61 @@ passed before each run. Tests run against the installed package
   OC2's tests, plus an IPv4-only check (no IPv6 route, `curl -6` fails).
   Full suite against 0.9.28 (with `free-vm`): 71 passed, 1 skipped
   (`TestPackageUpgradeAndRemove`), 0 failed.
+
+### #85 OC4 (package 0.9.35)
+
+- Product: `OnHostNetworkChange` sends `SIGUSR2` to the unit's main process
+  (oc-exec forwards it) while the hook reports `connected` (unit test per
+  state). Everything else the layer lists (reconnect keeps the tun,
+  `Adopt`, restart after a crash, the backoff) was already in OC2's design
+  and is now tested.
+- Bug found on the real IPv6 path to `free-vm` (not by any lab test):
+  openconnect prints `RESOLVE` for an IPv6 gateway as `[addr]:addr`, which
+  the login check refused, so no IPv6-literal gateway worked. Fixed in
+  `internal/ocauth` (a literal address needs no `--resolve` anyway).
+- Lab: ocserv restartable (`RotateKey`: a hard stop and a new key;
+  `BlockUDP`: both directions in the lab namespace). OpenConnect profile
+  sets (two gateways; with WireGuard; with OpenVPN) join the shared
+  scenarios (overlap, fail closed, daemon restart and `kill -9`, SOCKS,
+  DNS, ping, thread-safety, browsers). New tests: reconnect keeps process,
+  tun and cookie (no new login, no restart); DTLS blocked at start (up over
+  TLS) and lost while up (345 UDP and 0 TCP packets before, TLS only after);
+  a key change gives `server-cert`, exit 4, not retried, with one login in
+  the journal (a reconnect, not a fresh login); `kill -9` of openconnect
+  (fail closed, restart, no leak); the restart waits grow (5.1, 7.7, 11.5,
+  17.2 s).
+- VM: `test/scripts/vm-ocserv-setup.sh` and `test/lab/vm-ocserv/` build an
+  ocserv container on `free-vm` (README "Test VM changes" 5 and 6: the
+  compose override file, and the GCP firewall rule
+  `allow-vpn-lab-ocserv-v6`, `tcp:443,udp:443` from `::/0`, approved by
+  the user). `TestVMOpenConnect`: page behind the gateway, the VM's IPv4
+  exit address through the NAT, pushed DNS, daemon restart and `kill -9`
+  during traffic, fail closed, capture on `ens18` (IPv6 packets to the
+  gateway on 443; nothing else to the endpoint but the VPN ports of the
+  user's own live profiles; no marker in clear text);
+  `TestVMOpenConnectOverlap` with `vm-wg` and `vm-ovpn`.
+- Found while running the VM tests (item 7 of README "Test VM changes"):
+  the Windows track's WSL2 distro and this host both used the wg-easy
+  client `vpncell-test`. WireGuard accepts a handshake only with a newer
+  timestamp than the last one from that key, so the machine with the clock
+  behind was locked out (handshakes unanswered, server still showing the
+  other machine's). This host now has its own client `vpncell-test-host`.
+  Anyone running the suite from another machine should use its own client.
+- The shared harness now needs ocserv, openconnect, openssl and oathtool
+  (since OC2); `VPNCELL_TEST_OC=0` turns the OpenConnect lab and its
+  tests off for hosts without them (the WSL2 distro). The VM tests need
+  `/var/lib/vpncell-test/vm/vm-oc.env` (`test/scripts/vm-ocserv-setup.sh`).
+- Review (fresh subagent), fixed on the branch: the SIGUSR2 path had no
+  unit test; the reconnect, key-change and DTLS tests were too weak
+  (shown above); the ICMP leak exemption was tied to WireGuard and
+  OpenVPN ports; the VM script put the password on a command line.
+- Package number: the Windows track built its own `0.9.29` (from `main`,
+  inside WSL2) at the same time as this track's `0.9.29`; they are different
+  builds. This track continued with 0.9.30 and 0.9.31.
+- Full suite against 0.9.35 (with `free-vm`): 78 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed. Earlier full runs failed only
+  on the shared WireGuard key (README "Test VM changes" 7) and on `vm-oc`
+  being left up by my own VM tests (fixed).
 
 ## Issue run (2026-11-28)
 

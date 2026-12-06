@@ -7,6 +7,9 @@
 //
 //	VPNCELL_TEST_INSTALLED=1  test the installed .deb instead of the dev build
 //	VPNCELL_TEST_VM=0         skip profiles against the test VM
+//	VPNCELL_TEST_OC=0         no OpenConnect lab gateways (they need ocserv,
+//	                          openconnect, openssl and oathtool; for hosts
+//	                          that have none, e.g. the WSL2 distro)
 //	VPNCELL_TEST_VM_ENDPOINT  the VM's address (default: the Endpoint host
 //	                          in vm-wg.conf); it is also the expected exit IP
 package integration
@@ -37,6 +40,7 @@ var (
 	theLab    *lab.Lab
 	installed = os.Getenv("VPNCELL_TEST_INSTALLED") == "1"
 	useVM     = os.Getenv("VPNCELL_TEST_VM") != "0"
+	useOC     = os.Getenv("VPNCELL_TEST_OC") != "0"
 	// VM endpoint and expected exit address (DESIGN.md §15.1); set in
 	// setup from VPNCELL_TEST_VM_ENDPOINT or vm-wg.conf.
 	vmEndpoint string
@@ -191,8 +195,10 @@ func setup() error {
 	if err := setupOpenVPNLab(); err != nil {
 		return err
 	}
-	if err := setupOpenConnectLab(); err != nil {
-		return err
+	if useOC {
+		if err := setupOpenConnectLab(); err != nil {
+			return err
+		}
 	}
 	if useVM {
 		if _, err := os.Stat(filepath.Join(vmConfigs, "vm-wg.conf")); err != nil {
@@ -208,6 +214,11 @@ func setup() error {
 		}
 		if err := setupOpenVPNVM(); err != nil {
 			return err
+		}
+		if useOC {
+			if err := setupOpenConnectVM(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -233,6 +244,9 @@ func teardown() {
 	}
 	if theLab != nil {
 		theLab.Close()
+	}
+	if vmOCDir != "" {
+		os.RemoveAll(vmOCDir)
 	}
 	sh("rm -f /etc/vpncell/profiles.d/t-*.toml /etc/vpncell/profiles.d/vm-*.toml; rm -rf /etc/vpncell/secrets/t-* /etc/vpncell/secrets/vm-*")
 	run("", cliPath, "reload")
@@ -383,7 +397,11 @@ type profileSet struct {
 
 func labSets() []profileSet {
 	sets := []profileSet{{"wireguard", "t-wg1", "t-wg2", "wg1", "wg2"}}
-	return append(sets, openVPNLabSets()...)
+	sets = append(sets, openVPNLabSets()...)
+	if useOC {
+		sets = append(sets, openConnectLabSets()...)
+	}
+	return sets
 }
 
 // vmProfiles are the profiles against the real test VM.
@@ -441,5 +459,9 @@ func stressProfiles() [][2]string {
 	for i := 1; i <= labWGServers; i++ {
 		out = append(out, [2]string{fmt.Sprintf("t-wg%d", i), fmt.Sprintf("wg%d", i)})
 	}
-	return append(out, openVPNStressProfiles()...)
+	out = append(out, openVPNStressProfiles()...)
+	if useOC {
+		out = append(out, [2]string{"t-oc1", ocGW1}, [2]string{"t-oc2", ocGW2})
+	}
+	return out
 }

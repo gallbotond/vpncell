@@ -752,6 +752,46 @@ of every edited file are next to it as `*.bak-vpncell-<timestamp>`):
    in openvpn-ui regenerates `server.conf` from its database, which does
    not contain the `server-ipv6` line from item 2.
 
+5. **ocserv container for the OpenConnect tests** (2026-12-06, OC4, #85).
+   A new service `ocserv` (image `vpncell-lab-ocserv:1`, built on the VM
+   from `debian:12-slim` with Debian's ocserv 1.1.6, 96 MB memory limit)
+   in `/opt/vpn-lab/docker-compose.ocserv.yml`, used as an override file
+   (`docker compose -f docker-compose.yml -f docker-compose.ocserv.yml`):
+   the existing `docker-compose.yml` is **not edited**, so there is no
+   backup. Files, certificate, key and the test account are in
+   `/opt/vpn-lab/ocserv/` (sources: `test/lab/vm-ocserv/`; set up by
+   `test/scripts/vm-ocserv-setup.sh`, which also writes the user,
+   password and pin, root-only, to `/var/lib/vpncell-test/vm/vm-oc.env`
+   on the test host). It listens on TCP and UDP 443, gives clients
+   `10.204.0.0/24`, pushes DNS 1.1.1.1 (a full tunnel NAT'd to the VM's
+   own IPv4 egress) and serves a page at `10.99.0.10` inside the tunnel.
+   Remove it with `test/scripts/vm-ocserv-setup.sh remove`.
+6. **GCP firewall rule `allow-vpn-lab-ocserv-v6`** (2026-12-06, project
+   `free-vm-1792444052`, network `free-net`): ingress `tcp:443,udp:443`
+   from `::/0`, next to the existing `allow-vpn-lab-v6`. Created with
+   `gcloud compute firewall-rules create` after the user approved it;
+   delete it with `gcloud compute firewall-rules delete
+   allow-vpn-lab-ocserv-v6` when the OpenConnect tests no longer need the
+   VM. No cost.
+
+7. **One WireGuard test client per machine** (2026-12-06). `vpncell-test`
+   (10.8.0.4) was used from two machines at once (this host and the
+   Windows test VM's WSL2 distro). A WireGuard server accepts a handshake
+   only if its timestamp is newer than the last one it accepted from that
+   key, so a machine whose clock is ahead locks the other out (this host's
+   handshakes went unanswered while the server showed the other machine's).
+   Created through the wg-easy API, with `vpncell-test`'s settings
+   (`AllowedIPs 0.0.0.0/0, ::/0`, DNS `172.30.1.53`, MTU 1380):
+   `vpncell-test-linux` (10.8.0.7) for this host's `vm-wg.conf` (the old file
+   is kept as `vm-wg.conf.bak-*`; `vm-fetch-configs.sh` fetches this client)
+   and `vpncell-test-win11` (10.8.0.8), whose config is in
+   `/var/lib/vpncell-test/vm/vm-wg-win11.conf` for `test/lab/win11/itest.sh`
+   to copy into the distro. A first attempt (`vpncell-test-host`) was
+   deleted: the Windows script copies this host's `vm-wg.conf`, so it
+   shared that key too. `vpncell-test` stays but is unused. OpenVPN has the
+   same problem: `vm-ovpn.ovpn` is one certificate, so two machines on it
+   knock each other off.
+
 Client configs downloaded from openvpn-ui now work as they are;
 `test/scripts/vm-fetch-configs.sh` no longer rewrites them.
 

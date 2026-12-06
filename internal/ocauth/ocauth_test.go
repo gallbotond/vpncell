@@ -51,7 +51,7 @@ func TestCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ConnectURL != "https://127.0.99.21/" || c.Resolve != "127.0.99.21:127.0.99.21" || c.Cookie != r.Cookie {
+	if c.ConnectURL != "https://127.0.99.21/" || c.Resolve != "" /* a literal address needs no --resolve */ || c.Cookie != r.Cookie {
 		t.Errorf("%+v", c)
 	}
 	// A redirect to a host that is neither the gateway nor allowed.
@@ -83,6 +83,21 @@ func TestCheck(t *testing.T) {
 		if _, err := Check(o, rr); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	// An IPv6 gateway as openconnect 9.12 prints it against a real gateway
+	// (found on the test VM): the host part has brackets. No --resolve is
+	// needed for a literal address.
+	o6lit := &profile.OpenConnect{Gateway: "https://[2001:db8::1]/", ServerCert: []string{pinA}}
+	r6, err := Parse("COOKIE='c'\nHOST='[2001:db8::1]'\nCONNECT_URL='https://[2001:db8::1]:443/'\nFINGERPRINT='" + pinA + "'\nRESOLVE='[2001:db8::1]:2001:db8::1'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Check(o6lit, r6); err != nil || c.Resolve != "" || c.ConnectURL != "https://[2001:db8::1]:443/" {
+		t.Errorf("IPv6 literal gateway: %+v %v", c, err)
+	}
+	r6.Resolve = "[2001:db8::2]:2001:db8::1" // another host: refused
+	if _, err := Check(o6lit, r6); err == nil {
+		t.Error("resolve entry for another host accepted")
 	}
 	// IPv6 resolve entries, with and without brackets.
 	o6 := &profile.OpenConnect{Gateway: "https://vpn.example.com/", ServerCert: []string{pinA}}
