@@ -7,17 +7,23 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W4 (#114) is done, with no product change:
-`SetupResolver` already binds the profile's file over the target of the
-`/etc/resolv.conf` link on WSL. `TestWSLSessionDNSFilesPrivate` shows that
-`/mnt/wsl/resolv.conf`, which all distros share, is unchanged while a
-session is open (in this distro and in a second one, Debian), and after
-it, and that the file inside the session is the profile's and read-only.
-`TestDNSIsolationShell` compares the host's resolver with its state before
-the session instead of expecting systemd-resolved's stub (still checked on
-Ubuntu). systemd-resolved is active on Ubuntu's WSL image. After W4 the
-only failures in a full WSL run are the 7 `TestBrowser*` tests (W7).
-Next: W5 (#115), the relay `vpncell-native-wsl.exe`.
+**Current step (2026-12-06):** W5 (#115) is done. The Windows relay
+`vpncell-native-wsl.exe` (`internal/wslrelay`, `cmd/vpncell-native-wsl`)
+starts `wsl.exe -d <distro> --exec /usr/lib/vpncell/vpncell-native` and
+copies bytes both ways; the `.deb` ships it as
+`/usr/lib/vpncell/windows/vpncell-native-wsl.exe` (same version). Checked
+on `lab-win11` through the real `wsl.exe`: it is binary-safe (frames of 1
+byte to 1 MiB, every byte value, EOF, exit codes, both directions), its
+warnings go to stderr, and a hard kill of the relay leaves no `wsl.exe` and
+no host in the distro (its own job object). From the `.deb`'s `.exe`, a
+real native messaging request reached the daemon in about 130 ms. Next: W6
+(#116), `vpncell windows-setup` and `vpncell env --powershell`, which
+install and register the relay.
+
+W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
+`-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
+`windows-relay`, and `lab-win11`), and through the real `wsl.exe` on
+`lab-win11` (`test/lab/win11/relay-test.sh`).
 
 W4 run (mirrored mode, `0.9.49`, free-vm included, 2026-12-06): 84 pass,
 7 fail (`TestBrowser*`, W7), 6 skip (NetworkManager ×4, strongSwan, package
@@ -74,3 +80,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #113 (W3) | `feat/win-w3-interop-block` | [#147](https://github.com/gallbotond/vpncell/pull/147) | `/run/WSL` hidden and `WSL_INTEROP` dropped in sessions; seccomp denies `socket(AF_VSOCK)`; shell banner note; `TestWSL*` integration tests |
 | test lab in the distro | `fix/win-itest-lab-setup` | [#148](https://github.com/gallbotond/vpncell/pull/148) | `itest-distro.sh` runs `lab-setup.sh --check` and installs the lab when a check fails; `lab-setup.sh` adds `libcrypt-dev` and retries reset downloads; `TestLabFakeServers`, `TestOpenConnectSSO*` (3), `TestOpenConnectVendor*` (2), `TestOpenConnectGlobalProtectGateway` pass on `lab-win11` |
 | #114 (W4) | `feat/win-w4-session-dns` | [#149](https://github.com/gallbotond/vpncell/pull/149) | verified: session DNS files are private on WSL (no code change); `TestWSLSessionDNSFilesPrivate`, DNS isolation test compares with the host before the session; Debian as second distro |
+| #115 (W5) | `feat/win-w5-relay` | [#150](https://github.com/gallbotond/vpncell/pull/150) | relay `vpncell-native-wsl.exe` (`internal/wslrelay`), shipped in the `.deb`; job object; tests incl. `windows-relay` CI job and `relay-test.sh` |

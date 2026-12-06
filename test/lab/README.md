@@ -507,6 +507,15 @@ a second distro that part is not run (the test logs "no second WSL
 distro"), so keep Debian installed. Ubuntu-26.04 stays the default distro. Rolling back
 to `clean-setup` removes Debian; install it again.
 
+Windows-side tests (W5, #115): `test/lab/win11/relay-test.sh` cross-compiles
+the `internal/wslrelay` test binary, copies it to the Windows profile and
+runs it on Windows twice, with the tests' fake `wsl.exe` and with the real
+one against `Ubuntu-26.04` (framing through `wsl.exe`, hard kill of the
+relay). PowerShell 5.1 splits unquoted `-test.x=y` arguments; the script
+quotes them. An orphaned test process keeps the SSH output open, so a
+failing kill test can hang the script: kill `wslrelay*` processes from a
+second connection.
+
 Gotcha for tests that run `wsl.exe` or other Windows programs from inside
 the distro: the working directory must be a Windows path (for example
 `/mnt/c`). From a directory like `/root/vpncell-itest/...`, `wsl.exe`
