@@ -359,7 +359,8 @@ passed before each run. Tests run against the installed package
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
-| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | open |
+| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
+| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.38, full suite pass | `feat/oc6-openconnect-sso` | PR_OC6 | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -555,6 +556,48 @@ passed before each run. Tests run against the installed package
   `UpPrompts` (`up` and `run` ask on a terminal).
 - Full suite against 0.9.37 (with `free-vm`): 83 passed, 1 skipped
   (`TestPackageUpgradeAndRemove`), 0 failed.
+
+### #87 OC6 (package 0.9.38)
+
+- `login = "sso"` (`--login sso`): `vpncell login NAME` runs `openconnect
+  --authenticate --external-browser CMD` as the user; the daemon side is
+  OC5's (cookie in memory, `tunnel_secret`, `login-needed`). `CMD` is
+  `$VPNCELL_BROWSER` (a command name or absolute path without spaces; it
+  gets the page's URL) or `/usr/bin/xdg-open`; that is also how the tests
+  drive a scripted browser. Embedded-browser flows are not supported
+  (documented in README and DESIGN.md §4.5.8).
+- Lab: `OcservOptions{SSO: true}` starts ocserv 1.6.0 with
+  `auth = oidc[mode=browser]` and Dex 2.45.1 in the lab namespace (a
+  forwarder offers Dex on the host loopback; one generated account; the
+  user-name claim is `sub`). **Dex needed a one-line patch:** ocserv 1.6.0
+  refuses an ID token whose header has no `"typ": "JWT"` (`Token malformed
+  - wrong typ claim`) and Dex signs without it, so `test/scripts/lab-setup.sh`
+  builds the lab's Dex with `WithType("JWT")` (marker file
+  `/opt/vpncell-lab/bin/dex.typ-jwt`; `--check` verifies it). Only the lab's
+  identity provider is changed. Other things found: Dex's local login takes
+  the email address; its bcrypt cost must be at least 10; `net/http` dials
+  from other threads, so a readiness probe inside a lab namespace needs a
+  plain dial on the locked thread.
+- Measured and recorded in DESIGN.md §4.5.8: openconnect listens on
+  `[::1]:29786` only (not `127.0.0.1`); a second concurrent login fails at
+  once with `Failed to listen on local port 29786: Address already in use`;
+  a login whose browser was closed keeps the port until Ctrl-C; the token
+  is encrypted to the client's own key (ocserv's documentation), so a
+  process on `127.0.0.1:29786` can only make a login fail. The browser is
+  redirected through openconnect's port, so the scripted browser exercises
+  the real callback.
+- Tests (`RUN=OpenConnectSSO`, 0.9.38, pass): `SSO` (up without a terminal
+  fails closed; `vpncell login` with the scripted browser fills in Dex's
+  form, the browser is sent to the provider's authorization endpoint with
+  the gateway's callback and ends on the gateway's final page; the profile
+  is up, traffic flows, status shows the user; the cookie and the provider
+  password are not in argv, the environment, the journal or `/run/vpncell`;
+  `down` then needs a new login; a wrong provider password does not
+  complete, Ctrl-C exits non-zero), `SSOPort` (listener on `[::1]` only; a
+  second login fails with the message; the first is undisturbed), and
+  `SSOExpiry` (ocserv `session-timeout` 25 s: `login_expires`, then
+  `login-needed`, fail-closed; a new login brings it back).
+- Full suite against 0.9.38 (with `free-vm`): FULLSUITE6.
 
 ## Issue run (2026-11-28)
 
