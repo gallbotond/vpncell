@@ -674,9 +674,15 @@ the session cookie, `login-needed`, `down` and expiry work the same.
   closed keeps the port until you press Ctrl-C.
 - Gateways that only work with an *embedded* browser (no external-browser
   support) are not supported.
-- If no browser can be started (a terminal over SSH), run `vpncell login`
-  on the machine that has one, or set `VPNCELL_BROWSER` to a command that
-  prints or forwards the URL; it gets the URL as its only argument.
+- `VPNCELL_BROWSER` chooses the browser: a command name (looked up on
+  `PATH`) or a path to an executable that takes the URL as its only
+  argument. If it cannot be used, vpncell warns and uses `xdg-open`. If no
+  browser can be started (a terminal over SSH), run `vpncell login` on the
+  machine that has one, or point `VPNCELL_BROWSER` at a command that prints
+  or forwards the URL.
+- A login that nobody completes is stopped after 10 minutes, and when you
+  press Ctrl-C, close the terminal or kill `vpncell`.
+- SSO needs the IPv6 loopback (`[::1]`): that is where openconnect listens.
 
 A login in use is never replaced: while a tunnel runs or a cookie is held,
 `vpncell login` says `already_up` and names who logged in; run `vpncell down`

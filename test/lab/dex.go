@@ -70,7 +70,8 @@ func (s *Server) setupSSO(dir string, port int) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, "dex.yaml"), []byte(conf), 0o600); err != nil {
 		return "", err
 	}
-	logf, err := os.Create(filepath.Join(dir, "dex.log"))
+	// 0600 like ocserv.log: Dex's log has the account's name.
+	logf, err := os.OpenFile(filepath.Join(dir, "dex.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
 	}

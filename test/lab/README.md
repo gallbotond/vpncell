@@ -83,7 +83,8 @@ layer OC1):
   `servers/<name>/sso.env`, 0600). The user-name claim is `sub` (ocserv
   asks for scope `openid` only). ocserv 1.6.0 needs `"typ": "JWT"` in the
   ID token's header and Dex does not set it, so `lab-setup.sh` builds Dex
-  with that one line changed (`dex.typ-jwt` marks the binary). The tests'
+  with that one line changed (`dex.typ-jwt` holds the binary's checksum, so
+  an unpatched replacement fails `--check`). The tests'
   scripted browser (`test/integration/openconnect_sso_test.go`) is a curl
   script that `vpncell login` runs through `$VPNCELL_BROWSER`; it reaches
   Dex with `--connect-to 127.0.0.1:5556:<DexAddr>`.

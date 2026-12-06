@@ -194,7 +194,11 @@ DEX_TYP_MARKER=$LAB/bin/dex.typ-jwt
 
 dex_ok() {
 	local v
-	[ -x "$LAB/bin/dex" ] && [ -e "$DEX_TYP_MARKER" ] && v=$("$LAB/bin/dex" version 2>/dev/null) &&
+	# The marker holds the checksum of the binary it vouches for: a binary
+	# replaced by an unpatched build of the same version fails the check.
+	[ -x "$LAB/bin/dex" ] && [ -e "$DEX_TYP_MARKER" ] &&
+		grep -q "^sha256 $(sha256sum "$LAB/bin/dex" | cut -d' ' -f1)\$" "$DEX_TYP_MARKER" &&
+		v=$("$LAB/bin/dex" version 2>/dev/null) &&
 		grep -q "^Dex Version: $DEX_VERSION\$" <<<"$v"
 }
 
@@ -214,7 +218,7 @@ install_dex() {
 		die "dex: build failed (Go $(go env GOVERSION))"
 	sudo install -d -m 755 "$LAB/bin"
 	sudo install -m 755 "$tmp/dex-bin" "$LAB/bin/dex"
-	echo 'built with typ=JWT in ID token headers (lab-setup.sh)' | sudo tee "$DEX_TYP_MARKER" >/dev/null
+	{ echo "sha256 $(sha256sum "$LAB/bin/dex" | cut -d' ' -f1)"; echo "built with typ=JWT in ID token headers (lab-setup.sh)"; } | sudo tee "$DEX_TYP_MARKER" >/dev/null
 	dex_ok || die "dex: installed binary does not report $DEX_VERSION"
 }
 

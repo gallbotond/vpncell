@@ -742,8 +742,20 @@ stdin is a terminal):
   to ocserv's final page; openconnect gets the token and prints the five
   assignments of 4.5.1, the cookie among them. From there the daemon and
   the unit behave as for a typed login (4.5.8 steps 4–6). `CMD` is
-  `$VPNCELL_BROWSER` (a command name or absolute path, no spaces) or
-  `/usr/bin/xdg-open`; the tests use a script that fills in Dex's form.
+  `$VPNCELL_BROWSER` or `/usr/bin/xdg-open`; the tests use a script that
+  fills in Dex's form. openconnect runs it with `posix_spawn` (no shell, no
+  `PATH` search, no word splitting), so the CLI resolves a bare name on
+  `PATH` and makes a relative path absolute, and a value that is not an
+  executable file falls back to `xdg-open` **with a warning** (a silent
+  fallback would open a browser the user did not choose). The command runs
+  as the calling user; it is never sent to the daemon. The login is bounded
+  (`ocauth.LoginTimeout`, 10 minutes, ocserv's own limit) and ends openconnect
+  when the CLI is cancelled, gets SIGTERM or SIGHUP, or dies (Linux
+  `Pdeathsig`), so an abandoned login does not keep the callback port.
+  **Known limit:** the URL comes from the (pinned) gateway and goes to the
+  browser unfiltered; a gateway that sent an option-like string could pass
+  an option to the browser. A wrapper that checks for `http(s)://` and ends
+  option parsing before the URL is a possible hardening (not built).
   Embedded-browser flows (a client without `--external-browser`) are not
   supported. ocserv asks for scope `openid` only, so the claim it uses for
   the user name must be one that is always in the token (`sub` in the lab).

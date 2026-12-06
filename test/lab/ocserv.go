@@ -77,6 +77,9 @@ func (l *Lab) AddOcservWith(name string, index int, opt OcservOptions) (*Server,
 	if err := checkIndex("ocserv", index); err != nil {
 		return nil, err
 	}
+	if opt.SSO && (opt.OTP || opt.CertAuth) {
+		return nil, fmt.Errorf("ocserv lab server %s: SSO cannot be combined with OTP or CertAuth (one auth line)", name)
+	}
 	port := OcservPort
 	if l.OcservHostPort != 0 {
 		port = l.OcservHostPort

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,18 @@ import (
 // $VPNCELL_BROWSER, as the user: it fills in Dex's login form and follows
 // the redirects, through ocserv's callback and openconnect's listener on
 // the local port, to the final page. No human is involved.
+
+// needSSO: SSO needs the lab's ocserv 1.6 and Dex, and IPv6 loopback
+// (openconnect 9.12 listens for the browser's callback on [::1] only).
+func needSSO(t *testing.T) {
+	t.Helper()
+	needOC(t)
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Fatalf("no IPv6 loopback ([::1]): openconnect listens there for the SSO callback, so SSO cannot work on this host: %v", err)
+	}
+	l.Close()
+}
 
 // browserScript writes the scripted browser and returns its path. It reads
 // the account from its environment (VPNCELL_TEST_SSO_*), so the file holds
@@ -80,7 +93,7 @@ func browserLog(t *testing.T) string {
 // TestOpenConnectSSO: a profile with login = "sso" against ocserv's OIDC
 // browser login at Dex.
 func TestOpenConnectSSO(t *testing.T) {
-	needOC(t)
+	needSSO(t)
 	const p, name, idx = "t-ocsso", "ocsso", 44
 	s := ocVariant(t, name, idx, lab.OcservOptions{SSO: true})
 	ocProfile(t, p, s, "--login", "sso")
@@ -109,7 +122,7 @@ func TestOpenConnectSSO(t *testing.T) {
 	if !strings.Contains(string(bl), "http://127.0.0.1:5556/dex/auth?") || !strings.Contains(string(bl), "redirect_uri=https%3A%2F%2F"+s.Gateway) {
 		t.Errorf("the browser was not sent to the provider's authorization endpoint with the gateway's callback:\n%s", bl)
 	}
-	if !strings.Contains(string(bl), "200 https://"+s.Gateway+"/") {
+	if !strings.Contains(string(bl), "200 https://"+s.Gateway+"/+CSCOE+/saml_ac_login.html") {
 		t.Errorf("the browser did not end on the gateway's final page:\n%s", bl)
 	}
 	st := statusOf(t, p)
@@ -140,12 +153,18 @@ func TestOpenConnectSSO(t *testing.T) {
 	// A wrong password at the provider: the login does not complete (the
 	// provider shows its form again); giving up (Ctrl-C) exits non-zero and
 	// the profile stays down.
-	bad := startCLI(t, userAllowed, ssoEnv(s, browser, blog, "not-"+s.SSOPassword), "login", p)
+	badlog := browserLog(t)
+	bad := startCLI(t, userAllowed, ssoEnv(s, browser, badlog, "not-"+s.SSOPassword), "login", p)
 	bad.expect(`(?i)complete authentication in the browser`, 30*time.Second)
 	time.Sleep(3 * time.Second)
 	bad.send("\x03")
 	if code := bad.wait(30 * time.Second); code == 0 {
 		t.Error("a login with a wrong provider password, given up, exited 0")
+	}
+	// The provider refused the password (it shows its form again, 401), and
+	// the browser never reached the gateway's final page.
+	if b, _ := os.ReadFile(badlog); !strings.Contains(string(b), "401 http://127.0.0.1:5556/dex/auth/local/login") || strings.Contains(string(b), "saml_ac_login") {
+		t.Errorf("the scripted browser's log does not show the provider refusing the password:\n%s", b)
 	}
 	if st := statusOf(t, p); st.State == "up" {
 		t.Error("the profile is up after a refused SSO login")
@@ -164,7 +183,7 @@ func listenersOn(port int) string {
 // second one fails at once with a clear message; a process on 127.0.0.1
 // gets nothing from it.
 func TestOpenConnectSSOPort(t *testing.T) {
-	needOC(t)
+	needSSO(t)
 	const p, name, idx = "t-ocssop", "ocssop", 45
 	s := ocVariant(t, name, idx, lab.OcservOptions{SSO: true})
 	ocProfile(t, p, s, "--login", "sso")
@@ -175,7 +194,7 @@ func TestOpenConnectSSOPort(t *testing.T) {
 	os.Chmod(dir, 0o755)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	stall := filepath.Join(dir, "browser")
-	os.WriteFile(stall, []byte("#!/bin/sh\nsleep 120\n"), 0o755) // a browser that never finishes
+	os.WriteFile(stall, []byte("#!/bin/sh\nexec sleep 120\n"), 0o755) // a browser that never finishes
 
 	first := startCLI(t, userAllowed, []string{"VPNCELL_BROWSER=" + stall}, "login", p)
 	first.expect(`(?i)complete authentication in the browser`, 30*time.Second)
@@ -194,8 +213,10 @@ func TestOpenConnectSSOPort(t *testing.T) {
 		t.Error("the second login exited 0")
 	}
 	// The first one is not disturbed; give it up.
-	if first.cmd.ProcessState != nil {
+	select {
+	case <-first.done:
 		t.Error("the first login ended when the second failed")
+	default:
 	}
 	first.send("\x03")
 	if code := first.wait(30 * time.Second); code == 0 {
@@ -211,7 +232,7 @@ func TestOpenConnectSSOPort(t *testing.T) {
 // session-timeout 25 s) leaves the profile in login-needed, fail-closed; a
 // new SSO login brings it back.
 func TestOpenConnectSSOExpiry(t *testing.T) {
-	needOC(t)
+	needSSO(t)
 	const p, name, idx = "t-ocssoe", "ocssoe", 46
 	s := ocVariant(t, name, idx, lab.OcservOptions{SSO: true, SessionTimeout: 25})
 	ocProfile(t, p, s, "--login", "sso")
