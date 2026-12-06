@@ -137,14 +137,17 @@ mask_units() {
 # and check the detached signature (URL.sig or URL.asc) with the pinned key.
 fetch_verified() {
 	local url=$1 sum=$2 fpr=$3 out=$4 sig
-	curl -fsSL --retry 3 --connect-timeout 30 -o "$out" "$url"
+	# --retry alone does not retry a reset connection (curl error 35),
+	# which www.infradead.org sends now and then (seen from lab-win11).
+	local retry=(--retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30)
+	curl -fsSL "${retry[@]}" -o "$out" "$url"
 	echo "$sum  $out" | sha256sum -c --quiet - || die "sha256 mismatch: $url"
 	for sig in "$url.sig" "$url.asc"; do
-		curl -fsSL -o "$out.sig" "$sig" 2>/dev/null && break
+		curl -fsSL "${retry[@]}" -o "$out.sig" "$sig" 2>/dev/null && break
 		rm -f "$out.sig"
 	done
 	local g=$tmp/gnupg; install -d -m 700 "$g"
-	if [ -f "$out.sig" ] && curl -fsS -o "$tmp/key.asc" \
+	if [ -f "$out.sig" ] && curl -fsS "${retry[@]}" -o "$tmp/key.asc" \
 		"https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$fpr" &&
 		GNUPGHOME=$g gpg -q --import "$tmp/key.asc" 2>/dev/null; then
 		local st

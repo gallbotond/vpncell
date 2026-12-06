@@ -477,6 +477,17 @@ strongSwan units, as `test/scripts/lab-setup.sh` does on the dev host,
 and creates the test users `vctest1`–`vctest3`; `vpncell` (the distro
 user) is in the group `vpncell`.
 
+The local test lab under `/opt/vpncell-lab` (ocserv 1.6.0 with OIDC,
+Dex, openconnect 9.12's fake servers, libreswan 5.2 unpacked; built by
+`test/scripts/lab-setup.sh`, #102) is also in the distro since 2026-12-06. Each run of
+`itest-distro.sh` runs `test/scripts/lab-setup.sh --check` (read-only,
+quick) and, only if a check fails, the full `lab-setup.sh`, with its
+apt build dependencies. The first install takes several minutes; the
+output goes to `/root/vpncell-itest/lab-setup.log`. If the install
+fails, the suite still runs and the tests that need the lab fail with a
+message that names `lab-setup.sh`. After a rollback to `clean-setup` the
+next run installs the lab again.
+
 Changes on Windows after `clean-setup`: on 2026-12-06 `lab-setup.ps1`'s
 `PasswordAuthentication no` was applied by hand to `sshd_config` (backup
 `sshd_config.bak` next to it): the file still had the default
@@ -522,7 +533,7 @@ VPNCELL_TEST_VM=0 test/lab/win11/itest.sh bin/vpncell_0.9.N_amd64.deb
 It builds the test binary on the dev host, copies it with the tracked
 files, the `.deb` and `bin/vpncell.xpi` to the Windows user's profile,
 and runs `itest-distro.sh` as root in the distro: install the test
-dependencies and the `.deb`, create the test users, run the suite with
+dependencies, the lab (`lab-setup.sh`, if its check fails) and the `.deb`, create the test users, run the suite with
 `VPNCELL_TEST_INSTALLED=1`. `free-vm`'s configs go inside the script that
 `wsl.sh` sends, never to the Windows disk, and are deleted from the
 distro at the end. The log stays in `/root/vpncell-itest/itest.log`.
