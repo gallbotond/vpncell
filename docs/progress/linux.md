@@ -738,7 +738,13 @@ this is rare, but it is the remaining known cause of intermittent failures
 in those two tests. The error is EOF or a reset, not "general SOCKS server
 failure".
 
-RESULTS_TBD
+Tests against 0.9.46 (`VPNCELL_TEST_INSTALLED=1`): the `Restart|Socks|Adopt`
+subset (`TestSocksRestartUnderLoad` with `ok=234028 fail=0`,
+`TestSocksDaemonRestart`, `TestDaemonRestartShell`,
+`TestOpenConnectRestartBackoff`, `TestSocks*`, `TestVMSocks`, …) all pass.
+In that run `TestBrowserDaemonRestart/snap` failed with the old extension
+(the second bug), then passed 3 of 3 with the fixed one.
+`make test` passes.
 
 Found on the way: `/run` (tmpfs, 4.6 GB) was 100 % full. Two lab OpenVPN
 servers (`ovpn1`, `ovpn2`) were left over from a full `itest` run in
