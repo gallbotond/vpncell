@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gallbotond/vpncell/internal/platform"
 	"github.com/gallbotond/vpncell/test/lab"
 	"github.com/miekg/dns"
 	"github.com/vishvananda/netlink"
@@ -86,7 +87,22 @@ func runCharonFiles() []string {
 // lab responder's services. The SAs and policies are only in lab
 // namespaces; the host's routes, rules, nftables, XFRM state and policies
 // and DNS are the same before, during and after.
+// kernelConfigLacks reports whether /proc/config.gz shows that option is
+// not set. Unreadable: false (the test runs and shows the real error).
+func kernelConfigLacks(option string) bool {
+	out, err := exec.Command("sh", "-c", "zcat /proc/config.gz").Output()
+	if err != nil {
+		return false
+	}
+	return !regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(option) + `=[ym]$`).Match(out)
+}
+
 func TestLabStrongSwan(t *testing.T) {
+	if platform.WSL() && kernelConfigLacks("CONFIG_XFRM_INTERFACE") {
+		// DESIGN.md §17.6.1: Microsoft's x64 WSL kernel has no XFRM
+		// interfaces, so IKEv2 does not run in WSL2.
+		t.Skip("WSL2 kernel without CONFIG_XFRM_INTERFACE: IKEv2 is not available in WSL2 (DESIGN.md §17.6.1)")
+	}
 	strongswanUnitsMasked(t)
 	before, err := lab.HostState()
 	if err != nil {

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package platform holds everything specific to Ubuntu (26.04 LTS): where the
 // host resolver lives, which sockets must be masked inside profiles, and
 // NetworkManager integration. Other systemd distributions would add their

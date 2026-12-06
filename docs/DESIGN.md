@@ -2747,9 +2747,13 @@ not change:
    socket masks apply unchanged (whether systemd-resolved runs on Ubuntu's
    WSL image is not confirmed; the masks handle both cases).
 3. **Kernel modules.** `vpncelld` checks at start that `wireguard` and
-   `tun` load (netlink autoload, or a `modules-load.d` file in the
-   package). If they don't, it fails with a message naming WSL's
-   `kernelModules` setting.
+   `tun` are available: loaded, built in, or listed in the running
+   kernel's `modules.dep`, so that the kernel's autoload finds them when
+   the daemon creates a WireGuard link or opens `/dev/net/tun`. It loads
+   nothing itself (no `CAP_SYS_MODULE` in the unit). If one is missing,
+   the daemon logs a message naming WSL's `kernelModules` setting, and
+   `up` of a profile whose backend needs it fails with that message;
+   other profiles still work (W2, #112).
 4. **No NetworkManager, no portal, no snap Firefox in the distro.** The
    NetworkManager drop-in, `import --from-nm`, the identity-conflict check
    and the portal notes detect this and do nothing, as they already do on
@@ -2787,6 +2791,14 @@ not change:
      Linux process bound. Test an IPv4 endpoint before relying on kernel
      WireGuard for IPv4 profiles; the user-space socket fallback stays
      open until then.
+   - **Loopback endpoints in mirrored mode** (W1 baseline, #112): TCP
+     and UDP to `127.0.0.1` go to Windows (`ip rule` → table 127 →
+     `loopback0`), and Windows sends replies only to ports a Linux
+     process bound, so kernel WireGuard gets none. A profile whose
+     endpoint is a local relay (wstunnel, udp2raw) does not connect.
+     Decision (W2): `vpncell status` warns about such an endpoint; the
+     daemon does not add an `ip rule` for it, because that would change
+     the distro's routing outside the profile namespaces.
 7. **Lifetime.** While Firefox runs, its native messaging relay holds the
    distro. A WSL terminal holds it too. Once neither is running, the
    distro stops and every profile goes down (fail closed: nothing listens

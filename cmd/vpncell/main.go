@@ -17,6 +17,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/client"
 	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/platform"
 	"golang.org/x/term"
 )
 
@@ -189,6 +190,14 @@ func cmdStatus(args []string) error {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(r.Status)
+	}
+	if platform.WSL() {
+		// DESIGN.md §17.4 item 6.
+		mode := platform.WSLNetworkingMode()
+		if mode == "" {
+			mode = "unknown"
+		}
+		fmt.Printf("WSL2, networking mode %s\n\n", mode)
 	}
 	for i, s := range r.Status {
 		if i > 0 {
