@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -84,7 +85,7 @@ func TestParseHookEnv(t *testing.T) {
 		"INTERNAL_IP4_MTU":            "100",
 		"INTERNAL_IP4_DNS":            "10.99.0.53 evil",
 		"CISCO_DEF_DOMAIN":            "a..b",
-		"CISCO_SPLIT_INC":             "65",
+		"CISCO_SPLIT_INC":             "1025",
 		"CISCO_SPLIT_INC_1_MASK":      "255.0.255.0",
 		"CISCO_SPLIT_INC_0_MASKLEN":   "33",
 		"CISCO_IPV6_SPLIT_INC_0_ADDR": "10.0.0.0",
@@ -130,6 +131,35 @@ func TestParseHookEnv(t *testing.T) {
 	}
 	if _, err := ParseHookEnv(getter(map[string]string{"reason": "connect", "TUNDEV": "vpnoc1"})); err == nil {
 		t.Error("connect without an address accepted")
+	}
+}
+
+// A gateway with a long route list still connects: the routes are only
+// reported (a limit of 64 once failed such a connection).
+func TestParseHookEnvManySplitRoutes(t *testing.T) {
+	m := labEnv()
+	n := maxSplitRoutes
+	m["CISCO_SPLIT_INC"] = strconv.Itoa(n)
+	m["CISCO_SPLIT_EXC"] = strconv.Itoa(n)
+	doms := make([]string, n)
+	for i := 0; i < n; i++ {
+		for _, k := range []string{"CISCO_SPLIT_INC_", "CISCO_SPLIT_EXC_"} {
+			m[fmt.Sprintf("%s%d_ADDR", k, i)] = fmt.Sprintf("10.%d.%d.0", 100+i/256, i%256)
+			m[fmt.Sprintf("%s%d_MASKLEN", k, i)] = "24"
+		}
+		doms[i] = fmt.Sprintf("d%d.corp.test", i)
+	}
+	m["CISCO_SPLIT_DNS"] = strings.Join(doms, ",")
+	e, err := ParseHookEnv(getter(m))
+	if err != nil {
+		t.Fatalf("%d routes: %v", n, err)
+	}
+	if len(e.SplitExc) != n || len(e.SplitDNS) != n || len(e.SplitInc) < n {
+		t.Errorf("inc %d exc %d dns %d", len(e.SplitInc), len(e.SplitExc), len(e.SplitDNS))
+	}
+	m["CISCO_SPLIT_DNS"] += ",one.more.test"
+	if _, err := ParseHookEnv(getter(m)); err == nil {
+		t.Error("more split DNS domains than the limit accepted")
 	}
 }
 
