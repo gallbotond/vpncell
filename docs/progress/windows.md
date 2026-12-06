@@ -7,19 +7,24 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W6 (#116) is done. `vpncell windows-setup`
-(inside the distro, no admin) copies the relay to `%LOCALAPPDATA%\vpncell\`,
-writes its settings and Firefox's manifest, and registers it under `HKCU`;
-`--remove` undoes it; it refuses outside Ubuntu 26.04, inside a profile
-session, and on a non-WSL system. It prints the elevated PowerShell commands
-that add and remove the Firefox policy (`--strict` adds HTTPS-First). The new
-`vpncell env [--powershell] <profile>` prints the proxy variables with the T1
-warning. Checked on `lab-win11`: the host resolves and answers like Firefox
-would start it (registry, manifest, relay, daemon); the policy commands work
-in an elevated PowerShell (two registry scenarios); `curl.exe` with the
-variables exits at the profile's exit. Real Windows Firefox is not installed
-there yet. Next: W7 (#117), Windows Firefox containers end to end (needs
-Firefox on `lab-win11`).
+**Current step (2026-12-06):** W7 (#117) is done. Windows Firefox 161.0.1
+with the extension, through the relay and the WSL2 distro, works end to end
+(`test/winbrowser`, run on `lab-win11` by `test/lab/win11/browser-test.sh`):
+identity and exit per container, default tabs and private windows direct, no
+access to the host or its LAN, and a stopped distro means fail closed in about
+0.4 s with nothing on the wire and nothing at a process that took the
+profile's port. The extension is now platform-aware: **no grace period** and
+the fail-closed target **`0.0.0.0:1`** on Windows (measured: `127.0.0.1:1`
+and `::1` are squattable there, 52–77 connections per failed load; `0.0.0.0`
+and `::` reach nothing). A real leak was found and fixed for all platforms:
+a mapped container whose profile was unreachable **failed over to the
+browser's own proxy** (a Windows system proxy; a manual proxy on Linux), and
+now every SOCKS answer ends in `null`. Mirrored mode reserves the daemon's
+port against Windows processes in both directions; a squatter that takes a
+port while the distro is stopped denies the profile but cannot receive
+traffic, because the daemon refuses to hand out credentials for a port it
+could not bind. A standard user can bind `127.0.0.1:700` (no privileged
+ports). Next: W8 (#118), distro lifetime.
 
 W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
 `-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
@@ -83,3 +88,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #114 (W4) | `feat/win-w4-session-dns` | [#149](https://github.com/gallbotond/vpncell/pull/149) | verified: session DNS files are private on WSL (no code change); `TestWSLSessionDNSFilesPrivate`, DNS isolation test compares with the host before the session; Debian as second distro |
 | #115 (W5) | `feat/win-w5-relay` | [#150](https://github.com/gallbotond/vpncell/pull/150) | relay `vpncell-native-wsl.exe` (`internal/wslrelay`), shipped in the `.deb`; job object; tests incl. `windows-relay` CI job and `relay-test.sh` |
 | #116 (W6) | `feat/win-w6-setup` | [#151](https://github.com/gallbotond/vpncell/pull/151) | `vpncell windows-setup [--strict\|--remove]`, `vpncell env [--powershell]`; policy commands for HKLM; refusals |
+| #117 (W7) | `feat/win-w7-firefox` | [#153](https://github.com/gallbotond/vpncell/pull/153) | `test/winbrowser`, `browser-test.sh`; extension: Windows grace/target (`0.0.0.0:1`), no failover to the browser proxy (all platforms), Linux test `TestBrowserNoFailoverToBrowserProxy`; Firefox + geckodriver on lab-win11 |

@@ -3,12 +3,16 @@
 // proxy.onRequest answers only from the in-memory cache below. The cache is
 // filled from vpncelld through the native messaging host and refreshed on
 // daemon events and on a timer; never per request.
-import { NATIVE_HOST, REFRESH_MS, DAEMON_GRACE_MS, PRODUCT } from "./constants.js";
+import { NATIVE_HOST, REFRESH_MS, PRODUCT } from "./constants.js";
 import {
   State,
   ProfileView,
   decideWithReason,
-  FAIL_CLOSED,
+  failClosedFor,
+  graceMsFor,
+  noFailover,
+  ProxyAnswer,
+  isWindowsPlatform,
   DIRECT,
   isMappableContainer,
   isLoopbackHost,
@@ -20,7 +24,14 @@ import {
 } from "./decide.js";
 import { badgeFor, blockedReason } from "./view.js";
 
-const st: State = { ready: false, mapping: {}, profiles: {}, daemonUp: false, daemonDownSince: Date.now() };
+const st: State = {
+  ready: false,
+  mapping: {},
+  profiles: {},
+  daemonUp: false,
+  daemonDownSince: Date.now(),
+  windows: isWindowsPlatform(navigator.platform, navigator.userAgent),
+};
 
 // ---- native messaging ----
 
@@ -109,7 +120,7 @@ function markDaemonDown(): void {
     st.daemonDownSince = Date.now();
   }
   updateBadge();
-  setTimeout(updateBadge, DAEMON_GRACE_MS + 500);
+  setTimeout(updateBadge, graceMsFor(st) + 500);
 }
 
 // ---- cache refresh ----
@@ -236,21 +247,21 @@ function updateBadge(): void {
 let initDone: () => void = () => {};
 const initP = new Promise<void>((r) => (initDone = r));
 
-function answer(details: browser.proxy._OnRequestDetails): ProxyResult {
+function answer(details: browser.proxy._OnRequestDetails): ProxyAnswer {
   const [r, reason] = decideWithReason(
     { cookieStoreId: details.cookieStoreId, incognito: details.incognito },
     st,
     Date.now(),
   );
   if (reason !== "proxied" && reason !== "direct") updateBadge();
-  return r;
+  return noFailover(r);
 }
 
-function safeFallback(details: { cookieStoreId?: string; incognito?: boolean }): ProxyResult {
+function safeFallback(details: { cookieStoreId?: string; incognito?: boolean }): ProxyAnswer {
   try {
-    return !details.incognito && isMappableContainer(details.cookieStoreId) ? FAIL_CLOSED : DIRECT;
+    return !details.incognito && isMappableContainer(details.cookieStoreId) ? noFailover(failClosedFor(st)) : DIRECT;
   } catch {
-    return FAIL_CLOSED;
+    return noFailover(failClosedFor(st));
   }
 }
 
@@ -266,12 +277,12 @@ browser.proxy.onRequest.addListener(
         return Promise.race([initP, timeout]).then(
           () => {
             try {
-              return st.ready ? answer(details) : FAIL_CLOSED;
+              return st.ready ? answer(details) : noFailover(failClosedFor(st));
             } catch {
-              return FAIL_CLOSED;
+              return noFailover(failClosedFor(st));
             }
           },
-          () => FAIL_CLOSED,
+          () => noFailover(failClosedFor(st)),
         );
       }
       return answer(details);

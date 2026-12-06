@@ -3029,8 +3029,26 @@ not change:
   - On a one-person machine it needs software already running as that
     user, which can read the user's browser anyway. On a shared machine
     it is a real limitation and is documented.
-  - Whether mirrored mode reserves the port exclusively on Windows is not
-    known (open item).
+  - **Mirrored mode reserves the port, in both directions** (W7, #117,
+    `lab-win11`: `TestWinMirroredPortReservation`). While the distro's
+    daemon listens on `127.0.0.1:700`, a Windows process cannot bind
+    `127.0.0.1:700`, `0.0.0.0:700` or `[::1]:700` ("only one usage of each
+    socket address"). Conversely, a process in the distro cannot bind a
+    port that a Windows process holds (`EADDRINUSE`), and a connection
+    from the distro to such a port reaches the Windows process. So a
+    squatter cannot shadow the daemon while the distro runs; the NAT-mode
+    comparison is W9.
+  - A Windows process that takes a profile's port **while the distro is
+    stopped** keeps the daemon from listening on it when the distro
+    starts again. This denies the profile; it does not leak: the daemon
+    logs `SOCKS listen … address already in use` and then refuses to hand
+    out credentials for a port it does not hold (`no SOCKS listener for
+    "<profile>"`), so the extension has nothing to send and the container
+    fails closed. The squatter receives no connection
+    (`TestWinPortTakenAcrossRestart`). How soon Windows lets go of a
+    stopped distro's port varies: a squatter could take it at once in some
+    runs and only after 27.6 s in another (mirrored mode keeps the port
+    reserved meanwhile, which is the safe side).
   - The extension's Windows settings (no grace period, a fail-closed
     target nobody can bind) apply as in §17.8.
 - **Access control inside the distro** (`[access]`, the `vpncell` group)
@@ -3233,11 +3251,24 @@ two extension settings apply with WSL2 too):
   duplicates and survive daemon restarts.
 - The extension uses no grace period on Windows (Linux: 30 s, §9.2). As
   soon as the native host loses the daemon (the pipe, or the control
-  socket in WSL2), mapped containers get the fail-closed proxy.
+  socket in WSL2), mapped containers get the fail-closed proxy. Built in
+  W7 (`DAEMON_GRACE_MS_WINDOWS`); the extension finds out it runs on
+  Windows synchronously, from `navigator.platform` and the user agent,
+  because `runtime.getPlatformInfo()` is asynchronous and the squattable
+  target must never be used in the meantime. On `lab-win11` a container
+  fails in about 0.4 s after `wsl --terminate`.
 - The fail-closed proxy (§9.2, `127.0.0.1:1`) is itself squattable on
-  Windows. It needs a target no user can bind, for example the unspecified
-  address. Which target fails at once on each OS without sending a packet
-  must be checked with captures (open item, §17.13).
+  Windows. **Measured (W7, #117, `lab-win11`, Firefox 161.0.1,
+  `TestFailClosedTargets`):** with squatters listening on `127.0.0.1:1`,
+  `[::1]:1`, `0.0.0.0:1` and a dual-stack `[::]:1`, one failed page load
+  through a SOCKS proxy at `127.0.0.1` or `::1` put 52–77 connections on
+  the squatter, which also received them when it was a wildcard listener.
+  A proxy at `0.0.0.0` or `::` fails at once (`proxyConnectFailure`, 0.2 to
+  1 s), reaches no listener on the machine whatever its address, sends no
+  SYN to that address (decoded from a `pktmon` capture of the adapters) and
+  puts no name on the wire. The extension uses **`0.0.0.0:1` on Windows**
+  (an IPv4 literal, which exists with IPv6 disabled too); Linux and macOS
+  keep `127.0.0.1:1`, a privileged port.
 - Remaining risk, documented: on a machine with several local users,
   another user can take a port while vpncell is stopped or not yet
   started. A later option is an HTTPS proxy (Firefox supports TLS to the
@@ -3304,10 +3335,19 @@ extension and `vpncell-native` are the same code:
   ([onRequest](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/onRequest)).
   Corporate Windows and macOS machines often set a system proxy or PAC
   file. Then a failing vpncell proxy could fall over to the corporate
-  proxy. The Linux tests (§15.4) had no system proxy. A test with a
-  system proxy configured must show that a mapped container never reaches
-  it. This also applies to Linux and should be checked there too (open
-  item).
+  proxy. **This was a real leak, on every platform** (W7, #117):
+  - Windows with a system proxy (WinINet, `network.proxy.type` 5) and
+    vpncell's proxy unreachable: the mapped container loaded a page from
+    the system proxy, which received the host name and the request
+    (`TestWinSystemProxyFallback`).
+  - Linux with a manual proxy in Firefox and the daemon stopped past the
+    grace period: the same (`TestBrowserNoFailoverToBrowserProxy`).
+  - Fix, in the shared extension: every SOCKS answer for a mapped
+    container is `[proxy, null]` (`noFailover` in `decide.ts`), which
+    stops the failover. With it the tests find nothing at the browser's
+    proxy; a working container, containers' normal use and the existing
+    fail-closed tests are unchanged. Default tabs and private windows
+    keep following the browser's proxy settings (direct answers).
 - **Firefox policy for the HTTPS-record lookup** (§12 item 26). The
   `Preferences` policy may lock `network.dns.native_https_query`, because
   `network.` is an allowed prefix
@@ -3487,11 +3527,11 @@ WSL-specific set:
 | vsock blocked | from a profile shell, `socket(AF_VSOCK, …)` fails with `EPERM`; from a normal WSL shell it succeeds |
 | Mirrored mode and kernel WireGuard (first spike) | in mirrored mode, a kernel WireGuard handshake with a lab peer outside the VM completes; a capture in the distro shows the reply arriving (§17.4 item 6) |
 | `resolv.conf` stays private | during a profile session, `/mnt/wsl/resolv.conf` and another distro's `/etc/resolv.conf` are unchanged |
-| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`) |
+| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`). Built in `test/winbrowser` (W7): `TestWinContainers`, `TestWinContainerExitIP`, `TestWinDistroStopped`, run on `lab-win11` by `test/lab/win11/browser-test.sh` |
 | Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
 | Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays |
 | Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
-| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk |
+| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk. Mirrored mode is done (W7): `TestWinDistroStopped`, `TestWinPortTakenAcrossRestart`, `TestWinMirroredPortReservation`; NAT mode is W9 |
 
 **macOS and the native Windows fallback.** The Linux tests map like this.
 "Lab" means in-process WireGuard server peers on their own userspace
@@ -3600,17 +3640,21 @@ Open items (to settle during implementation, not decisions):
 - Native Windows throughput (fallback only): 18.5 MB/s on the runner
   over loopback. Measure against a real server; check the RIO bind and
   the UDP buffer sizes.
-- The fail-closed proxy target on Windows (and macOS), checked with
-  captures; and whether a non-admin can bind `127.0.0.1:700` on Windows
-  (no privileged range is documented) (§17.8).
-- System proxy fallback when the vpncell proxy fails (§17.10), on all
-  three platforms.
+- ~~The fail-closed proxy target on Windows, checked with captures~~ Done
+  (W7, #117): `0.0.0.0:1` (§17.8). Still open for macOS: its privileged
+  port 1 is expected to work as on Linux; checked with the macOS track.
+- ~~Whether a non-admin can bind `127.0.0.1:700` on Windows~~ Done (W7): a
+  standard user's token (`administrator: False`, `LogonUser` and
+  impersonation) binds `127.0.0.1:700`, `127.0.0.1:1`, `0.0.0.0:700` and
+  `::1:700`; there is no privileged range (§17.8).
+- ~~System proxy fallback when the vpncell proxy fails (§17.10)~~ Done
+  (W7): it leaked on Windows and on Linux; fixed in the extension (§17.10).
 - ~~WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
   replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
   the distro (`test/spikes/wslwg`).
-- WSL2: whether mirrored mode
-  reserves forwarded ports exclusively on Windows; scopes and the fd
-  store under WSL's systemd (§17.4).
+- ~~WSL2: whether mirrored mode reserves forwarded ports exclusively on
+  Windows~~ Done (W7): it does, in both directions (§17.4). Open: scopes
+  and the fd store under WSL's systemd (§17.4).
 - WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
   needs `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does
   not build. Check again on the Windows 11 VM, and arm64 when possible.
