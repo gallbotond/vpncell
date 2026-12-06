@@ -216,7 +216,7 @@ management /run/vpncell/<profile>/mgmt.sock unix
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
 
-### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30)
+### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30, OC4, OC5 2026-12)
 
 Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
 4.5.11). Layers
@@ -248,7 +248,7 @@ the documentation alone.
 | `--cookie-on-stdin` | reads one line from stdin. The cookie is not in `/proc/<pid>/cmdline` and not in the hook's environment. |
 | `--script` | run through `/bin/sh -c`, so `vpncelld oc-hook <profile>` gets its arguments. The script inherits openconnect's whole environment (a terminal's `DISPLAY`, `SUDO_*` … appear), so the hook reads only the variables it knows. |
 | Hook `reason` values | `pre-init` (no tun yet), `connect` (tun exists in openconnect's namespace, down, no address), `attempt-reconnect` (once per attempt), `reconnect` (same tun, wherever it is now), `disconnect` (every orderly exit). |
-| Hook variables (ocserv) | `TUNDEV`, `VPNGATEWAY`, `VPNPID`, `INTERNAL_IP4_ADDRESS`/`_NETMASK`/`_NETMASKLEN`/`_NETADDR`/`_MTU`, `INTERNAL_IP4_DNS` (**holds the IPv6 DNS server too**: `10.99.0.53 fd99::53`), `INTERNAL_IP6_ADDRESS`, `INTERNAL_IP6_NETMASK` (`addr/len`), `CISCO_DEF_DOMAIN` (space-separated list), `CISCO_SPLIT_DNS`, `CISCO_SPLIT_INC`/`_EXC` with `_n_ADDR`/`_MASK`/`_MASKLEN`, `CISCO_IPV6_SPLIT_INC_n_ADDR`/`_MASKLEN`, and the raw `X-CSTP-*` headers, among them `X-CSTP-Session-Timeout-Remaining` (seconds until the login expires). The variables are the same on `reconnect`. |
+| Hook variables (ocserv) | `TUNDEV`, `VPNGATEWAY`, `VPNPID`, `INTERNAL_IP4_ADDRESS`/`_NETMASK`/`_NETMASKLEN`/`_NETADDR`/`_MTU`, `INTERNAL_IP4_DNS` (**holds the IPv6 DNS server too**: `10.99.0.53 fd99::53`), `INTERNAL_IP6_ADDRESS`, `INTERNAL_IP6_NETMASK` (`addr/len`), `CISCO_DEF_DOMAIN` (space-separated list), `CISCO_SPLIT_DNS`, `CISCO_SPLIT_INC`/`_EXC` with `_n_ADDR`/`_MASK`/`_MASKLEN`, `CISCO_IPV6_SPLIT_INC_n_ADDR`/`_MASKLEN`, and the raw `X-CSTP-*` headers, among them `X-CSTP-Session-Timeout-Remaining` (seconds until the login expires). **Correction (OC5, 2026-12-06):** the spike's script ran without a shell, so it saw variables named like the headers. `vpncelld oc-hook <profile>` has a space in it, so openconnect runs it through `/bin/sh -c`, and dash drops variables whose names contain `-`. The headers are also in `CISCO_CSTP_OPTIONS` (one `Name=value` per line; a valid name), which is what the hook reads. The variables are the same on `reconnect`. |
 | Tun moved into the profile namespace | IPv4 and IPv6 traffic flows, also with openconnect's vhost-net acceleration (`Using vhost-net for tun acceleration`). Without `/dev/vhost-net` it logs `Failed to open /dev/vhost-net` and uses plain tun. |
 | `SIGUSR2` | `attempt-reconnect`, then `reconnect`; same process, same cookie; the tun stays in the profile namespace with its addresses. |
 | Outage (gateway rejects TCP) | one `attempt-reconnect` per try until `--reconnect-timeout`, then `CSTP reconnect failed`, `disconnect`, **exit 1**. With dropped packets one TCP connect can take longer than the timeout. During the outage the tun stays, so the namespace stays fail-closed. |
@@ -629,6 +629,27 @@ certificate" (OC3 review, 2026-12-05).
   `unmanaged-devices`.
 
 #### 4.5.8 Interactive login (OC5, OC6)
+
+*Built in OC5 (2026-12-05), `login = "interactive"`; `sso` is OC6. The daemon
+side is `internal/daemon/oclogin.go`; `oc-exec` fetches the cookie with
+`tunnel_secret` (`cmd/vpncelld/ochook.go`); the CLI side is
+`cmd/vpncell/login.go` and `internal/ocauth/run.go`. A `cert` setting is
+refused with these logins (the login runs as the user, the key is
+root-only). The first version of `tunnel_secret` treats any request from
+the unit's cgroup (`vpncell-openconnect@<profile>.service`, under
+`/system.slice`, checked like `current`) as the unit. Review changes
+(2026-12-06): a login may not ask the tunnel to connect to a URL with a
+query or fragment, to another port on the gateway's own host, or to a host
+name pointed at a loopback, link-local, multicast or unspecified address;
+login requests that fit the profile are rate limited per user (20 a
+minute: each reaches the gateway); `oc-exec` checks the held login against
+the profile again (it may have been edited since) and treats a denied
+`tunnel_secret` as a setup error (exit 5), not "login needed"; an expired
+login only drops the daemon's cookie (a running unit keeps its tunnel; the
+next start finds no cookie: `login-needed`, reason `expired`); a login
+given right after the unit failed starts the unit instead of being adopted
+away; `vpncell login` and `up` exit non-zero when the profile does not come
+up.*
 
 `vpncell login <profile>` (and `vpncell up`, or `vpncell shell` /
 `vpncell run` on an `on-use` profile, when the state is `login-needed` and

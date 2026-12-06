@@ -61,8 +61,19 @@ func (d *Daemon) upLocked(p *profile.Profile, rt *rtProfile) error {
 	setDesired(p.Name, true)
 	if s := rt.getState(); s == backend.StateUp || s == backend.StateConnecting {
 		if ok, _ := b.Adopt(d.ctx, p, ifn); ok {
-			return nil
+			// An interactive profile whose unit already ended (the state
+			// has not caught up yet) must start again with a login that
+			// was just given: adopting would throw it away.
+			if st, _ := b.Status(d.ctx, p, ifn); !(needsLogin(p) && st.Terminal) {
+				return nil
+			}
 		}
+	}
+	if needsLogin(p) && d.logins.get(p.Name) == nil {
+		// No cookie: login-needed without starting the unit (§4.5.7). A
+		// unit that still runs (adopted after a daemon restart) keeps its
+		// own cookie and was handled above.
+		return d.upNeedsLogin(p, rt, ifn)
 	}
 	d.setState(p.Name, rt, backend.StateConnecting, "")
 	if _, err := netns.Create(p.Name); err != nil {
@@ -224,6 +235,11 @@ func (d *Daemon) downLocked(p *profile.Profile, rt *rtProfile, force, kill bool)
 		ifn, _ = d.ifname(p)
 	}
 	err := d.backends[p.Backend].Down(d.ctx, p, ifn)
+	// `down` ends the session at the gateway; a login a user ran is
+	// needed again (§4.5.11 item 2).
+	if d.logins.forget(p.Name) {
+		d.log.Info("login forgotten", "profile", p.Name)
+	}
 	d.mu.Lock()
 	f := rt.factory
 	rt.factory = nil
@@ -277,6 +293,12 @@ func (d *Daemon) refreshStatus(p *profile.Profile, rt *rtProfile) backend.Status
 	}
 	routesChanged := rt.noteRoutes(st)
 	rt.mu.Unlock()
+	loginReason := d.adjustLoginStatus(p, &st)
+	if loginReason != "" {
+		rt.mu.Lock()
+		rt.status = st
+		rt.mu.Unlock()
+	}
 	if routesChanged {
 		// What the tunnel carries (issue #15): OpenVPN's pushed routes and
 		// redirect-gateway, WireGuard's AllowedIPs.
@@ -294,6 +316,13 @@ func (d *Daemon) refreshStatus(p *profile.Profile, rt *rtProfile) backend.Status
 		if err := d.writeDNSFiles(p, st.PushedDNS, st.PushedSearch); err != nil {
 			d.log.Warn("write DNS files", "profile", p.Name, "err", err)
 		}
+	}
+	if st.State == backend.StateLoginNeeded {
+		if loginReason == "" {
+			loginReason = "no-login"
+		}
+		d.setLoginNeeded(p, rt, loginReason)
+		return st
 	}
 	d.setState(p.Name, rt, st.State, "")
 	return st

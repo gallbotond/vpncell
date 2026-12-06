@@ -20,11 +20,13 @@ import (
 
 // per-uid exec rate limit
 type rateLimiter struct {
-	mu   sync.Mutex
-	hits map[uint32][]time.Time
+	mu     sync.Mutex
+	hits   map[uint32][]time.Time
+	burst  int
+	window time.Duration
 }
 
-var execLimiter = &rateLimiter{hits: map[uint32][]time.Time{}}
+var execLimiter = &rateLimiter{hits: map[uint32][]time.Time{}, burst: execBurst, window: execWindow}
 
 const (
 	execBurst  = 200
@@ -40,11 +42,11 @@ func (r *rateLimiter) allow(uid uint32) bool {
 	now := time.Now()
 	h := r.hits[uid][:0]
 	for _, t := range r.hits[uid] {
-		if now.Sub(t) < execWindow {
+		if now.Sub(t) < r.window {
 			h = append(h, t)
 		}
 	}
-	if len(h) >= execBurst {
+	if len(h) >= r.burst {
 		r.hits[uid] = h
 		return false
 	}
@@ -55,6 +57,11 @@ func (r *rateLimiter) allow(uid uint32) bool {
 // ensureUp brings a profile up for a session or the extension when its
 // autostart allows it.
 func (d *Daemon) ensureUp(p *profile.Profile, rt *rtProfile) error {
+	if rt.getState() == backend.StateLoginNeeded {
+		// Fail closed and say how to log in; the CLI asks for the login
+		// in a terminal (§4.5.11 item 4).
+		return errLoginNeeded(p.Name)
+	}
 	if isDesired(p.Name) && netns.Exists(p.Name) {
 		return nil
 	}
@@ -62,6 +69,9 @@ func (d *Daemon) ensureUp(p *profile.Profile, rt *rtProfile) error {
 		return control.Errorf(control.ErrProfileDown, "profile %q is down; run: %s up %s", p.Name, brand.Name, p.Name)
 	}
 	if err := d.up(p, rt); err != nil {
+		if ce, ok := err.(*control.Error); ok && ce.Code == control.ErrLoginNeeded {
+			return ce
+		}
 		return control.Errorf(control.ErrProfileDown, "profile %q could not be brought up: %v", p.Name, err)
 	}
 	return nil

@@ -132,3 +132,54 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestArgs(t *testing.T) {
+	a := Args(Params{Gateway: "https://vpn.example.com/eng", Protocol: "anyconnect", ServerCert: []string{pinA, pinB}, Usergroup: "Eng", User: "alice", Method: "interactive"})
+	want := []string{"--authenticate", "--protocol=anyconnect", "--servercert=" + pinA, "--servercert=" + pinB, "--authgroup=Eng", "--user=alice", "--", "https://vpn.example.com/eng"}
+	if strings.Join(a, "\n") != strings.Join(want, "\n") {
+		t.Errorf("%q", a)
+	}
+	// No password option can appear: the user types it at the prompt.
+	for _, x := range a {
+		if strings.Contains(x, "passwd") || strings.Contains(x, "cookie") {
+			t.Errorf("unexpected option %q", x)
+		}
+	}
+	sso := Args(Params{Gateway: "https://g/", Protocol: "anyconnect", ServerCert: []string{pinA}, Method: "sso"})
+	if sso[len(sso)-3] != "--external-browser=/usr/bin/xdg-open" {
+		t.Errorf("sso: %q", sso)
+	}
+}
+
+// What a login may ask the tunnel to connect to (OC5 review): no query or
+// fragment, the gateway's own port, and no host name pointed at a local
+// address.
+func TestCheckConnectTarget(t *testing.T) {
+	o := &profile.OpenConnect{Gateway: "https://vpn.example.com/eng", ServerCert: []string{pinA}, AllowedHosts: []string{"node2.example.com"}}
+	ok := func(r Result) error { _, err := Check(o, r); return err }
+	if err := ok(Result{Cookie: "c", ConnectURL: "https://vpn.example.com/eng", Resolve: "vpn.example.com:192.0.2.1"}); err != nil {
+		t.Errorf("the gateway: %v", err)
+	}
+	if err := ok(Result{Cookie: "c", ConnectURL: "https://node2.example.com:8443/", Resolve: "node2.example.com:192.0.2.7"}); err != nil {
+		t.Errorf("an allowed host on another port: %v", err)
+	}
+	for name, r := range map[string]Result{
+		"query":            {Cookie: "c", ConnectURL: "https://vpn.example.com/eng?x=1"},
+		"fragment":         {Cookie: "c", ConnectURL: "https://vpn.example.com/eng#x"},
+		"empty query":      {Cookie: "c", ConnectURL: "https://vpn.example.com/eng?"},
+		"gateway's port":   {Cookie: "c", ConnectURL: "https://vpn.example.com:8443/eng"},
+		"loopback resolve": {Cookie: "c", ConnectURL: "https://vpn.example.com/eng", Resolve: "vpn.example.com:127.0.0.1"},
+		"link-local":       {Cookie: "c", ConnectURL: "https://vpn.example.com/eng", Resolve: "vpn.example.com:169.254.1.1"},
+		"IPv6 loopback":    {Cookie: "c", ConnectURL: "https://vpn.example.com/eng", Resolve: "vpn.example.com:[::1]"},
+		"unspecified":      {Cookie: "c", ConnectURL: "https://vpn.example.com/eng", Resolve: "vpn.example.com:0.0.0.0"},
+	} {
+		if err := ok(r); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A gateway given as a loopback literal (the lab) is fine.
+	lab := &profile.OpenConnect{Gateway: "https://127.0.99.21/", ServerCert: []string{pinA}}
+	if _, err := Check(lab, Result{Cookie: "c", ConnectURL: "https://127.0.99.21/", Resolve: "127.0.99.21:127.0.99.21"}); err != nil {
+		t.Errorf("loopback literal gateway: %v", err)
+	}
+}

@@ -7,7 +7,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 **OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
 PR #122, merged), OC3 (#84, PR #123, merged) and OC4 (#85): see "New
-backends, layer 2 and up". Next: OC5 (#86).
+backends, layer 2 and up". Next: OC6 (#87). OC5 (#86) is in [#131](https://github.com/gallbotond/vpncell/pull/131).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -357,7 +357,8 @@ passed before each run. Tests run against the installed package
 |---|---|---|---|
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
-| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | open |
+| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
+| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -500,6 +501,59 @@ passed before each run. Tests run against the installed package
   (`TestPackageUpgradeAndRemove`), 0 failed. Earlier full runs failed only
   on the shared WireGuard key (README "Test VM changes" 7) and on `vm-oc`
   being left up by my own VM tests (fixed).
+
+### #86 OC5 (package 0.9.37)
+
+- `login = "interactive"`: `vpncell login NAME` runs `openconnect
+  --authenticate` as the calling user in the host namespace (prompts on
+  the terminal; refuses to run inside a profile); the cookie, fingerprint
+  and host go to the daemon in a `login` request, which checks them against
+  the profile (pins, `allowed_hosts`, resolve, no query, the gateway's
+  port), keeps the cookie in memory only (the redacting `Secret`) and hands
+  it, as root and only from the unit's own cgroup, to `oc-exec` through
+  `tunnel_secret`. `vpncell up`, `shell` and `run` ask for the login when
+  they run in a terminal. New state `login-needed` (event reasons
+  `no-login`, `cookie-rejected`, `expired`), `login_expires`, `login_user`
+  and `login_command` in status; a login in use is never replaced
+  (`already_up`); `down` forgets the cookie.
+- Found on the way: the hook never saw `X-CSTP-Session-Timeout-Remaining`:
+  `/bin/sh -c` (dash) drops variables whose names contain `-`, and the
+  OC0 spike's script ran without a shell. The hook reads the header from
+  `CISCO_CSTP_OPTIONS`; DESIGN.md §4.5.1 is corrected.
+- Review (fresh subagent), fixed on the branch: a login given right after
+  the unit failed could be adopted away (the user's password and OTP
+  wasted); `vpncell login` exited 0 when the profile did not come up;
+  expiry rewrote the state of a running unit; `oc-exec` did not check the
+  held login against an edited profile; a login could name a query, another
+  port or a local resolve address; no rate limit; NSS lookups in the
+  daemon; the cgroup check needed `/system.slice` and unit tests.
+- Test host notes: a leftover lab `openvpn` (from an interrupted run)
+  filled a log with 1 GB of "read from TUN/TAP" lines; after an
+  interrupted `make itest`, kill the lab servers under
+  `/run/vpncell-lab/servers` (test processes only) and run
+  `bin/vpncell-lab -cleanup`.
+- Tests: unit (ocauth checks, cgroup parser, login store and status,
+  hook header, args); integration (`RUN=OpenConnect`, VM off):
+  `InteractiveLogin` (up without a terminal fails closed with
+  `login-needed` and an event; a user without access cannot log in;
+  password and TOTP in a pty; cookie and password not in argv, environment,
+  the journal or `/run/vpncell`, with the real cookie captured by a wrapper;
+  a second user gets `already_up` and the first one's traffic continues; a
+  daemon restart keeps the tunnel up, not `login-needed`; `down` then `up`
+  needs a login), `LoginExpiry` (`login_expires`; an expired session gives
+  `login-needed` and stays fail-closed; a new login brings it back; a
+  password-file profile logs in again by itself and never shows
+  `login-needed`), `Redirect` (an HTTP 302 to a second host: refused when
+  its key is not pinned, so openconnect checks the pins again after a
+  redirect, and when the host is not in `allowed_hosts` (daemon for
+  `interactive`, `oc-exec` for `password-file`); accepted when pinned and
+  allowed), `LoginAuthorization` (raw requests as root, as a group user,
+  as a user without access and from inside a profile: `tunnel_secret`
+  always denied, `login` only from the host; seven hand-made bad logins
+  refused and the unit not started; wrong password gives a non-zero exit),
+  `UpPrompts` (`up` and `run` ask on a terminal).
+- Full suite against 0.9.37 (with `free-vm`): 83 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
 
 ## Issue run (2026-11-28)
 

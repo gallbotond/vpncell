@@ -25,6 +25,10 @@ import (
 // Binary is openconnect (Ubuntu's package; `Recommends: openconnect`).
 var Binary = "/usr/sbin/openconnect"
 
+// ErrSecretDenied: vpncelld refused tunnel_secret (not this unit's cgroup,
+// or not root): a setup problem, not a missing login.
+var ErrSecretDenied = errors.New("tunnel_secret denied")
+
 // ErrNotInstalled is returned when openconnect is missing (DESIGN.md
 // §4.5.11 item 8).
 var ErrNotInstalled = errors.New("openconnect is not installed; install it with: sudo apt install openconnect")
@@ -41,6 +45,9 @@ type ExecDeps struct {
 	Ifname func(profile string) (string, error)
 	// Hook is the vpncelld binary openconnect runs as its script.
 	Hook string
+	// TunnelSecret asks the daemon for the cookie of a login a user ran
+	// (interactive, sso): found is false when it holds none.
+	TunnelSecret func(profile string) (c ocauth.Checked, found bool, err error)
 }
 
 // childEnv is the environment of openconnect and, through it, the hook:
@@ -310,6 +317,33 @@ func run(name string, deps ExecDeps) (reason string, code int) {
 		if code != 0 {
 			return reason, code
 		}
+	case profile.LoginInteractive, profile.LoginSSO:
+		// The user logged in; the daemon holds the cookie in memory and
+		// gives it to this unit only (DESIGN.md §4.5.3 step 2).
+		if deps.TunnelSecret == nil {
+			fmt.Fprintln(os.Stderr, "oc-exec: no way to ask vpncelld for the login")
+			return ReasonProfile, ExitProfile
+		}
+		c, found, err := deps.TunnelSecret(name)
+		switch {
+		case errors.Is(err, ErrSecretDenied):
+			fmt.Fprintln(os.Stderr, "oc-exec: vpncelld refused to hand out the login:", err)
+			return ReasonProfile, ExitProfile
+		case err != nil:
+			fmt.Fprintln(os.Stderr, "oc-exec: ask vpncelld for the login:", err)
+			return ReasonLost, ExitRetry
+		case !found:
+			fmt.Fprintf(os.Stderr, "oc-exec: no login held; run: vpncell login %s\n", name)
+			return ReasonLoginNeeded, ExitLoginNeeded
+		}
+		// The login was checked against the profile as it was then; the
+		// profile may have been edited since (vpncell reload).
+		chk, cerr := ocauth.Check(o, ocauth.Result{Cookie: c.Cookie, ConnectURL: c.ConnectURL, Resolve: c.Resolve})
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "oc-exec: the held login does not fit the profile any more:", cerr)
+			return ReasonLoginNeeded, ExitLoginNeeded
+		}
+		checked = chk
 	default:
 		fmt.Fprintf(os.Stderr, "oc-exec: login %q is not supported\n", o.Login)
 		return ReasonProfile, ExitProfile

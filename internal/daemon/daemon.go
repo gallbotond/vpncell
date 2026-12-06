@@ -21,6 +21,7 @@ import (
 	"github.com/gallbotond/vpncell/internal/backend/openconnect"
 	"github.com/gallbotond/vpncell/internal/backend/wireguard"
 	"github.com/gallbotond/vpncell/internal/brand"
+	"github.com/gallbotond/vpncell/internal/control"
 	"github.com/gallbotond/vpncell/internal/netns"
 	"github.com/gallbotond/vpncell/internal/profile"
 	"golang.org/x/sys/unix"
@@ -52,6 +53,8 @@ type Daemon struct {
 	sessions *sessionTable
 	exts     []extension
 	socks    *socksManager
+	// logins: OpenConnect cookies of logins users ran (memory only).
+	logins loginStore
 }
 
 // extension lets later build steps hook into the daemon lifecycle without
@@ -451,10 +454,20 @@ func (d *Daemon) adoptOrStart(boot bool) {
 		p, rt := d.getProfile(name)
 		if p.Autostart == profile.AutostartBoot && rt.getState() == backend.StateDown {
 			if err := d.up(p, rt); err != nil {
-				d.log.Error("autostart failed", "profile", name, "err", err)
+				d.logUpError("autostart failed", name, err)
 			}
 		}
 	}
+}
+
+// logUpError logs a failed up; a profile that only needs a login is not an
+// error (an interactive OpenConnect profile at every boot).
+func (d *Daemon) logUpError(msg, name string, err error) {
+	if ce, ok := err.(*control.Error); ok && ce.Code == control.ErrLoginNeeded {
+		d.log.Info("profile waits for a login", "profile", name)
+		return
+	}
+	d.log.Error(msg, "profile", name, "err", err)
 }
 
 func (d *Daemon) adopt(p *profile.Profile, rt *rtProfile) {
@@ -474,7 +487,7 @@ func (d *Daemon) adopt(p *profile.Profile, rt *rtProfile) {
 	if err != nil || !ok {
 		d.log.Warn("tunnel not found after restart; bringing it up again", "profile", p.Name, "err", err)
 		if err := d.upLocked(p, rt); err != nil {
-			d.log.Error("re-up failed", "profile", p.Name, "err", err)
+			d.logUpError("re-up failed", p.Name, err)
 		}
 		return
 	}
