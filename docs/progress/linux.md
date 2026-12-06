@@ -357,7 +357,7 @@ passed before each run. Tests run against the installed package
 |---|---|---|---|
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
-| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | PR_OC4 | open |
+| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | open |
 
 ### #83 OC2 (package 0.9.26)
 
