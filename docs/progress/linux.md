@@ -7,7 +7,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 **OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
 PR #122, merged), OC3 (#84, PR #123, merged) and OC4 (#85): see "New
-backends, layer 2 and up". Next: OC6 (#87). OC5 (#86) is in PR_OC5.
+backends, layer 2 and up". Next: OC6 (#87). OC5 (#86) is in [#131](https://github.com/gallbotond/vpncell/pull/131).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -358,7 +358,7 @@ passed before each run. Tests run against the installed package
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
-| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | PR_OC5 | open |
+| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | open |
 
 ### #83 OC2 (package 0.9.26)
 
