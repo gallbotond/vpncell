@@ -40,3 +40,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #110 (layer plan) | `chore/win-issue-plan` | [#121](https://github.com/gallbotond/vpncell/pull/121) | issues #110–#120 linked from the progress files |
 | #111 (W1 baseline) | `feat/win-w1-baseline` | [#128](https://github.com/gallbotond/vpncell/pull/128) | suite runs in the distro (`test/lab/win11/itest.sh`); 53 pass, 13 fail (W2/W4), 1 skip |
 | #111 follow-up | `fix/win-itest-own-wg-client` | [#129](https://github.com/gallbotond/vpncell/pull/129) | `itest.sh` uses lab-win11's own free-vm WireGuard client `vpncell-test-win11` |
+| review follow-up (#107, #109, #128) | `fix/win-review-findings` | [#140](https://github.com/gallbotond/vpncell/pull/140) | `wsl.sh` sends scripts on stdin, not argv; `lab-setup.ps1` sets key-only sshd; spike docs say IPv6 endpoint only, IPv4 check open |

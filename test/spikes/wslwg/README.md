@@ -61,8 +61,10 @@ profile's DNS they pass.
 ## Conclusion
 
 - **Kernel WireGuard handshake replies reach the distro in mirrored
-  mode.** The device built as vpncelld builds it works unchanged. The
-  user-space socket fallback (§17.4 item 6) is not needed.
+  mode, for an IPv6 endpoint.** The device built as vpncelld builds it
+  works unchanged. The user-space socket fallback (§17.4 item 6) is not
+  needed for IPv6. An IPv4 endpoint was not tested (the lab has none), so
+  the fallback stays open for IPv4 (DESIGN.md §17.4 item 6).
 - NAT mode cannot reach an IPv6-only endpoint: the distro has no IPv6,
   and the packets are never sent (§17.4, "IPv6: NAT mode has none").
   NAT mode with an IPv4 endpoint is not tested here.
