@@ -7,11 +7,17 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 version=${1:-$(cd "$repo" && git describe --tags --always 2>/dev/null | sed 's/^v//; s/-/+/g')}
 [[ "$version" =~ ^[0-9] ]] || version="0.1.0+git${version}"
 make -C "$repo" build extension VERSION="$version" >/dev/null
+# The Windows half of Firefox's native messaging under WSL2 (DESIGN.md
+# §17.4 item 8), for the .deb's CPU architecture. `vpncell windows-setup`
+# copies it to the Windows user's profile.
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -C "$repo" -trimpath -ldflags "-s -w -X main.version=$version" \
+  -o "$repo/bin/vpncell-native-wsl.exe" ./cmd/vpncell-native-wsl
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 root=$stage/root
 install -D -m 0755 "$repo/bin/vpncelld"        "$root/usr/sbin/vpncelld"
 install -D -m 0755 "$repo/bin/vpncell"         "$root/usr/bin/vpncell"
 install -D -m 0755 "$repo/bin/vpncell-native"  "$root/usr/lib/vpncell/vpncell-native"
+install -D -m 0755 "$repo/bin/vpncell-native-wsl.exe" "$root/usr/lib/vpncell/windows/vpncell-native-wsl.exe"
 install -D -m 0644 "$repo/bin/vpncell.xpi"     "$root/usr/share/vpncell/vpncell-unsigned.xpi"
 sed "s|@DAEMON@|/usr/sbin/vpncelld|g" "$repo/packaging/systemd/vpncelld.service" > "$stage/vpncelld.service"
 install -D -m 0644 "$stage/vpncelld.service"   "$root/usr/lib/systemd/system/vpncelld.service"

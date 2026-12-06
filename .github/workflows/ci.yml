@@ -47,6 +47,7 @@ jobs:
       PKGS: >-
         ./cmd/vpncell
         ./cmd/vpncell-native
+        ./cmd/vpncell-native-wsl
         ./internal/backend
         ./internal/brand
         ./internal/client
@@ -60,6 +61,7 @@ jobs:
         ./internal/profile
         ./internal/reach
         ./internal/socks
+        ./internal/wslrelay
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -75,3 +77,17 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go vet $PKGS
             echo "::endgroup::"
           done
+
+  # The WSL2 native messaging relay's copy loop on a real Windows runner
+  # (W5, #115). Its tests use a fake wsl.exe (the test binary itself), so
+  # they need no WSL distribution; the real wsl.exe runs on lab-win11.
+  windows-relay:
+    name: windows-relay
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go test -count=1 -v ./internal/wslrelay

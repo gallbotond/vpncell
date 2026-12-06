@@ -2914,8 +2914,36 @@ not change:
    default `Ubuntu`) and copies the two pipes. If `wsl.exe`'s relay turns
    out not to be binary-safe, the fallback is `wslg.exe` or a
    length-preserving framing between the two halves.
+   - **Built (W5, #115):** `internal/wslrelay` (the copy loop, portable) and
+     `cmd/vpncell-native-wsl` (settings, `main`). The settings file
+     `vpncell-native-wsl.json` (`{"distro": "…"}`) sits next to the
+     `.exe`; the name is checked (letters, digits, `-_.`; no leading `-`
+     or `.`) because it goes into `wsl.exe`'s command line. Firefox's two
+     arguments (manifest path, extension id) are ignored.
+   - The relay does not parse frames. It ends when the host's output ends,
+     when Firefox closes stdin (the host's stdin is closed; a host that
+     then stays silent for 30 s is killed), when writing to Firefox fails,
+     or on a start failure. The exit code is the host's.
+   - **`wsl.exe` is binary-safe** (checked on `lab-win11`, WSL 3.0.5):
+     frames from 1 byte to 1 MiB with every byte value come back
+     identical in order, 3 MiB of unrequested host output arrives
+     complete, EOF and exit codes pass through, in both directions. So no
+     fallback framing is needed. `wsl.exe`'s own messages (for example
+     "Nested virtualization is not supported", an unknown `.wslconfig` key)
+     go to its standard error, not to the stream Firefox reads.
+   - **No console window and no leftovers.** Firefox starts the host with
+     `CREATE_NO_WINDOW` and `CREATE_SUSPENDED` inside its own job object
+     ([subprocess_win.worker.js](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/modules/subprocess/subprocess_win.worker.js)),
+     so the console-subsystem relay opens no window; it starts `wsl.exe`
+     with `CREATE_NO_WINDOW` too. The relay puts `wsl.exe` in a job object
+     of its own with `KILL_ON_JOB_CLOSE`, nested in Firefox's. If Firefox
+     kills the relay (`TerminateProcess`), `wsl.exe` dies with it and the
+     host in the distro, which sees its input close, ends (about 10 s for a
+     host that never reads its input; `vpncell-native` exits at EOF). The
+     test fails without the job object (checked with the code disabled).
    - The `.deb` ships the relay, built with `GOOS=windows` for the
-     `.deb`'s CPU architecture, with the same `0.9.N` version. There is no
+     `.deb`'s CPU architecture, with the same `0.9.N` version, as
+     `/usr/lib/vpncell/windows/vpncell-native-wsl.exe`. There is no
      separate Windows package for the WSL2 setup.
    - Per-user setup needs no admin: `vpncell windows-setup`, run inside
      the distro, copies the relay from the `.deb` to
@@ -3519,7 +3547,7 @@ Open items (to settle during implementation, not decisions):
 - ~~WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
   replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
   the distro (`test/spikes/wslwg`).
-- WSL2: binary safety of the `wsl.exe` relay; whether mirrored mode
+- WSL2: whether mirrored mode
   reserves forwarded ports exclusively on Windows; scopes and the fd
   store under WSL's systemd (§17.4).
 - WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
