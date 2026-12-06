@@ -358,7 +358,8 @@ func TestIKEv2Skeleton(t *testing.T) {
 	guardUserProfiles(t)
 	const p = "t-ik1"
 	s := theLab.Servers[ikGW1]
-	ensureDown(t, p)
+	// No other IKEv2 profile may be up: charon must stop with this one.
+	ensureDown(t, p, "t-ik2")
 	before := mustHostState(t)
 	phys := startCapture(t)
 	lo := startCaptureOn(t, "lo")
