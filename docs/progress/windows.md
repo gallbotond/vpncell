@@ -23,7 +23,9 @@ other failures are the known ones (browser ×7 for W7, DNS host check for
 W4, `TestSocksDaemonRestart` from #145 until #146 merges) plus the lab
 gap: the distro lacks `/opt/vpncell-lab` from `test/scripts/lab-setup.sh`,
 which `TestLabFakeServers` and the OpenConnect SSO and vendor tests
-(OC6, OC8) need.
+(OC6, OC8) need. Fixed after W3: `itest-distro.sh` now sets up the lab
+(`lab-setup.sh --check`, the full install only if a check fails); the
+seven lab tests pass on `lab-win11` (`0.9.48`, `VPNCELL_TEST_VM=0`).
 
 After W2 (mirrored mode, `0.9.41`, 2026-12-06): 71 pass, 11 fail, 6 skip.
 
@@ -33,7 +35,7 @@ After W2 (mirrored mode, `0.9.41`, 2026-12-06): 71 pass, 11 fail, 6 skip.
 | `TestLabStrongSwan` | skip: no `CONFIG_XFRM_INTERFACE` (DESIGN.md §17.6.1) | W2, done |
 | `TestBrowser*` (7) | fail: snap Firefox, no desktop portal in the distro | W7 #117 decides whether Linux Firefox in WSL is supported; DESIGN.md §17.4 says WSLg Firefox "also works" |
 | `TestDNSIsolationShell` | fail: host-side check only (`/mnt/wsl/resolv.conf`) | W4 #114 |
-| `TestOpenConnectSSO`, `TestOpenConnectSSOPort`, `TestOpenConnectSSOExpiry` | fail: the distro lacks the `test/scripts/lab-setup.sh` lab (ocserv 1.6.0, Dex) | test harness: `itest-distro.sh` does not run `lab-setup.sh` yet |
+| `TestOpenConnectSSO`, `TestOpenConnectSSOPort`, `TestOpenConnectSSOExpiry` | fail: the distro lacks the `test/scripts/lab-setup.sh` lab (ocserv 1.6.0, Dex) | test harness: fixed, `itest-distro.sh` runs `lab-setup.sh` (table below) |
 | `TestVMSocks/vm-ovpn`, `TestVMOpenVPNConfigAsDownloaded`, `TestSocksDaemonRestart/oc+wireguard` | failed in the full run, pass on a rerun. The OpenVPN ones: the dev host's `vm-ovpn` test profile was still up with the shared certificate; take it down first (`lab-win11` has no OpenVPN certificate of its own). The SOCKS one: 1 of 65 requests failed across daemon restarts | harness note; the restart failure is intermittent on Linux too |
 
 W1 baseline (mirrored mode, `0.9.29`, 2026-12-06):
@@ -63,3 +65,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | review follow-up (#107, #109, #128) | `fix/win-review-findings` | [#140](https://github.com/gallbotond/vpncell/pull/140) | `wsl.sh` sends scripts on stdin, not argv; `lab-setup.ps1` sets key-only sshd; spike docs say IPv6 endpoint only, IPv4 check open |
 | #112 (W2) | `feat/win-w2-wsl-detection` | [#143](https://github.com/gallbotond/vpncell/pull/143) | WSL detection, networking mode, module check, clock-jump resume, status warnings, NM/IKEv2 handling on WSL; `itest.sh` sends `vm-oc.env` |
 | #113 (W3) | `feat/win-w3-interop-block` | [#147](https://github.com/gallbotond/vpncell/pull/147) | `/run/WSL` hidden and `WSL_INTEROP` dropped in sessions; seccomp denies `socket(AF_VSOCK)`; shell banner note; `TestWSL*` integration tests |
+| test lab in the distro | `fix/win-itest-lab-setup` | PR_TBD | `itest-distro.sh` runs `lab-setup.sh --check` and installs the lab when a check fails; `lab-setup.sh` adds `libcrypt-dev` and retries reset downloads; `TestLabFakeServers`, `TestOpenConnectSSO*` (3), `TestOpenConnectVendor*` (2), `TestOpenConnectGlobalProtectGateway` pass on `lab-win11` |

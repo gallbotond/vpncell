@@ -479,14 +479,17 @@ user) is in the group `vpncell`.
 
 The local test lab under `/opt/vpncell-lab` (ocserv 1.6.0 with OIDC,
 Dex, openconnect 9.12's fake servers, libreswan 5.2 unpacked; built by
-`test/scripts/lab-setup.sh`, #102) is also in the distro since 2026-12-06. Each run of
-`itest-distro.sh` runs `test/scripts/lab-setup.sh --check` (read-only,
+`test/scripts/lab-setup.sh`, #102) is also in the distro since
+2026-12-06. Each run of `itest-distro.sh` runs `test/scripts/lab-setup.sh --check` (read-only,
 quick) and, only if a check fails, the full `lab-setup.sh`, with its
 apt build dependencies. The first install takes several minutes; the
 output goes to `/root/vpncell-itest/lab-setup.log`. If the install
 fails, the suite still runs and the tests that need the lab fail with a
 message that names `lab-setup.sh`. After a rollback to `clean-setup` the
-next run installs the lab again.
+next run installs the lab again. The first install there showed two
+gaps in `lab-setup.sh`, now fixed: it did not list `libcrypt-dev` (the
+dev host had it through `build-essential`), and its downloads did not
+retry when `www.infradead.org` reset the connection.
 
 Changes on Windows after `clean-setup`: on 2026-12-06 `lab-setup.ps1`'s
 `PasswordAuthentication no` was applied by hand to `sshd_config` (backup
