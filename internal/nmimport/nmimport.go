@@ -1,5 +1,5 @@
-// Package nmimport turns a NetworkManager VPN connection (OpenVPN or
-// WireGuard) into the config text a file import would read (issue #18), so
+// Package nmimport turns a NetworkManager VPN connection (OpenVPN, OpenConnect
+// or WireGuard) into the config text a file import would read (issue #18), so
 // that `import --from-nm` goes through the same allowlist and report as an
 // equivalent .ovpn or wg-quick file. It only reads from NetworkManager.
 //
@@ -40,7 +40,9 @@ type Connection struct {
 }
 
 // Importable reports whether vpncell can import the connection.
-func (c Connection) Importable() bool { return c.Kind == "openvpn" || c.Kind == "wireguard" }
+func (c Connection) Importable() bool {
+	return c.Kind == "openvpn" || c.Kind == "wireguard" || c.Kind == "openconnect"
+}
 
 func str(v dbus.Variant) string { s, _ := v.Value().(string); return s }
 
@@ -50,8 +52,11 @@ func kindOf(s Settings) string {
 		return "wireguard"
 	case "vpn":
 		svc := str(s["vpn"]["service-type"])
-		if svc == openvpnSvc {
+		switch svc {
+		case openvpnSvc:
 			return "openvpn"
+		case openconnectSvc:
+			return "openconnect"
 		}
 		return "vpn: " + svc
 	}
@@ -106,14 +111,14 @@ func Find(cs []Connection, name string) (Connection, error) {
 	case len(found) > 1:
 		return Connection{}, fmt.Errorf("%d NetworkManager connections are called %q; give the UUID instead", len(found), name)
 	case !found[0].Importable():
-		return Connection{}, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN and WireGuard only", name, found[0].Kind)
+		return Connection{}, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect and WireGuard only", name, found[0].Kind)
 	}
 	return found[0], nil
 }
 
 // Result is what a file import would read.
 type Result struct {
-	Kind    string // "openvpn" or "wireguard"
+	Kind    string // "openvpn", "openconnect" or "wireguard"
 	Config  string
 	Files   map[string]string // OpenVPN: name in Config -> path to read
 	Auth    string            // "user\npassword\n" read from NetworkManager, if any
@@ -122,6 +127,8 @@ type Result struct {
 	// read (the caller needs --auth-file).
 	NeedsAuth bool
 	AuthWhy   string
+	// OpenConnect: the mapped connection (Config is empty).
+	OpenConnect *OpenConnect
 }
 
 // Read builds the import for connection c. Secrets (an OpenVPN password,
@@ -161,6 +168,25 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 			}
 		}
 		return r, nil
+	case "openconnect":
+		data, _ := s["vpn"]["data"].Value().(map[string]string)
+		// The login form's remembered answers (user name, group) are in the
+		// connection's secrets, together with the live session. Only
+		// those two kinds of key are kept; the rest is dropped at once.
+		var form map[string]string
+		if sec, err := getSecrets(ctx, conn, c.Path, "vpn"); err == nil {
+			m, _ := sec["vpn"]["secrets"].Value().(map[string]string)
+			form = PickFormAnswers(m)
+		}
+		oc, err := OpenConnectFromNM(data, form)
+		if err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
+		}
+		proto := oc.Protocol
+		if proto == "" {
+			proto = "anyconnect"
+		}
+		return &Result{Kind: "openconnect", OpenConnect: oc, Summary: fmt.Sprintf("OpenConnect, %s, %s login", safeText(proto), oc.Login)}, nil
 	case "wireguard":
 		wg, err := wireGuardFromSettings(s)
 		if err != nil {
@@ -193,7 +219,7 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 		}
 		return &Result{Kind: "wireguard", Config: text, Summary: fmt.Sprintf("WireGuard, %d peer(s)", len(wg.Peers))}, nil
 	}
-	return nil, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN and WireGuard only", c.ID, c.Kind)
+	return nil, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect and WireGuard only", c.ID, c.Kind)
 }
 
 // OVPN is a generated OpenVPN config.
@@ -540,4 +566,13 @@ func (w *WG) Render() (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// safeText quotes a value from vpn.data that is shown before anything has
+// checked it (a terminal could get control characters from it).
+func safeText(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) || len(s) > 40 {
+		return strconv.Quote(s)
+	}
+	return s
 }
