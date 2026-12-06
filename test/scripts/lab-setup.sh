@@ -69,11 +69,13 @@ gnutls-bin:3.8 golang-go: nftables: tcpdump: iproute2: python3:"
 # Tools this script itself needs.
 APT_TOOLS="curl gpg git xz-utils ca-certificates pkgconf gcc"
 # ocserv build. libreadline-dev, not libedit-dev: occtl 1.6.0 does not
-# compile against libedit (c_isspace undeclared).
+# compile against libedit (c_isspace undeclared). libcrypt-dev for crypt()
+# (ocpasswd, plain auth): the dev host had it through build-essential, a
+# fresh WSL distro does not.
 APT_OCSERV_BUILD="meson ninja-build gperf protobuf-c-compiler
 libgnutls28-dev libev-dev libcurl4-gnutls-dev libcjose-dev libjansson-dev
 libtalloc-dev libprotobuf-c-dev liboath-dev libnl-route-3-dev
-libreadline-dev liblz4-dev libseccomp-dev"
+libreadline-dev liblz4-dev libseccomp-dev libcrypt-dev"
 # Fake servers (python3-openssl and python3-xmltodict for the Cisco stub).
 APT_FAKE="python3-flask python3-openssl python3-xmltodict"
 # Libraries libreswan's pluto links against that the host lacked.
