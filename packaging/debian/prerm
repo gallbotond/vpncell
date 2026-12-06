@@ -9,6 +9,7 @@ remove|deconfigure)
 		systemctl stop vpncell.slice vpncell-sessions.slice >/dev/null 2>&1 || true
 		systemctl stop 'vpncell-openvpn@*.service' >/dev/null 2>&1 || true
 		systemctl stop 'vpncell-openconnect@*.service' >/dev/null 2>&1 || true
+		systemctl stop vpncell-charon.service >/dev/null 2>&1 || true
 		systemctl disable --now vpncelld.service >/dev/null 2>&1 || true
 		systemctl clean --what=fdstore vpncelld.service >/dev/null 2>&1 || true
 	fi

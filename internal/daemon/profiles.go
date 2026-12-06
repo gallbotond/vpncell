@@ -454,6 +454,17 @@ func watchError(log *slog.Logger, what string, done <-chan struct{}) func(error)
 	}
 }
 
+// isLinkLocal6 reports whether ip is an IPv6 link-local address (fe80::/10).
+// A link's own link-local address and fe80::/64 route appear and go with
+// every link that comes up or goes away, among them the transient links
+// charon's kernel-netlink plugin makes to probe for XFRM interface support
+// when vpncell's charon starts. They say nothing about how the host reaches
+// a VPN gateway, so they are no host network change: reacting to them
+// reconnected the user's other VPN profiles at every IKEv2 start.
+func isLinkLocal6(ip net.IP) bool {
+	return len(ip) > 0 && ip.To4() == nil && ip.IsLinkLocalUnicast()
+}
+
 // watchAddrs returns a keepSubscribed function that calls notify when a host
 // address appears or goes away.
 func watchAddrs(log *slog.Logger, notify func()) func(done <-chan struct{}, resumed bool) error {
@@ -473,6 +484,9 @@ func watchAddrs(log *slog.Logger, notify func()) func(done <-chan struct{}, resu
 			notify() // changes may have been missed while unsubscribed
 		}
 		for u := range ch {
+			if isLinkLocal6(u.LinkAddress.IP) {
+				continue
+			}
 			if seen.changed(u) {
 				notify()
 			}
@@ -493,7 +507,11 @@ func watchRoutes(log *slog.Logger, notify func()) func(done <-chan struct{}, res
 			notify()
 		}
 		for u := range ch {
-			// Ignore our own tunnel devices' short host-side life.
+			// A link's own fe80::/64 route comes with every link that
+			// comes up (see isLinkLocal6).
+			if u.Dst != nil && isLinkLocal6(u.Dst.IP) {
+				continue
+			}
 			if u.Table == 254 || u.Table == 0 {
 				notify()
 			}
@@ -575,7 +593,7 @@ func removeHostLinks(log *slog.Logger) {
 	}
 	for _, l := range links {
 		n := l.Attrs().Name
-		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) || strings.HasPrefix(n, brand.OcIfPrefix) {
+		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) || strings.HasPrefix(n, brand.OcIfPrefix) || strings.HasPrefix(n, brand.IkIfPrefix) {
 			log.Info("removing stale host link", "link", n)
 			netlink.LinkDel(l)
 		}

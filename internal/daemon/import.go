@@ -184,6 +184,8 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 		im, rep, err = d.importOpenVPN(req, stage, secretDir)
 	case "openconnect":
 		im, rep, err = d.importOpenConnect(req, stage, secretDir)
+	case "ikev2":
+		im, rep, err = d.importIKEv2(req, stage, secretDir)
 	default:
 		return nil, control.Errorf(control.ErrBadRequest, "unknown config kind %q", req.Kind)
 	}

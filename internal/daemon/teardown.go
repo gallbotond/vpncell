@@ -26,6 +26,7 @@ func Teardown(log *slog.Logger) error {
 	d := &Daemon{log: log, ctx: context.Background()}
 	d.cleanupOpenVPNUnits()
 	openconnect.CleanupUnits(log)
+	cleanupIKEv2(d)
 	names, _ := netns.List()
 	for _, n := range names {
 		netns.Do(n, func() error {

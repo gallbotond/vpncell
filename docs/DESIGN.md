@@ -908,7 +908,7 @@ after validation. What the protocols change, and how each case is handled:
   decodes the bytes; the pinned scripts are not edited. README states all of
   this.
 
-### 4.6 IPsec IKEv2 (design for #60 and #91, not built yet)
+### 4.6 IPsec IKEv2 (design for #60 and #91; IK2 built)
 
 Status: **approved** by the user on 2026-11-29 (IK0, #91), including
 the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
@@ -1079,9 +1079,8 @@ Environment=STRONGSWAN_CONF=/usr/lib/vpncell/strongswan.conf
 ExecStart=/usr/sbin/charon-systemd
 Restart=on-failure
 RestartSec=2s
-# ik-hook needs CAP_SYS_ADMIN for setns
+# ik-hook needs CAP_SYS_ADMIN for setns (no NoNewPrivileges: see below)
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_IPC_LOCK CAP_SYS_ADMIN
-NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/run/vpncell
 ProtectHome=yes
@@ -1094,6 +1093,16 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 ```
 
+- **No `NoNewPrivileges=yes`** (changed in IK2, #93, approved by the user
+  on 2026-12-06; the first version of this unit had it). charon drops its
+  own capabilities to `CAP_NET_ADMIN` right after start (`CapPrm`/`CapEff`/
+  `CapInh` 0x1000, measured), and with `NoNewPrivs` an `execve` cannot
+  regain what the parent dropped. The hook, charon's updown child, would
+  then lack `CAP_SYS_ADMIN` and could not `setns` into the profile
+  namespace ("vpnik3 is not in vpncell-…"). Without it, the hook runs as
+  root and gets the unit's bounding set back at exec. The bounding set
+  (four capabilities) stays the limit. The spike did not see this: its
+  charon ran without systemd.
 - The daemon starts it on demand (the first IKEv2 profile up) over D-Bus,
   as it does the OpenVPN units, and stops it when no IKEv2 profile is up.
   It is not part of `vpncelld.service`, so tunnels survive daemon
@@ -1216,6 +1225,15 @@ Options:
   entries of 4.6.5, and loads and initiates every IKEv2 profile that
   should be up. Until then the profile may keep working on the stale SAs,
   then fails closed when they expire.
+- **charon's start-up probe (found in IK2):** when charon starts, its
+  `kernel-netlink` plugin creates a transient `xfrmi-test-<pid>` link in
+  the host namespace to see whether XFRM interfaces work, brings it up and
+  deletes it. The link gets an `fe80::` address and route for a moment.
+  The daemon's host network watcher (§4.1) took that for a network change
+  and reconnected the OpenVPN and OpenConnect profiles at every IKEv2
+  start. The watcher now ignores IPv6 link-local addresses and `fe80::/64`
+  routes, which say nothing about how the host reaches a gateway
+  (`isLinkLocal6`).
 - **Host network change or resume:** MOBIKE (on by default) moves the
   IKE_SA to the new address; without MOBIKE support at the gateway, the
   daemon initiates again. IK4 verifies both.
@@ -1280,7 +1298,10 @@ in charon's and the daemon's memory only (IK6, after OC5).
    loopback to the strongSwan lab responder, like ocserv's forwarder in
    OC1. The relay changes the source address, so charon detects NAT and
    uses ESP in UDP; the IK2 test asserts `encap espinudp` on the SAs.
-   Raw ESP is covered later by the `free-vm` tests in IK4.
+   Raw ESP is covered later by the `free-vm` tests in IK4. As built
+   (IK2): the relay listens on UDP 500 and 4500 of `127.0.99.<index>` (one
+   address per responder, like the ocserv gateways) and sends from the
+   responder's "host side" namespace.
 
 ## 5. DNS per profile
 
@@ -1610,7 +1631,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # dtls          = true
 # reconnect_timeout = 300
 
-# [ikev2]                       # planned (§4.6), backend = "ikev2"
+# [ikev2]                       # §4.6 (IK2: pubkey only), backend = "ikev2"
 # server     = "vpn.example.com"
 # remote_id  = "vpn.example.com"
 # auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-tls" (IK3)
@@ -1752,7 +1773,7 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5
   `--dump-http-traffic` (they can print the cookie), `--external-browser`
   (vpncell chooses it).
 
-**IKEv2** (planned, §4.6; IK2 first) — vendors have no common client file
+**IKEv2** (§4.6; IK2 built: pubkey, IPv4, full tunnel) — vendors have no common client file
 (Windows uses PowerShell or phonebook entries, macOS `.mobileconfig`,
 strongSwan `swanctl.conf` with scripts), so vpncell takes its own small
 TOML file, with an allowlist like the others:

@@ -29,6 +29,16 @@ fi
 if [[ -f "$repo/packaging/systemd/vpncell-openconnect@.service" ]]; then
   sed -e "s|@DAEMON@|$dest/vpncelld|g" "$repo/packaging/systemd/vpncell-openconnect@.service" > "/run/systemd/system/vpncell-openconnect@.service"
 fi
+# IKEv2: vpncell's charon unit and its strongswan.conf (the .deb puts the
+# conf in /usr/lib/vpncell; the daemon is told where it is). charon-systemd
+# itself and its AppArmor include come with the package: a host whose
+# AppArmor confines charon-systemd needs the .deb for the IKEv2 tests.
+if [[ -f "$repo/packaging/systemd/vpncell-charon.service" ]]; then
+  install -m 0644 "$repo/packaging/strongswan.conf" "$dest/strongswan.conf"
+  sed -e "s|@CHARON_CONF@|$dest/strongswan.conf|g" "$repo/packaging/systemd/vpncell-charon.service" > /run/systemd/system/vpncell-charon.service
+  mkdir -p /run/systemd/system/vpncelld.service.d
+  printf '[Service]\nEnvironment=VPNCELL_CHARON_CONF=%s\n' "$dest/strongswan.conf" > /run/systemd/system/vpncelld.service.d/charon.conf
+fi
 # System-wide native messaging manifest (deb and tarball Firefox, and the snap
 # through the desktop portal). The .deb installs the same file.
 install -d -m 0755 /usr/lib/mozilla/native-messaging-hosts
