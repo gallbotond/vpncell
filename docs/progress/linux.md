@@ -552,7 +552,8 @@ passed before each run. Tests run against the installed package
   always denied, `login` only from the host; seven hand-made bad logins
   refused and the unit not started; wrong password gives a non-zero exit),
   `UpPrompts` (`up` and `run` ask on a terminal).
-- Full suite against 0.9.37 (with `free-vm`): FULLSUITE5.
+- Full suite against 0.9.37 (with `free-vm`): 83 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
 
 ## Issue run (2026-11-28)
 
