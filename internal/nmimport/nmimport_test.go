@@ -221,7 +221,7 @@ func TestFind(t *testing.T) {
 	if c, err := Find(cs, "u3"); err != nil || c.Kind != "wireguard" {
 		t.Errorf("by UUID: %v %v", c, err)
 	}
-	for name, want := range map[string]string{"dup": "give the UUID", "corp": "OpenVPN and WireGuard only", "nope": "no NetworkManager VPN connection"} {
+	for name, want := range map[string]string{"dup": "give the UUID", "corp": "OpenVPN, OpenConnect and WireGuard only", "nope": "no NetworkManager VPN connection"} {
 		if _, err := Find(cs, name); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", name, err)
 		}

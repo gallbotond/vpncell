@@ -1,6 +1,6 @@
 // Pure helpers for the popup's layout and the toolbar badge, so they can be
 // unit-tested.
-import { decideWithReason, RequestView, State } from "./decide.js";
+import { decideWithReason, LOGIN_NEEDED, RequestView, State } from "./decide.js";
 
 // The exit IP shows under the state pill, not in a column of its own (issue
 // #36): the daemon probes it only when the profile sets [status]
@@ -23,10 +23,13 @@ export const BADGE_UP = "#1d7d22";
 export const BADGE_WAIT = "#b26a00";
 export const BADGE_DOWN = "#6e6e6e";
 export const BADGE_BLOCKED = "#d70022";
+export const BADGE_LOGIN = "#0060df"; // a login is needed: act, not a failure
 
 // Why a mapped tab cannot connect, in a few words.
-export function blockedReason(reason: string): string {
+export function blockedReason(reason: string, command?: string): string {
   switch (reason) {
+    case "login-needed":
+      return command ? `login needed, run: ${command}` : "login needed";
     case "daemon-down":
       return "vpncelld is not reachable";
     case "unknown-profile":
@@ -44,10 +47,15 @@ export function blockedReason(reason: string): string {
 // The toolbar badge for one tab (issue #37), from its container's mapping:
 // direct tabs get none; a mapped tab gets the profile's initial, green when
 // the tunnel is up, amber while connecting, grey when down (it comes up on
-// use), and a red "!" when the tab is blocked (fail closed).
+// use), a blue "!" when a login is needed (the title has the command, OC7),
+// and a red "!" when the tab is blocked (fail closed).
 export function badgeFor(req: RequestView, st: State, now: number): Badge {
   const [, reason, profile] = decideWithReason(req, st, now);
   if (reason === "direct" || !profile) return { text: "", color: BADGE_DOWN, title: "" };
+  if (reason === "login-needed") {
+    const cmd = st.profiles[profile]?.login?.command;
+    return { text: "!", color: BADGE_LOGIN, title: `${profile}: ${blockedReason(reason, cmd)}` };
+  }
   if (reason !== "proxied") return { text: "!", color: BADGE_BLOCKED, title: `${profile}: blocked (${blockedReason(reason)})` };
   const state = st.profiles[profile]?.state ?? "";
   const initial = profile.charAt(0).toUpperCase();
@@ -111,4 +119,14 @@ export const CONTAINERS_NOTE = "Only Multi-Account Containers can be mapped. Def
 // blocked, never direct.
 export function headerView(daemonUp: boolean): { cls: "ok" | "bad"; text: string } {
   return daemonUp ? { cls: "ok", text: "vpncelld connected" } : { cls: "bad", text: "vpncelld not reachable — mapped containers are blocked" };
+}
+
+// The popup's pill: the state word, "login needed" for a profile that waits
+// for a login (OC7), "blocked" when a mapped container cannot connect.
+export function pillView(state: string, blocked: string | undefined): { cls: "up" | "down" | "connecting" | "login" | "bad"; text: string } {
+  if (state === LOGIN_NEEDED) return { cls: "login", text: "login needed" };
+  if (blocked) return { cls: "bad", text: "blocked" };
+  const word = state.split(":")[0];
+  const cls = word === "up" ? "up" : word === "down" ? "down" : word === "connecting" ? "connecting" : "bad";
+  return { cls, text: word };
 }

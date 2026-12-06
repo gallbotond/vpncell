@@ -802,8 +802,9 @@ new portable package.
 | OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` (the importer, the profile, `oc-exec`, the login, the hook); `sso` stays AnyConnect-only; see 4.5.12 | login phase against OpenConnect's fake servers (GlobalProtect, F5, Fortinet, Juniper `nc`), including GlobalProtect's portal → gateway step with the gateway in `allowed_hosts` (and refused without it); README says which vendors are tested end to end (AnyConnect only), which only through the login phase and which not at all (Pulse, Array) |
 | OC9 #90 | interop checks (Keycloak, ASAv if obtainable, a volunteer's real ASA/FTD, a load-balanced ASA/FTD that redirects the login), release notes | manual checklist |
 
-Until OC7, clients that do not know `login-needed` show it like a failure:
-the popup's state pill is red and the badge shows `!` (fail closed).
+Before OC7, clients that do not know `login-needed` show it like a failure:
+the popup's state pill is red and the badge shows `!` (fail closed). Since
+OC7 the extension knows it (9.2).
 
 #### 4.5.11 Decisions (approved by the user, 2026-11-29)
 
@@ -1501,6 +1502,17 @@ persistent background page**, as designed.
     `{type:"socks", host:"127.0.0.1", port:1, username:"-", password:"-", proxyDNS:true}`.
     Port 1 is privileged, so no local user can listen there, and connections
     are refused at once. Toolbar badge `!` and one notification per profile.
+  - mapped, profile in `login-needed` (OpenConnect `interactive`/`sso`,
+    OC7) → the same fail-closed proxy, with its own reason `login-needed`:
+    the namespace has no tunnel until a user runs `vpncell login`, so a
+    request through the profile's SOCKS port could only fail. The badge is
+    a blue `!` (a login is needed, not a fault) whose tooltip has the
+    daemon's `login_command` (`vpncell login <profile>`); the popup's card
+    shows a "login needed" state, why (`reason` of the `profile_changed`
+    event: `no-login`, `cookie-rejected`, `expired`; `status` has none), and
+    the command with a Copy button. The extension never runs it (a login
+    button is a separate design question). The notification names the
+    command too.
   - unmapped, default container, private window → `{type:"direct"}`
 - **Daemon restart grace:** if the native host loses the daemon, the
   extension keeps using the cached SOCKS details for up to 30 s (the
@@ -1740,6 +1752,39 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5
   converted at import, after the key is checked against the certificate,
   so openconnect never meets a passphrase prompt.)
 - `--login interactive|sso` stores no secret at all.
+- **`import --from-nm`** (OC7) for NetworkManager-openconnect connections
+  (`vpn.service-type` `org.freedesktop.NetworkManager.openconnect`; the
+  plugin need not be installed). Mapped from `vpn.data` (keys from the
+  plugin's `shared/nm-service-defines.h`): `gateway` (a host, `host:port`,
+  `host/path` or an `https://` URL; the path stays) → `--openconnect`;
+  `protocol` → `--protocol` (passed on; the importer applies its rules, §4.5.12); `disable_udp` → `--no-dtls`;
+  `usercert` and `userkey` (PEM or PKCS#12; a `file://` prefix is dropped)
+  → `--cert`/`--key` (read as root from paths the connection's owner chose:
+  the CLI prints each path, resolves symlinks and refuses anything inside
+  `/etc/vpncell`), and then `login = "certificate"`; without a
+  `usercert`, `login = "interactive"` (nothing secret is stored; `--login
+  sso` or `--password-file` override it). The login form's remembered
+  answers `form:<id>:username` and `form:<id>:group_list` → `--login-user`
+  and `--usergroup` (`main` first; else the only other form that has one).
+  These are in the connection's *secrets*, so the importer calls
+  `GetSecrets` and keeps only keys that match that pattern; the cookie,
+  the resolved gateway, `gwcert` and `stoken_string` are dropped on arrival
+  and never printed, stored or sent to the daemon. The password stays in
+  the user's keyring: **no secret is ever copied out of NetworkManager**.
+  The server pin is not in NetworkManager (`gwcert` is "not saved": it
+  differs for every login), so it comes from `--servercert` or trust on
+  first use, as for `--openconnect`. Command-line OpenConnect options win
+  over the connection's values. **Refused, with the reason**: Cisco Secure
+  Desktop (`enable_csd_trojan`, `csd_wrapper`), `proxy`, a software token
+  (`stoken_source` other than `disabled`, `stoken_string`), a machine
+  certificate (`mcacert`, `mcakey`, `mca_key_pass`), a `pkcs11:` cert or
+  key, `authtype cert` without a `usercert`, and any other key not listed
+  here. **Not carried over, listed**: `cacert` (pins only), `mtu`,
+  `prevent_invalid_cert`, `useragent`, `reported_os`, `key_pass`,
+  `pem_passphrase_fsid` (an encrypted key is refused by the certificate
+  check) and the plugin's cached login state (`xmlconfig`, `lasthost`,
+  `autoconnect`, `certsigs`). The golden tests use sanitized `vpn.data`
+  (`internal/nmimport/testdata/`).
 - **Never accepted** (no flag exists for them; `--from-nm` in OC7 rejects
   them with the reason): `--script`, `--script-tun`, `--csd-wrapper` and
   `--csd-user` (Cisco Secure Desktop / HostScan would run code downloaded

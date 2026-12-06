@@ -564,7 +564,7 @@ func cmdImport(args []string) error {
 		if len(pos) != 1 || *fromNM || *authFile != "" || *tlsAuth {
 			return fmt.Errorf("usage: sudo vpncell import NAME --openconnect URL [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U] [--password-file F] [--no-dtls] [--reconnect-timeout S] [--user u] [--group g] [--autostart a] [--replace]")
 		}
-	} else if oc.used() {
+	} else if oc.used() && !*fromNM {
 		return fmt.Errorf("--servercert, --login-user, --password-file and the other OpenConnect options need --openconnect URL")
 	} else if len(pos) != 2 {
 		return fmt.Errorf("usage: sudo vpncell import [--user u] [--group g] [--auth-file f] [--autostart a] [--replace] [--tls-auth] <name> <wg.conf|file.ovpn>\n       sudo vpncell import NAME --openconnect URL [options]\n       sudo vpncell import --from-nm [options] [<connection> <name>]")
@@ -577,7 +577,7 @@ func cmdImport(args []string) error {
 	case oc.url != "":
 		req, err = oc.build(pos[0])
 	case *fromNM:
-		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth)
+		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth, oc)
 	default:
 		req, err = buildImport(pos[0], pos[1], *authFile, *tlsAuth)
 	}

@@ -205,7 +205,7 @@ running with the old settings, and `journalctl -u vpncelld` shows the error.
 | `vpncell up <profile>` / `down [--force\|--kill] <profile>` | bring a profile up or down (for OpenVPN, `up` exits with 3 if the tunnel is not connected after its 20 s wait; see "When an OpenVPN profile does not connect") |
 | `vpncell shell <profile>` | your shell inside the profile |
 | `vpncell run [-t\|-T] <profile> -- <cmd>...` | one command inside the profile |
-| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager VPN connection; without arguments, list them (see "Importing from NetworkManager") |
+| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager OpenVPN, OpenConnect or WireGuard connection; without arguments, list them (see "Importing from NetworkManager") |
 | `sudo vpncell import [--user u] [--group g] [--replace] <name> <file>` | import a `wg-quick` or `.ovpn` config (`--replace`: new config, same settings; see "Updating a profile's config") |
 | `sudo vpncell remove [--force\|--kill] <profile>` | take a profile down and delete its profile file and `/etc/vpncell/secrets/<name>/` (see "Removing a profile") |
 | `sudo vpncell reload` | re-read `/etc/vpncell/profiles.d` |
@@ -337,7 +337,7 @@ names are resolved inside the profile (`proxyDNS`).
   Multi-Account Containers can be mapped. The next line says which tunnel the current tab uses ("This tab: Work → work
   (up)", or that it connects directly); that container's row comes first
   and is highlighted. Then two sections. **Profiles**: one card per profile with its state (up,
-  connecting, down, failed or blocked), why it is not connected, what it
+  connecting, down, login needed, failed or blocked), why it is not connected, what it
   reaches, its Up/Down button and the containers that use it; the exit IP
   shows under the state if the profile sets `[status] exit_ip_url`
   (otherwise the state's tooltip says so). **Containers**: each container
@@ -345,9 +345,21 @@ names are resolved inside the profile (`proxyDNS`).
   theme.
 - The **toolbar badge** shows the current tab's tunnel: none for a direct
   tab, the profile's initial in green (up), amber (connecting) or grey
-  (down; it comes up when the tab connects), and a red `!` when the tab is
-  blocked (daemon not reachable, profile unknown, down with `autostart =
-  "manual"`, or failed). Its tooltip names the profile and state.
+  (down; it comes up when the tab connects), a blue `!` when the profile
+  needs a login (see below), and a red `!` when the tab is blocked (daemon
+  not reachable, profile unknown, down with `autostart = "manual"`, or
+  failed). Its tooltip names the profile and state.
+- **Login needed (OpenConnect `interactive` and `sso` profiles):** the
+  profile's card shows a blue "login needed" state, why (no login yet, the
+  login expired, the gateway ended it), and the exact command to run in a
+  terminal, with a Copy button: `vpncell login corp`. The badge on a tab of
+  a mapped container is a blue `!` and its tooltip has the same command. The
+  popup follows the daemon's `profile_changed` events, so it shows the
+  profile as up a moment after you log in. The tabs stay blocked (never
+  direct) until then. The popup has no login button: `vpncell login` runs
+  `openconnect` as you in a terminal (it asks for your password and code,
+  or opens your browser), and a button that starts that is a separate
+  design question.
 - **Only Multi-Account Containers can be mapped.** Default tabs and private
   windows always connect directly. Containers made by other extensions (for
   example Temporary Containers) get a new ID each time, so they are never
@@ -355,8 +367,8 @@ names are resolved inside the profile (`proxyDNS`).
   renaming keeps it (mappings are keyed by `cookieStoreId` and stored in
   `storage.local`, never synced).
 - **Fail closed:** if a mapped container's profile is unknown, down with
-  `autostart = "manual"`, or the daemon has been unreachable for more than
-  30 s, its requests get a proxy on `127.0.0.1:1` that always fails, the
+  `autostart = "manual"`, needs a login, or the daemon has been
+  unreachable for more than 30 s, its requests get a proxy on `127.0.0.1:1` that always fails, the
   toolbar icon shows a red "!" and a notification names the profile. They
   never go direct. During the first 30 s of a daemon restart the cached
   proxy details stay in use (the SOCKS ports stay bound, so connections
@@ -466,14 +478,44 @@ key by key, copies the files it uses root-only into
 same allowlist and report. The other `import` options work as usual
 (`--user`, `--group`, `--autostart`, `--replace`, `--auth-file`).
 
-- **OpenVPN** and **WireGuard** connections are supported. `tap`,
-  proxies, static-key mode, PKCS#11 and settings vpncell does not know
-  make the import fail with the reason; import an `.ovpn` file then.
+- **OpenVPN**, **OpenConnect** and **WireGuard** connections are supported.
+  For OpenVPN, `tap`, proxies, static-key mode, PKCS#11 and settings
+  vpncell does not know make the import fail with the reason; import an
+  `.ovpn` file then.
 - **Secrets:** a password or WireGuard private key that NetworkManager
   stores in the connection is read from it. One kept in a user's keyring
   (or asked for each time) cannot be read by root: give the OpenVPN
   username and password with `--auth-file`; for WireGuard, import a
   wg-quick file.
+- **OpenConnect (NetworkManager-openconnect):** the gateway (with its
+  path), `protocol`, the user name and group the login form remembered,
+  `disable_udp` (as `--no-dtls`) and a client certificate (`usercert`,
+  `userkey`: PEM or PKCS#12 without a passphrase) are imported. **No secret
+  is copied**, and none is read except the form's user name and group: not
+  the keyring password, not the connection's session cookie, not a token
+  seed. A connection with a client certificate becomes a `certificate`
+  profile; one without becomes `--login interactive` (you type the password
+  and code with `vpncell login NAME`; for single sign-on pass `--login
+  sso`). NetworkManager does not keep the gateway's certificate, so the pin
+  comes from `--servercert` or from the certificate the gateway shows when
+  you confirm it, as for `--openconnect`. `--login`, `--login-user`,
+  `--usergroup`, `--servercert`, `--allow-host`, `--password-file`,
+  `--protocol`, `--no-dtls`, `--reconnect-timeout` and `--cert`/`--key`
+  given on the command line win over the connection. `import` runs as root
+  and reads the certificate and key from the paths in the connection, which
+  its owner chose: it prints each path before it reads it and refuses a path
+  inside `/etc/vpncell`. Everything else is checked before the question about
+  the gateway's certificate.
+  **Refused, with the reason:** Cisco Secure Desktop / HostScan
+  (`enable_csd_trojan`, `csd_wrapper`: code downloaded from the gateway), a
+  proxy, a software token (`stoken_source`), a machine certificate, a
+  PKCS#11 key, and settings vpncell does not know. **Not carried over,
+  listed in the output:** the CA file (vpncell trusts only the pin), MTU,
+  user agent, reported OS, `prevent_invalid_cert`, and key passphrase
+  settings. The connection's `protocol` (`anyconnect`, `gp`, `pulse`, `nc`,
+  `f5`, `fortinet`, `array`) is passed on; the import applies the same
+  rules as `--protocol` (see "OpenConnect profiles", for example `--login
+  sso` works only with `anyconnect`).
 - `nmcli connection export` is not used: it drops settings such as
   `auth`.
 

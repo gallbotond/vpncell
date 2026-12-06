@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -60,7 +61,7 @@ func listNM() error {
 		}
 	}
 	if len(ok) == 0 {
-		fmt.Println("no NetworkManager OpenVPN or WireGuard connections")
+		fmt.Println("no NetworkManager OpenVPN, OpenConnect or WireGuard connections")
 	} else {
 		fmt.Println("NetworkManager connections you can import (sudo vpncell import --from-nm <connection> <name>):")
 		for _, c := range ok {
@@ -83,7 +84,7 @@ func safe(s string) string {
 
 // buildImportNM builds the import request for NetworkManager connection
 // conn as profile name.
-func buildImportNM(name, connName, authFile string, tlsAuth bool) (*control.ImportRequest, error) {
+func buildImportNM(name, connName, authFile string, tlsAuth bool, oc *ocFlags) (*control.ImportRequest, error) {
 	if tlsAuth {
 		return nil, fmt.Errorf("--tls-auth is for config files; a NetworkManager connection already says whether it uses tls-auth or tls-crypt")
 	}
@@ -105,6 +106,15 @@ func buildImportNM(name, connName, authFile string, tlsAuth bool) (*control.Impo
 	if err != nil {
 		return nil, err
 	}
+	if r.Kind == "openconnect" {
+		if authFile != "" {
+			return nil, fmt.Errorf("--auth-file is for OpenVPN; for an OpenConnect connection use --password-file")
+		}
+		return buildImportNMOpenConnect(name, c, r, oc)
+	}
+	if oc.used() {
+		return nil, fmt.Errorf("--servercert, --login-user and the other OpenConnect options apply to NetworkManager OpenConnect connections only; %q is %s", safe(c.ID), c.Kind)
+	}
 	if r.NeedsAuth && authFile == "" {
 		return nil, fmt.Errorf("NetworkManager connection %q needs a username and password, and %s; pass --auth-file FILE (two lines: username, password)", safe(c.ID), r.AuthWhy)
 	}
@@ -125,5 +135,50 @@ func buildImportNM(name, connName, authFile string, tlsAuth bool) (*control.Impo
 		req.AuthFile = r.Auth
 	}
 	fmt.Fprintf(os.Stdout, "read NetworkManager connection %q (%s)\n", safe(c.ID), r.Summary)
+	return req, nil
+}
+
+// buildImportNMOpenConnect imports a NetworkManager-openconnect connection:
+// the gateway, protocol, user group and user name, DTLS, and the client
+// certificate files; the server certificate pin comes from `--servercert`
+// or from the certificate the gateway shows (trust on first use), as for
+// `--openconnect`. No secret is read from NetworkManager: the profile logs
+// in with `vpncell login` (or a certificate, or a --password-file you give).
+func buildImportNMOpenConnect(name string, c nmimport.Connection, r *nmimport.Result, oc *ocFlags) (*control.ImportRequest, error) {
+	nm := r.OpenConnect
+	o := oc.withNM(nm)
+	// The files are read as root from paths an unprivileged user chose in
+	// their own connection: say which, and never read vpncell's own.
+	for _, f := range []string{o.cert, o.key} {
+		if f == "" {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(f); err == nil {
+			f = real
+		}
+		if f == "/etc/vpncell" || strings.HasPrefix(f, "/etc/vpncell/") {
+			return nil, fmt.Errorf("NetworkManager connection %q names %s, which is inside /etc/vpncell; refusing to read it", safe(c.ID), safe(f))
+		}
+	}
+	fmt.Fprintf(os.Stdout, "read NetworkManager connection %q (%s)\n", safe(c.ID), r.Summary)
+	for _, f := range []string{o.cert, o.key} {
+		if f != "" {
+			fmt.Printf("  reading %s\n", safe(f))
+		}
+	}
+	req, err := o.build(name)
+	if err != nil {
+		return nil, fmt.Errorf("NetworkManager connection %q: %w", safe(c.ID), err)
+	}
+	if len(nm.NotCarried) > 0 {
+		fmt.Println("not carried over from NetworkManager:")
+		for _, n := range nm.NotCarried {
+			fmt.Println("  " + n)
+		}
+	}
+	if o.login == "interactive" {
+		fmt.Println("no password was copied from NetworkManager; you sign in with `vpncell login " + name + "`." +
+			" If the gateway uses single sign-on, import again with --replace --login sso.")
+	}
 	return req, nil
 }
