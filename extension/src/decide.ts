@@ -10,12 +10,61 @@ export interface SocksDetails {
 }
 
 export interface ProfileView {
-  state: string; // down | connecting | up | failed: ...
+  state: string; // down | connecting | up | login-needed | failed: ...
   autostart: string; // boot | on-use | manual
   socks?: SocksDetails;
   exitIP?: string;
   problem?: TunnelProblem;
   reach?: ReachView;
+  login?: LoginView;
+}
+
+// OpenConnect interactive/sso profiles in state "login-needed" (DESIGN.md
+// §4.5.5, §11, OC7): the command that logs in, from `status` login_command,
+// and why, from the profile_changed event's reason (no-login,
+// cookie-rejected, expired; `status` does not carry it).
+export const LOGIN_NEEDED = "login-needed";
+
+export interface LoginView {
+  command: string; // e.g. "vpncell login work"
+  reason?: string;
+}
+
+// A profile name the daemon accepts is safe to show in a command; anything
+// else is not made into one.
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// The command for a profile name, only for a plain name.
+export function loginCommandFor(name: unknown): string | undefined {
+  return typeof name === "string" && SAFE_NAME.test(name) ? `vpncell login ${name}` : undefined;
+}
+
+// The login view for a status entry; `old` is the profile's previous view,
+// whose event reason is kept while the state stays login-needed.
+export function loginFromStatus(s: any, old?: LoginView): LoginView | undefined {
+  if (!s || s.state !== LOGIN_NEEDED) return undefined;
+  let command = typeof s.login_command === "string" ? s.login_command.trim() : "";
+  // An older or odd daemon: the command is fixed by the design.
+  if (!command) command = loginCommandFor(s.name) ?? "";
+  if (!command) return undefined;
+  return { command, reason: old?.reason };
+}
+
+// The reason from a profile_changed event, kept for the popup.
+export function loginReasonFromEvent(ev: { state?: string; reason?: string }): string | undefined {
+  return ev.state === LOGIN_NEEDED && typeof ev.reason === "string" && ev.reason ? ev.reason : undefined;
+}
+
+// One line saying why a login is needed.
+export function loginWhy(reason: string | undefined): string {
+  switch (reason) {
+    case "expired":
+      return "The login has expired.";
+    case "cookie-rejected":
+      return "The gateway ended the login.";
+    default:
+      return "A login is needed before this profile can connect.";
+  }
 }
 
 // What a profile reaches through its tunnel (issue #15).
@@ -152,7 +201,7 @@ export function isMappableContainer(id: string | undefined): boolean {
   return !!id && id.startsWith("firefox-container-");
 }
 
-export type Reason = "direct" | "proxied" | "not-ready" | "unknown-profile" | "daemon-down" | "no-credentials" | "profile-down";
+export type Reason = "direct" | "proxied" | "not-ready" | "unknown-profile" | "daemon-down" | "no-credentials" | "profile-down" | "login-needed";
 
 export function decideWithReason(req: RequestView, st: State, now: number): [ProxyResult, Reason, string?] {
   // Private windows and default tabs always connect directly.
@@ -167,6 +216,10 @@ export function decideWithReason(req: RequestView, st: State, now: number): [Pro
   if (!p) return [FAIL_CLOSED, "unknown-profile", profile];
   if (!st.daemonUp && now - st.daemonDownSince > DAEMON_GRACE_MS) return [FAIL_CLOSED, "daemon-down", profile];
   if (!p.socks) return [FAIL_CLOSED, "no-credentials", profile];
+  // OpenConnect: nothing can connect until the user logs in (the namespace
+  // has no tunnel, so the proxy would only fail). Fail closed here, so the
+  // badge and popup say what to do.
+  if (p.state === LOGIN_NEEDED) return [FAIL_CLOSED, "login-needed", profile];
   if (p.state === "down" && p.autostart === "manual") return [FAIL_CLOSED, "profile-down", profile];
   return [
     {

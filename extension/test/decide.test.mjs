@@ -120,3 +120,42 @@ test("reach notes from status (issue #15)", async () => {
   assert.equal(describeReach(reachFromStatus({ state: "up", reaches: "all IPv4; all IPv6", routes_source: "allowed-ips" })), null);
   assert.equal(reachFromStatus({ state: "down", no_dns: true }), undefined);
 });
+
+test("login-needed fails closed with its own reason (OC7)", () => {
+  const st = base();
+  st.profiles.work = { state: "login-needed", autostart: "on-use", socks, login: { command: "vpncell login work" } };
+  const [r, reason, profile] = decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now);
+  assert.deepEqual(r, FAIL_CLOSED);
+  assert.equal(reason, "login-needed");
+  assert.equal(profile, "work");
+  // Back to up: proxied again.
+  st.profiles.work.state = "up";
+  assert.equal(decide({ cookieStoreId: "firefox-container-1" }, st, now).type, "socks");
+});
+
+test("login view from status and events (OC7)", async () => {
+  const { loginFromStatus, loginReasonFromEvent, loginWhy } = await import("../build/decide.js");
+  // The command is the daemon's, verbatim.
+  assert.deepEqual(loginFromStatus({ name: "corp", state: "login-needed", login_command: "vpncell login corp" }), { command: "vpncell login corp", reason: undefined });
+  // The event's reason survives the status refresh while login is needed.
+  assert.deepEqual(loginFromStatus({ name: "corp", state: "login-needed", login_command: "vpncell login corp" }, { command: "x", reason: "expired" }), { command: "vpncell login corp", reason: "expired" });
+  // Other states have no login view; a stale reason is dropped.
+  assert.equal(loginFromStatus({ name: "corp", state: "up" }, { command: "x", reason: "expired" }), undefined);
+  assert.equal(loginFromStatus({ name: "corp", state: "connecting" }), undefined);
+  assert.equal(loginFromStatus(undefined), undefined);
+  // No login_command (older daemon): the fixed command for a plain name; never for an odd one.
+  assert.equal(loginFromStatus({ name: "corp", state: "login-needed" }).command, "vpncell login corp");
+  assert.equal(loginFromStatus({ name: "a b; rm -rf /", state: "login-needed" }), undefined);
+  const { loginCommandFor } = await import("../build/decide.js");
+  assert.equal(loginCommandFor("corp-1.x"), "vpncell login corp-1.x");
+  assert.equal(loginCommandFor("-rf"), undefined);
+  assert.equal(loginCommandFor("a b"), undefined);
+  assert.equal(loginCommandFor(undefined), undefined);
+  assert.equal(loginReasonFromEvent({ state: "login-needed", reason: "cookie-rejected" }), "cookie-rejected");
+  assert.equal(loginReasonFromEvent({ state: "up", reason: "expired" }), undefined);
+  assert.equal(loginReasonFromEvent({ state: "login-needed" }), undefined);
+  assert.match(loginWhy("expired"), /expired/);
+  assert.match(loginWhy("cookie-rejected"), /ended/);
+  assert.match(loginWhy("no-login"), /needed/);
+  assert.match(loginWhy(undefined), /needed/);
+});

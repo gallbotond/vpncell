@@ -1,0 +1,14 @@
+login: certificate
+cert: "/home/user/.cert/nm-openconnect/example-cert.pem" key: "/home/user/.cert/nm-openconnect/example-key.pem"
+kept:
+  gateway https://vpn.example.com:8443
+  protocol anyconnect
+  server certificate pin-sha256:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  login certificate
+  client certificate CN=test-client (valid until 2099-01-01; key stored root-only)
+  DTLS off (TLS only)
+not carried over:
+  cacert: CA file (vpncell trusts only the gateway's pin, which you confirm or give with --servercert)
+  mtu: MTU (the tunnel's MTU comes from the gateway)
+  prevent_invalid_cert: refuse invalid certificates (vpncell always checks the pin)
+  reported_os: reported operating system
