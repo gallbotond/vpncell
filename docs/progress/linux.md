@@ -5,10 +5,14 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
-**OpenConnect layers OC2–OC6 (2026-11-30 to 2026-12-06).** OC2–OC5
-(#83–#86, PRs #122, #123, #130, #131) are merged; OC6 (#87, SSO) is in
-[#132](https://github.com/gallbotond/vpncell/pull/132). See "New backends, layer 2 and up". Next: OC7 (#88) and the IKEv2
-layers (IK2 #93 can start: its lab decision is DESIGN.md 4.6.10 item 6).
+**OpenConnect layers OC2–OC6 done (2026-11-30 to 2026-12-06).** All five
+are merged (PRs #122, #123, #130, #131, #132; issues #83–#87 closed): the
+password-file walking skeleton, IPv6 and certificates, robustness and the
+real IPv6 path to `free-vm`, the terminal login with `login-needed`, and the
+SSO login. Package 0.9.39 is installed. See "New backends, layer 2 and up"
+and "Open items for the user" (14–19). Next: OC7 (#88), OC8 (#89), OC9
+(#90), and the IKEv2 layers (IK2 #93 can start: its lab decision is
+DESIGN.md 4.6.10 item 6).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -1099,6 +1103,50 @@ have the ping fix; new ones do.
     the OpenConnect import test, never a real secret. The branch was
     rewritten before the merge (the test now generates it at runtime), so
     it is not in `main`; please mark the incident as a false positive.
+14. **Test VM changes for OC4 (2026-12-06), please review** (README "Test
+    VM changes" 5–7): an ocserv container on `free-vm` (`/opt/vpn-lab/docker-compose.ocserv.yml`
+    next to the unchanged compose file; remove it with
+    `test/scripts/vm-ocserv-setup.sh remove`); the GCP firewall rule
+    `allow-vpn-lab-ocserv-v6` (tcp and udp 443 from `::/0`, which you
+    approved; delete it with `gcloud compute firewall-rules delete`); and
+    separate wg-easy clients per machine, `vpncell-test-linux` for this host,
+    `vpncell-test-win11` for the Windows track (the shared `vpncell-test`
+    is unused now and can be deleted in the wg-easy UI).
+15. **Two machines on one VPN identity lock each other out.** A WireGuard
+    server accepts a handshake only with a newer timestamp than the last
+    one from that key, and OpenVPN keeps one connection per certificate.
+    The Windows track's script copied this host's `vm-wg.conf`, so both
+    machines used one key; that is fixed for WireGuard (PR #129 uses its
+    own client). **`vm-ovpn.ovpn` is still one certificate for both
+    machines:** run `vm-ovpn` tests from only one at a time, or create an
+    own openvpn-ui client for `lab-win11` (its script uses
+    `vm-ovpn-win11.ovpn` if that file exists).
+16. **The lab's Dex is built with a one-line patch** (`typ: JWT` in ID token
+    headers): ocserv 1.6.0 refuses Dex's tokens without it, so the design's
+    Dex + ocserv pairing could not log in as built. Only the lab is
+    affected (`test/scripts/lab-setup.sh`; `--check` verifies it).
+    Keycloak (OC9) sends `typ: JWT`. Newer ocserv or Dex releases may make
+    the patch unnecessary: check when `lab-setup.sh` moves versions.
+17. **SSO: the login URL from the gateway reaches the browser unfiltered**
+    (DESIGN.md §4.5.8). The gateway is pinned and chosen by the user, so
+    this needs a hostile gateway; a small wrapper that only passes
+    `http(s)://` URLs and ends option parsing would remove it. Not built;
+    your call. SSO also needs the IPv6 loopback (`[::1]`, openconnect's
+    callback address) and port 29786 (one SSO login at a time).
+18. **The shared integration harness needs more tools since OC2:** ocserv,
+    openconnect, openssl and oathtool on the test host, and, for the VM
+    tests, `/var/lib/vpncell-test/vm/vm-oc.env` (made by
+    `test/scripts/vm-ocserv-setup.sh`). `VPNCELL_TEST_OC=0` turns the
+    OpenConnect lab off (for the WSL2 distro). The package numbers:
+    the Windows track also built a `0.9.29`; this track continued with
+    0.9.30–0.9.39 (different builds, different machines).
+19. **Test hygiene found on the way:** after an interrupted `make itest`,
+    lab `openvpn` processes under `/run/vpncell-lab/servers` (test
+    processes) can stay and print "read from TUN/TAP" without end (one
+    log reached 1 GB): kill them and run `bin/vpncell-lab -cleanup`. Do not
+    use `pkill -f` with a pattern that is in your own command line. I
+    stopped my own `make itest` run once to free the VM for the Windows
+    session (their request); no profile of yours was touched at any time.
 
 ## Final report
 
