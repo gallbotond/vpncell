@@ -328,6 +328,9 @@ func (b *Backend) Status(ctx context.Context, p *profile.Profile, ifname string)
 			}
 			st.RxBytes += uint64(peer.ReceiveBytes)
 			st.TxBytes += uint64(peer.TransmitBytes)
+			if peer.Endpoint != nil {
+				st.Endpoints = append(st.Endpoints, peer.Endpoint.AddrPort())
+			}
 			for _, a := range peer.AllowedIPs {
 				if pf, ok := ipnetToPrefix(&a); ok {
 					st.Routes = append(st.Routes, pf.Masked())

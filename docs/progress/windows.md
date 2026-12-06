@@ -7,14 +7,24 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W1 (#111) is done: the unchanged `0.9.29`
-`.deb` runs inside the `Ubuntu-26.04` distro on `lab-win11` in mirrored
-mode, and `test/lab/win11/itest.sh` runs the integration suite there.
-Result: 53 pass, 13 fail, 1 skip (package lifecycle, by design). Kernel
-WireGuard and OpenVPN profiles against `free-vm` come up through `vpncell
-up`, confined shells reach `free-vm`'s whoami, and SOCKS works. Each
-failure has a layer (table below). Next: W2 (#112), WSL detection and
-daemon behaviour.
+**Current step (2026-12-06):** W2 (#112) is done. On WSL2 the daemon
+logs the networking mode, checks that `wireguard` and `tun` are
+available (without loading anything), treats a wall-clock jump as a
+resume, and `vpncell status` shows the mode and warns about endpoints
+that cannot work in it (IPv6 in NAT mode, loopback in mirrored mode).
+`import --from-nm` says plainly that there is no NetworkManager. Plain
+Ubuntu is unchanged. Next: W3 (#113) and W4 (#114), then W5 (#115).
+
+After W2 (mirrored mode, `0.9.41`, 2026-12-06): 71 pass, 11 fail, 6 skip.
+
+| Test(s) | Result | Layer |
+|---|---|---|
+| `TestImportFromNM*` (2), `TestNMActiveConnectionsReadable`, `TestNMIdentityInactiveNoWarning` | skip: no NetworkManager in the distro; `TestNMAbsentOnWSL` passes instead | W2, done |
+| `TestLabStrongSwan` | skip: no `CONFIG_XFRM_INTERFACE` (DESIGN.md §17.6.1) | W2, done |
+| `TestBrowser*` (7) | fail: snap Firefox, no desktop portal in the distro | W7 #117 decides whether Linux Firefox in WSL is supported; DESIGN.md §17.4 says WSLg Firefox "also works" |
+| `TestDNSIsolationShell` | fail: host-side check only (`/mnt/wsl/resolv.conf`) | W4 #114 |
+| `TestOpenConnectSSO`, `TestOpenConnectSSOPort`, `TestOpenConnectSSOExpiry` | fail: the distro lacks the `test/scripts/lab-setup.sh` lab (ocserv 1.6.0, Dex) | test harness: `itest-distro.sh` does not run `lab-setup.sh` yet |
+| `TestVMSocks/vm-ovpn`, `TestVMOpenVPNConfigAsDownloaded`, `TestSocksDaemonRestart/oc+wireguard` | failed in the full run, pass on a rerun. The OpenVPN ones: the dev host's `vm-ovpn` test profile was still up with the shared certificate; take it down first (`lab-win11` has no OpenVPN certificate of its own). The SOCKS one: 1 of 65 requests failed across daemon restarts | harness note; the restart failure is intermittent on Linux too |
 
 W1 baseline (mirrored mode, `0.9.29`, 2026-12-06):
 
@@ -41,3 +51,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #111 (W1 baseline) | `feat/win-w1-baseline` | [#128](https://github.com/gallbotond/vpncell/pull/128) | suite runs in the distro (`test/lab/win11/itest.sh`); 53 pass, 13 fail (W2/W4), 1 skip |
 | #111 follow-up | `fix/win-itest-own-wg-client` | [#129](https://github.com/gallbotond/vpncell/pull/129) | `itest.sh` uses lab-win11's own free-vm WireGuard client `vpncell-test-win11` |
 | review follow-up (#107, #109, #128) | `fix/win-review-findings` | [#140](https://github.com/gallbotond/vpncell/pull/140) | `wsl.sh` sends scripts on stdin, not argv; `lab-setup.ps1` sets key-only sshd; spike docs say IPv6 endpoint only, IPv4 check open |
+| #112 (W2) | `feat/win-w2-wsl-detection` | [#143](https://github.com/gallbotond/vpncell/pull/143) | WSL detection, networking mode, module check, clock-jump resume, status warnings, NM/IKEv2 handling on WSL; `itest.sh` sends `vm-oc.env` |

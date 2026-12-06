@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/conflict"
 	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/platform"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -73,10 +75,44 @@ func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
 	})
 }
 
+func nmRunning() (bool, string) {
+	out, err := run("", "nmcli", "-t", "-f", "RUNNING", "general")
+	return err == nil && strings.TrimSpace(out) == "running", fmt.Sprintf("%v %s", err, out)
+}
+
 func requireNM(t *testing.T) {
 	t.Helper()
-	if out, err := run("", "nmcli", "-t", "-f", "RUNNING", "general"); err != nil || strings.TrimSpace(out) != "running" {
-		t.Fatalf("NetworkManager is not running: %v %s", err, out)
+	ok, detail := nmRunning()
+	if ok {
+		return
+	}
+	if platform.WSL() {
+		// DESIGN.md §17.4 item 4: no NetworkManager in a WSL2 distro.
+		// TestNMAbsentOnWSL checks what vpncell does there instead.
+		t.Skip("WSL2 distro without NetworkManager (DESIGN.md §17.4 item 4); TestNMAbsentOnWSL covers this host")
+	}
+	t.Fatalf("NetworkManager is not running: %s", detail)
+}
+
+// DESIGN.md §17.4 item 4 (W2, #112): in a WSL2 distro without
+// NetworkManager, `import --from-nm` says so plainly, and the identity
+// check stays quiet.
+func TestNMAbsentOnWSL(t *testing.T) {
+	if !platform.WSL() {
+		t.Skip("not a WSL2 distro; the NetworkManager tests run against the real NetworkManager here")
+	}
+	if ok, _ := nmRunning(); ok {
+		t.Skip("NetworkManager runs in this WSL2 distro; the NetworkManager tests run against it")
+	}
+	r := root(t, "import", "--from-nm")
+	if r.code == 0 || !strings.Contains(r.stderr, "NetworkManager is not running") || !strings.Contains(r.stderr, "WSL2") {
+		t.Fatalf("import --from-nm without NetworkManager: %v", r)
+	}
+	const p = "t-ovpn1"
+	root(t, "down", "--kill", p)
+	r = root(t, "up", p)
+	if r.code != 0 || strings.Contains(r.stdout+r.stderr, "warning:") {
+		t.Fatalf("up: %v", r)
 	}
 }
 

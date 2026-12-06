@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/control"
 	"github.com/gallbotond/vpncell/internal/nmimport"
+	"github.com/gallbotond/vpncell/internal/platform"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -22,6 +24,17 @@ func nmConnect() (*dbus.Conn, context.Context, context.CancelFunc, error) {
 	if err != nil {
 		cancel()
 		return nil, nil, nil, fmt.Errorf("NetworkManager: %w", err)
+	}
+	var running bool
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0,
+		"org.freedesktop.NetworkManager").Store(&running); err == nil && !running {
+		conn.Close()
+		cancel()
+		msg := "NetworkManager is not running, so there is nothing to import from; import the .ovpn or wg-quick file instead"
+		if platform.WSL() {
+			msg += " (a WSL2 distro has no NetworkManager)"
+		}
+		return nil, nil, nil, errors.New(msg)
 	}
 	return conn, ctx, cancel, nil
 }

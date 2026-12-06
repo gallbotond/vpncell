@@ -10,6 +10,7 @@ import (
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/control"
 	"github.com/gallbotond/vpncell/internal/importer"
+	"github.com/gallbotond/vpncell/internal/platform"
 )
 
 func runGetent(uid string) (string, error) {
@@ -152,6 +153,11 @@ func cmdFirefoxSetup(args []string) error {
 		return err
 	}
 	fmt.Println("wrote", path)
-	fmt.Println("note: the snap Firefox does not read ~/.mozilla; it uses the system-wide manifest in " + brand.SystemNMHDir + " through the desktop portal.")
+	if platform.WSL() {
+		// DESIGN.md §17.4 item 4: no desktop portal in a WSL2 distro.
+		fmt.Println("note: this is a WSL2 distro. The snap Firefox here cannot start vpncell-native: there is no desktop portal. Windows Firefox support is planned (DESIGN.md §17.4).")
+	} else {
+		fmt.Println("note: the snap Firefox does not read ~/.mozilla; it uses the system-wide manifest in " + brand.SystemNMHDir + " through the desktop portal.")
+	}
 	return nil
 }

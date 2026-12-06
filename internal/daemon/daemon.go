@@ -55,6 +55,8 @@ type Daemon struct {
 	socks    *socksManager
 	// logins: OpenConnect cookies of logins users ran (memory only).
 	logins loginStore
+	// wsl: WSL2 facts (DESIGN.md §17.4); zero on plain Ubuntu.
+	wsl wslInfo
 }
 
 // extension lets later build steps hook into the daemon lifecycle without
@@ -163,6 +165,7 @@ func Run(ctx context.Context, opt Options) error {
 	os.Chmod(filepath.Join(brand.RunDir, "state"), 0o700)
 	os.Chmod(filepath.Join(brand.RunDir, "sessions"), 0o700)
 
+	d.initWSL()
 	d.loadProfiles()
 	if _, err := os.Stat(bootedMarker()); err != nil {
 		d.log.Info("first start since boot: removing leftovers")

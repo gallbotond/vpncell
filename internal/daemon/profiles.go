@@ -75,6 +75,10 @@ func (d *Daemon) upLocked(p *profile.Profile, rt *rtProfile) error {
 		// own cookie and was handled above.
 		return d.upNeedsLogin(p, rt, ifn)
 	}
+	if err := d.wslModuleError(p); err != nil {
+		d.setState(p.Name, rt, "failed: "+err.Error(), err.Error())
+		return err
+	}
 	d.setState(p.Name, rt, backend.StateConnecting, "")
 	if _, err := netns.Create(p.Name); err != nil {
 		d.setState(p.Name, rt, "failed: "+err.Error(), err.Error())
@@ -386,6 +390,12 @@ func (d *Daemon) watchHostNetwork() {
 	go keepSubscribed(d.ctx, d.log, "address", watchAddrs(d.log, notify))
 	go keepSubscribed(d.ctx, d.log, "route", watchRoutes(d.log, notify))
 	go d.watchSleep(notify)
+	if d.wsl.on {
+		go watchClockJump(d.ctx, func(jump time.Duration) {
+			d.log.Info("wall clock jumped; treating it as a resume (WSL2)", "jump", jump.Round(time.Second))
+			notify()
+		})
+	}
 	for {
 		select {
 		case <-d.ctx.Done():
