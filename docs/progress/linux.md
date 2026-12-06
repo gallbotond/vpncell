@@ -360,7 +360,7 @@ passed before each run. Tests run against the installed package
 | #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
 | #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
-| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.38, full suite pass | `feat/oc6-openconnect-sso` | PR_OC6 | open |
+| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | PR_OC6 | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -557,7 +557,7 @@ passed before each run. Tests run against the installed package
 - Full suite against 0.9.37 (with `free-vm`): 83 passed, 1 skipped
   (`TestPackageUpgradeAndRemove`), 0 failed.
 
-### #87 OC6 (package 0.9.38)
+### #87 OC6 (package 0.9.39)
 
 - `login = "sso"` (`--login sso`): `vpncell login NAME` runs `openconnect
   --authenticate --external-browser CMD` as the user; the daemon side is
@@ -597,7 +597,17 @@ passed before each run. Tests run against the installed package
   second login fails with the message; the first is undisturbed), and
   `SSOExpiry` (ocserv `session-timeout` 25 s: `login_expires`, then
   `login-needed`, fail-closed; a new login brings it back).
-- Full suite against 0.9.38 (with `free-vm`): FULLSUITE6.
+- Review (fresh subagent), fixed on the branch: openconnect starts the
+  browser with `posix_spawn` (no `PATH` search), so `VPNCELL_BROWSER=firefox`
+  hung the login: names are resolved by the CLI and an unusable value falls
+  back to `xdg-open` with a warning; a login nobody completes held port
+  29786: it is now bounded (10 minutes), cancelled by SIGTERM/SIGHUP and
+  ended with the CLI; lab and test hardening (see the commit). Open, in
+  DESIGN.md §4.5.8: the URL from the gateway reaches the browser unfiltered.
+- Full suite against 0.9.38 (with `free-vm`): 86 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed. The review fixes came after
+  that run; every OpenConnect test (`RUN=OpenConnect`, 25 tests, VM off)
+  passes again on 0.9.39, which is the installed package.
 
 ## Issue run (2026-11-28)
 
