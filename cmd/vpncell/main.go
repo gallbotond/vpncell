@@ -439,6 +439,9 @@ func cmdShell(args []string) (int, error) {
 			chain = c
 			if !quiet {
 				fmt.Fprintln(os.Stderr, enterBanner(args[0], id, c))
+				if platform.WSL() {
+					fmt.Fprintln(os.Stderr, wslShellNote)
+				}
 			}
 			if title {
 				// Save the current title (xterm title stack), then set ours.
@@ -455,6 +458,10 @@ func cmdShell(args []string) (int, error) {
 	}
 	return code, err
 }
+
+// wslShellNote: profile shells on WSL2 cannot start Windows programs
+// (DESIGN.md §17.4 item 1).
+const wslShellNote = "vpncell: this is WSL2: Windows programs (.exe) cannot start from this shell; files under /mnt/c stay readable."
 
 // enterBanner, e.g. "vpncell: entering profile demo-openvpn → lab (session
 // 1b2c3d4e5f60; type exit to leave)" (issue #12).

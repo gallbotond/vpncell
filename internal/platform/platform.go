@@ -140,3 +140,15 @@ func hasFileCaps(path string) bool {
 // unprivileged ICMP (and ICMPv6) datagram sockets. A new namespace starts
 // with "1 0" (nobody).
 const PingGroupRangeFile = "/proc/sys/net/ipv4/ping_group_range"
+
+// WSLRunDir holds WSL's interop sockets (/run/WSL/<pid>_interop). WSL's
+// /init reaches Windows through them when a Windows program starts.
+const WSLRunDir = "/run/WSL"
+
+// MaskWSLInterop must run in the session's private, slave mount namespace
+// (WSL only, DESIGN.md §17.4 item 1). An empty read-only tmpfs over
+// /run/WSL leaves /init no interop socket, so starting a Windows program
+// fails instead of running on Windows, outside the profile.
+func MaskWSLInterop() error {
+	return maskDir(WSLRunDir)
+}

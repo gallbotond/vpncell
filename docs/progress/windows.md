@@ -7,13 +7,23 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W2 (#112) is done. On WSL2 the daemon
-logs the networking mode, checks that `wireguard` and `tun` are
-available (without loading anything), treats a wall-clock jump as a
-resume, and `vpncell status` shows the mode and warns about endpoints
-that cannot work in it (IPv6 in NAT mode, loopback in mirrored mode).
-`import --from-nm` says plainly that there is no NetworkManager. Plain
-Ubuntu is unchanged. Next: W3 (#113) and W4 (#114), then W5 (#115).
+**Current step (2026-12-06):** W3 (#113) is done. In a WSL2 profile
+session `/run/WSL` is an empty read-only tmpfs and `WSL_INTEROP` is
+dropped, so Windows programs (`cmd.exe`, `.exe` files under `/mnt/c`)
+cannot start; a seccomp filter fails `socket(AF_VSOCK)` with `EPERM`.
+Together they also block the deliberate route through
+`/proc/<pid>/root/run/WSL` (WSL's `/init` needs vsock for interop), and
+a session cannot reach any Windows hvsocket listener. The shell banner
+says so; `/mnt/c` stays readable. Nested sessions behave the same.
+Plain Ubuntu is unchanged. Next: W4 (#114), then W5 (#115).
+
+W3 runs (2026-12-06): Linux suite on `0.9.47`: 91 pass, 0 fail. On
+`lab-win11` with `VPNCELL_TEST_VM=0`: the new `TestWSL*` tests pass; the
+other failures are the known ones (browser ×7 for W7, DNS host check for
+W4, `TestSocksDaemonRestart` from #145 until #146 merges) plus the lab
+gap: the distro lacks `/opt/vpncell-lab` from `test/scripts/lab-setup.sh`,
+which `TestLabFakeServers` and the OpenConnect SSO and vendor tests
+(OC6, OC8) need.
 
 After W2 (mirrored mode, `0.9.41`, 2026-12-06): 71 pass, 11 fail, 6 skip.
 
@@ -52,3 +62,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #111 follow-up | `fix/win-itest-own-wg-client` | [#129](https://github.com/gallbotond/vpncell/pull/129) | `itest.sh` uses lab-win11's own free-vm WireGuard client `vpncell-test-win11` |
 | review follow-up (#107, #109, #128) | `fix/win-review-findings` | [#140](https://github.com/gallbotond/vpncell/pull/140) | `wsl.sh` sends scripts on stdin, not argv; `lab-setup.ps1` sets key-only sshd; spike docs say IPv6 endpoint only, IPv4 check open |
 | #112 (W2) | `feat/win-w2-wsl-detection` | [#143](https://github.com/gallbotond/vpncell/pull/143) | WSL detection, networking mode, module check, clock-jump resume, status warnings, NM/IKEv2 handling on WSL; `itest.sh` sends `vm-oc.env` |
+| #113 (W3) | `feat/win-w3-interop-block` | [#147](https://github.com/gallbotond/vpncell/pull/147) | `/run/WSL` hidden and `WSL_INTEROP` dropped in sessions; seccomp denies `socket(AF_VSOCK)`; shell banner note; `TestWSL*` integration tests |

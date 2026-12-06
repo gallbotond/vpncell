@@ -187,6 +187,12 @@ func enterNamespaces(spec *Spec) error {
 	if err := platform.SetupResolver(spec.ResolveDir, spec.Nsswitch); err != nil {
 		return err
 	}
+	if platform.WSL() {
+		// No Windows programs from a profile session (DESIGN.md §17.4 item 1).
+		if err := platform.MaskWSLInterop(); err != nil {
+			return err
+		}
+	}
 	// ping & co. without their file capabilities (issue #10).
 	return platform.UnprivilegeBinaries()
 }
@@ -271,6 +277,9 @@ func sessionEnv(spec *Spec) []string {
 			continue
 		}
 		out = append(out, kv)
+	}
+	if platform.WSL() {
+		out = withoutWSLInterop(out)
 	}
 	// VPNCELL_SESSION (issue #12) is for prompts and scripts; the daemon
 	// itself finds a caller's session from its cgroup, not from this.
@@ -372,6 +381,14 @@ func RunExec(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vpncell: %s: command not found\n", argv[0])
 		return 127
+	}
+	if platform.WSL() {
+		// The filter must be on the thread that calls execve.
+		runtime.LockOSThread()
+		if err := installVsockFilter(); err != nil {
+			fmt.Fprintf(os.Stderr, "vpncell: %v\n", err)
+			return 126
+		}
 	}
 	err = syscall.Exec(path, argv, os.Environ())
 	fmt.Fprintf(os.Stderr, "vpncell: %s: %v\n", argv[0], err)

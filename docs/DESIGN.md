@@ -2803,15 +2803,27 @@ not change:
    trigger. The session helper already builds a private mount namespace
    (§8.1). On WSL it also mounts an empty read-only tmpfs over
    `/run/WSL` and drops `WSL_INTEROP`, so starting a `.exe` fails instead
-   of escaping. This is inferred from the socket lookup above; a test must
-   show it. The shell banner says so. Files under `/mnt/c` stay
-   accessible (that is not networking).
-   - The helper also adds a seccomp filter that denies `socket(AF_VSOCK)`
-     in WSL sessions. On the Linux side, WSL's hvsockets are `AF_VSOCK`
-     sockets. As far as is known, network namespaces do not isolate
-     vsock, so neither the profile namespace nor nftables covers them.
-     It is not known whether any Windows-side hvsocket listener can be
-     reached from a session; the filter is defence in depth.
+   of escaping. The shell banner says so. Files under `/mnt/c` stay
+   accessible (that is not networking). Verified on `lab-win11` (W3,
+   #113): `cmd.exe` and `.exe` files under `/mnt/c` fail in a session and
+   in a nested session, even with `WSL_INTEROP` set by hand.
+   - `session-exec` also installs a seccomp filter (on the thread that
+     calls `execve`, all threads synchronised) that fails
+     `socket(AF_VSOCK, …)` with `EPERM` in WSL sessions (x86-64, x32,
+     i386, arm64, arm). On the Linux side, WSL's hvsockets are
+     `AF_VSOCK` sockets, and network namespaces do not isolate vsock, so
+     neither the profile namespace nor nftables covers them.
+   - Hiding `/run/WSL` alone is not enough against a program that looks
+     for the socket on purpose: the user's own `vpncell` client runs
+     outside the session as the same user, so
+     `/proc/<pid>/root/run/WSL/<n>_interop` is readable from the
+     session. WSL's `/init` then still fails, because interop needs a
+     vsock socket (`UtilBindVsockAnyPort: socket failed 1`). The vsock
+     filter therefore closes this path too, and a session cannot reach
+     any Windows-side hvsocket listener, because it cannot create a vsock
+     socket at all. Root sessions find no such path (no capabilities).
+   - Limit: i386's `socketcall(2)` passes the address family in memory,
+     which a filter cannot read; current glibc uses `socket(2)` directly.
 2. **DNS files.** `/etc/resolv.conf` is a symlink into the shared
    `/mnt/wsl`. The session helper bind-mounts the profile's file over the
    symlink's target, inside its namespace. The mount namespace is already
@@ -3490,9 +3502,7 @@ Open items (to settle during implementation, not decisions):
 - ~~WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
   replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
   the distro (`test/spikes/wslwg`).
-- WSL2: binary safety of the `wsl.exe` relay; interop blocking by hiding
-  `/run/WSL`; whether a session can reach any Windows-side hvsocket
-  listener (the vsock filter is defence in depth); whether mirrored mode
+- WSL2: binary safety of the `wsl.exe` relay; whether mirrored mode
   reserves forwarded ports exclusively on Windows; scopes and the fd
   store under WSL's systemd (§17.4).
 - WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
