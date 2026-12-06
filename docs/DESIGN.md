@@ -2828,9 +2828,26 @@ not change:
    `/mnt/wsl`. The session helper bind-mounts the profile's file over the
    symlink's target, inside its namespace. The mount namespace is already
    recursive slave (§8.1 step 4), so the mount cannot propagate to `/mnt/wsl`
-   or other distros. A test must show this too. §5's `nsswitch.conf` and
-   socket masks apply unchanged (whether systemd-resolved runs on Ubuntu's
-   WSL image is not confirmed; the masks handle both cases).
+   or other distros. §5's `nsswitch.conf` and socket masks apply unchanged.
+   No code change was needed (W4, #114); it is verified:
+   - `/mnt/wsl` is a `shared` tmpfs. `TestWSLSessionDNSFilesPrivate`
+     keeps a session open and shows that `/mnt/wsl/resolv.conf` is
+     unchanged outside it, in this distro and in a second distro
+     (Debian on `lab-win11`, read through `wsl.exe`), and after the
+     session. Inside, the file is the profile's (`10.99.0.53`, not WSL's
+     `10.255.255.254`) and read-only. To check that the second distro would
+     see a propagating mount: a plain `mount --bind` in the distro's own
+     mount namespace changes what Debian reads, and the session's mount does
+     not.
+   - `systemd-resolved` is active on Ubuntu's WSL image, but
+     `/etc/resolv.conf` does not link to its stub (WSL's link wins). The
+     "other" branch of `SetupResolver` applies: `/run/systemd/resolve` is
+     masked (resolved's varlink socket) and the profile's file is bound
+     over the link's target. `TestDNSIsolationShell` passes on WSL: queries
+     reach only the profile's DNS server and nothing leaks in a capture.
+   - Windows' own DNS is not reachable from a profile: WSL's resolver
+     (`10.255.255.254`) lives on the distro's loopback, outside the profile
+     namespace (W1, spike).
 3. **Kernel modules.** `vpncelld` checks at start that `wireguard` and
    `tun` are available: loaded, built in, or listed in the running
    kernel's `modules.dep`, so that the kernel's autoload finds them when

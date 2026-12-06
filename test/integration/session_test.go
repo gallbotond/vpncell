@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/gallbotond/vpncell/internal/platform"
 )
 
 // ---- a tiny expect over a pty ----
@@ -288,6 +289,8 @@ func TestDNSIsolationShell(t *testing.T) {
 		ensureUp(t, s.a, s.b)
 		mk := marker()
 		cap := startCapture(t)
+		hostLink, _ := os.Readlink("/etc/resolv.conf")
+		hostRCBefore, _ := os.ReadFile("/etc/resolv.conf")
 		beforeA, beforeB := len(theLab.DNSQueries(s.sa)), len(theLab.DNSQueries(s.sb))
 		// Same name, different answer per profile.
 		ra := inProfile(t, userAllowed, s.a, "getent", "ahostsv4", "web.lab.test")
@@ -329,13 +332,25 @@ func TestDNSIsolationShell(t *testing.T) {
 		if strings.Contains(r.stdout, "mdns") || strings.Contains(r.stdout, "resolve [") || !strings.Contains(r.stdout, "nameserver 10.99.0.53") {
 			t.Errorf("resolver files: %s", r.stdout)
 		}
-		// Nothing changed on the host: its own resolv.conf still points at the stub.
-		if l, _ := os.Readlink("/etc/resolv.conf"); !strings.Contains(l, "stub-resolv.conf") {
-			t.Errorf("host /etc/resolv.conf changed: %s", l)
+		// Nothing changed on the host: its own resolv.conf is as before.
+		if l, _ := os.Readlink("/etc/resolv.conf"); l != hostLink {
+			t.Errorf("host /etc/resolv.conf link changed: %q -> %q", hostLink, l)
 		}
 		hostRC, _ := os.ReadFile("/etc/resolv.conf")
-		if !strings.Contains(string(hostRC), "127.0.0.53") {
-			t.Errorf("host resolver config affected:\n%s", hostRC)
+		if string(hostRC) != string(hostRCBefore) {
+			t.Errorf("host resolver config changed:\nbefore:\n%s\nafter:\n%s", hostRCBefore, hostRC)
+		}
+		if platform.WSL() {
+			// DESIGN.md §17.4 item 2: WSL links it to the file shared by all
+			// distros, with its own tunnelling resolver.
+			if hostLink != "/mnt/wsl/resolv.conf" {
+				t.Errorf("WSL host /etc/resolv.conf links to %q, want /mnt/wsl/resolv.conf", hostLink)
+			}
+		} else {
+			// Ubuntu: the link points at systemd-resolved's stub.
+			if !strings.Contains(hostLink, "stub-resolv.conf") || !strings.Contains(string(hostRC), "127.0.0.53") {
+				t.Errorf("host resolver is not systemd-resolved's stub: link %q\n%s", hostLink, hostRC)
+			}
 		}
 		cap.assertNoLeaks(mk)
 	})

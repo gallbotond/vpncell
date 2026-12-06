@@ -498,6 +498,21 @@ Changes on Windows after `clean-setup`: on 2026-12-06 `lab-setup.ps1`'s
 refused. Rolling back to `clean-setup`
 brings the old setting back; apply the block again.
 
+Second WSL distro (W4, #114, 2026-12-06): `Debian`, installed with
+`wsl.exe --install -d Debian --web-download --no-launch` and never
+started otherwise (no user set up; it is only read as root through
+`wsl.exe -d Debian --exec`). `TestWSLSessionDNSFilesPrivate` uses it to
+check that a session's resolver files do not reach other distros; without
+a second distro that part is not run (the test logs "no second WSL
+distro"), so keep Debian installed. Ubuntu-26.04 stays the default distro. Rolling back
+to `clean-setup` removes Debian; install it again.
+
+Gotcha for tests that run `wsl.exe` or other Windows programs from inside
+the distro: the working directory must be a Windows path (for example
+`/mnt/c`). From a directory like `/root/vpncell-itest/...`, `wsl.exe`
+exits 1 without output (`Invalid argument`). Give `wsl.exe` an empty stdin
+too (`</dev/null`), or it reads the rest of a script from `wsl.sh`.
+
 Other changes on Windows after `clean-setup`: on 2026-12-06 Windows Update
 installed KB5132061 (build 26200.9974) and restarted Windows in the middle
 of a suite run. Since then the policy key
