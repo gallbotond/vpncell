@@ -21,9 +21,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Limits of the hook's input checks (DESIGN.md §4.5.4).
+// Limits of the hook's input checks (DESIGN.md §4.5.4). maxSplitRoutes
+// bounds the lists the hook only reports (split include and exclude routes,
+// split DNS domains): gateways push hundreds of routes, and the hook never
+// applies them, so the cap only keeps pushed.json and the status reply
+// (control.MaxFrame, 1 MiB) small.
 const (
-	maxSplitRoutes = 64
+	maxSplitRoutes = 1024
 	maxDNS         = 8
 	maxSearch      = 8
 )
