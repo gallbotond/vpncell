@@ -6,7 +6,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 ## Current step
 
 **IK2 (#93, IKEv2 walking skeleton) done (2026-12-06), package 0.9.53**
-(PR @PR@; see "#93 IK2" in "New backends: IKEv2"). `backend = "ikev2"`:
+(PR #152; see "#93 IK2" in "New backends: IKEv2"). `backend = "ikev2"`:
 certificate login, virtual IPv4 and DNS from the configuration payload,
 full tunnel, one vpncell charon (`vpncell-charon.service`), one XFRM
 interface per profile, status from vici. The charon unit ships **without
@@ -705,7 +705,7 @@ passed before each run. Tests run against the installed package
 
 | Issue / PR | Branch | PR | State |
 |---|---|---|---|
-| #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [@PR@](https://github.com/gallbotond/vpncell/pull/@PRN@) | @STATE@ |
+| #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
