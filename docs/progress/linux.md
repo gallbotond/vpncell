@@ -691,6 +691,65 @@ passed before each run. Tests run against the installed package
   installed package. Host state unchanged in each self-check;
   `lab-setup.sh --check` passed before and after.
 
+## Fixes (2026-12-06)
+
+| Issue(s) / PR | Branch | PR | State |
+|---|---|---|---|
+| #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | PR_TBD | open |
+
+### #145 (package 0.9.46)
+
+Two intermittent failures on 2026-12-06 had one symptom: a request
+through vpncell failed right after `systemctl restart vpncelld`.
+`TestBrowserDaemonRestart/snap` got `proxyConnectFailure` on the dev host
+(0.9.40), and `TestSocksDaemonRestart/oc+wireguard` got "general SOCKS
+server failure" once on WSL2 (0.9.41). Both passed on reruns. There were
+two product bugs:
+
+- **Daemon.** On SIGTERM, `daemon.Run` closed the namespace factories while
+  the SOCKS accept loops were still running. A connection accepted between
+  SIGTERM and exit got reply `0x01` (factory closed) or was reset, instead
+  of waiting in the fd-store backlog for the next daemon. The new
+  `TestSocksRestartUnderLoad` (8 clients, 12 graceful restarts) failed on
+  every restart against 0.9.45 (`ok=232605 fail=94`). Fix:
+  `socks.Server.Shutdown` closes the listener's Go handle (the descriptor
+  stays in the fd store) and waits for the accept loop to return. It then
+  waits up to 5 s for handshakes and for relays that started less than 2 s
+  ago. Only then does the daemon close the factories. Against 0.9.46:
+  `ok=233327 fail=0`, and a restart waits about 10 ms in the drain.
+  Unit tests: `internal/socks/shutdown_test.go` (backlog handover to the
+  next server on the same descriptor, handshake wait, bounds).
+- **Extension.** On `daemon_up` (after every daemon restart),
+  `refreshCredentials` cleared every profile's cached SOCKS credentials
+  before fetching them again. A request made during those native round
+  trips failed closed ("no credentials", port 1), and Firefox showed
+  `proxyConnectFailure`. With the daemon fix alone,
+  `TestBrowserDaemonRestart/snap` still failed this way on its first
+  load after the restart. Fix: `applyStatus` (decide.ts) keeps the old
+  credentials until the new ones arrive. They are still valid after a
+  restart; after a reboot the proxy refuses them, which also fails closed.
+  Unit tests in `extension/test/decide.test.mjs`.
+
+Not fixed, by design (§7): `systemctl kill -s KILL` or a crash still drops
+the connections the old process had already accepted. `TestSocksDaemonRestart`
+and `TestBrowserDaemonRestart` also kill the daemon. A request that is in its
+handshake at that moment fails. The handshake takes a few milliseconds, so
+this is rare, but it is the remaining known cause of intermittent failures
+in those two tests. The error is EOF or a reset, not "general SOCKS server
+failure".
+
+RESULTS_TBD
+
+Found on the way: `/run` (tmpfs, 4.6 GB) was 100 % full. Two lab OpenVPN
+servers (`ovpn1`, `ovpn2`) were left over from a full `itest` run in
+another worktree at 11:25 (`oc7-popup-nm-import-eadc8f`). Their namespaces
+were already deleted, and they spun on "read from TUN/TAP: File descriptor
+in bad state", which filled `server.log`. I killed them and truncated the
+logs. While `/run` was full, the daemon could not rewrite the user
+profiles' DNS files on adopt. The atomic writes kept the old files, so
+nothing was lost. Follow-up: the lab teardown should kill its servers
+even when a run is interrupted, and the lab should cap `server.log`.
+
 ## Issue run (2026-11-28)
 
 | Issue(s) / PR | Branch | PR | State |

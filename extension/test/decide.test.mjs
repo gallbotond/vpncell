@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decide, decideWithReason, FAIL_CLOSED, DIRECT, isLoopbackHost } from "../build/decide.js";
+import { decide, decideWithReason, FAIL_CLOSED, DIRECT, isLoopbackHost, applyStatus } from "../build/decide.js";
 
 const socks = { host: "127.0.0.1", port: 700, username: "u", password: "p" };
 const base = () => ({
@@ -119,4 +119,64 @@ test("reach notes from status (issue #15)", async () => {
   // A full tunnel with DNS: nothing to say.
   assert.equal(describeReach(reachFromStatus({ state: "up", reaches: "all IPv4; all IPv6", routes_source: "allowed-ips" })), null);
   assert.equal(reachFromStatus({ state: "down", no_dns: true }), undefined);
+});
+
+// #145: after a daemon restart the extension refetches every profile's
+// credentials ("daemon_up"). A request made before the reply arrives must
+// still go to the profile's proxy with the cached credentials, not fail
+// closed ("no-credentials"); Firefox showed proxyConnectFailure for the first
+// page load after `systemctl restart vpncelld`.
+test("refetching credentials keeps the old ones until the new ones arrive", async () => {
+  const st = base();
+  const status = [
+    { name: "work", state: "up", autostart: "on-use", socks_port: 700 },
+    { name: "lab", state: "down", autostart: "manual", socks_port: 701 },
+  ];
+  const fresh = { host: "127.0.0.1", port: 700, username: "u2", password: "p2" };
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const asked = [];
+  const done = applyStatus(st, status, true, async (name) => {
+    asked.push(name);
+    await gate;
+    return name === "work" ? fresh : { ...fresh, port: 701 };
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(asked, ["work"]);
+  const [during, reason] = decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now);
+  assert.equal(reason, "proxied");
+  assert.equal(during.username, "u");
+  release();
+  await done;
+  assert.deepEqual(asked, ["work", "lab"]);
+  const after = decide({ cookieStoreId: "firefox-container-1" }, st, now);
+  assert.equal(after.username, "u2");
+  assert.equal(after.password, "p2");
+});
+
+test("applyStatus fetches only missing or moved credentials unless asked", async () => {
+  const st = base();
+  const asked = [];
+  const fetch = async (name) => {
+    asked.push(name);
+    return { host: "127.0.0.1", port: 702, username: "n", password: "n" };
+  };
+  await applyStatus(st, [
+    { name: "work", state: "up", autostart: "on-use", socks_port: 700 },
+    { name: "lab", state: "down", autostart: "manual", socks_port: 702 },
+    { name: "new", state: "up", autostart: "on-use", socks_port: 702 },
+  ], false, fetch);
+  assert.deepEqual(asked, ["lab", "new"]);
+  assert.equal(st.profiles.work.socks.username, "u");
+  // A profile that is gone from the status is dropped.
+  await applyStatus(st, [{ name: "work", state: "up", autostart: "on-use", socks_port: 700 }], false, fetch);
+  assert.deepEqual(Object.keys(st.profiles), ["work"]);
+});
+
+test("a failed credentials fetch fails closed", async () => {
+  const st = base();
+  await applyStatus(st, [{ name: "work", state: "up", autostart: "on-use", socks_port: 700 }], true, async () => {
+    throw new Error("native host disconnected");
+  });
+  assert.deepEqual(decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now).slice(0, 2), [FAIL_CLOSED, "no-credentials"]);
 });

@@ -204,6 +204,42 @@ func (sm *socksManager) start() {
 	}
 }
 
+// socksDrainTimeout bounds how long a stopping daemon waits for SOCKS
+// requests in progress (well below the unit's TimeoutStopSec=20s).
+const socksDrainTimeout = 5 * time.Second
+
+// drain stops serving: every listener stops accepting (the descriptors stay
+// in systemd's fd store, so new connections wait in the backlog for the next
+// daemon) and requests in progress get up to timeout to finish
+// (socks.Server.Shutdown). Called on SIGTERM, before the factories close.
+func (sm *socksManager) drain(timeout time.Duration) {
+	sm.mu.Lock()
+	sm.started = false // a reload after this does not serve new listeners
+	srvs := make([]*socks.Server, 0, len(sm.m))
+	for _, e := range sm.m {
+		srvs = append(srvs, e.srv)
+	}
+	sm.mu.Unlock()
+	t0 := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	open := 0
+	for _, srv := range srvs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n := srv.Shutdown(ctx)
+			mu.Lock()
+			open += n
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	sm.d.log.Info("SOCKS stopped accepting", "waited", time.Since(t0).Round(time.Millisecond), "closing_connections", open)
+}
+
 func (d *Daemon) socksPort(p *profile.Profile) int {
 	if d.socks == nil {
 		return 0
