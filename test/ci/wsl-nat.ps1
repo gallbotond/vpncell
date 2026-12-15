@@ -130,8 +130,9 @@ for ($try = 1; $try -le 2; $try++) {
 New-Item -ItemType Directory -Force -Path "$Bundle\logs" | Out-Null
 Invoke-WslScript "for f in itest.log lab-setup.log; do cp /root/vpncell-itest/`$f '$bundleWsl/logs/' 2>/dev/null || true; done" $StepTimeoutMinutes | Out-Null
 if ($null -eq $suiteRc) { throw 'the suite timed out twice' }
-# A zero exit status counts only if the suite really ran to its end.
-$tail = Get-Content "$Bundle\logs\itest.log" -Tail 5 -ErrorAction SilentlyContinue | Out-String
-if ($tail -notmatch 'itest exit status') { throw "the suite did not run to its end (no 'itest exit status' line in itest.log)" }
+# An exit status counts only if the suite ran to its end: the test binary's
+# last line is PASS or FAIL (a script that stopped early has none).
+$tail = Get-Content "$Bundle\logs\itest.log" -Tail 3 -ErrorAction SilentlyContinue | Out-String
+if ($tail -notmatch '(?m)^(PASS|FAIL)\s*$') { throw "the suite did not run to its end (no final PASS or FAIL line in itest.log)" }
 Log "suite exit status $suiteRc"
 exit $suiteRc

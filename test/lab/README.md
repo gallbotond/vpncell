@@ -361,6 +361,25 @@ login.
 - After a reboot of the VM, Keycloak starts by itself and the checks pass
   again.
 
+#### NAT mode (W9, #119)
+
+The VM runs in mirrored mode. To run a suite in NAT mode (the WSL default),
+write `[wsl2]` / `networkingMode=nat` to `%USERPROFILE%\.wslconfig`, keep the
+mirrored file (`.wslconfig.mirrored`), run `wsl --shutdown`, and check
+`wslinfo --networking-mode` in the distro. Put the mirrored file back when
+you are done. In NAT mode the distro has `eth0` in a `172.x.x.x/20` network
+(`172.30.96.0/20` here), the Windows host is `.1`, there is no IPv6 (so the
+IPv6-only `free-vm` endpoints and `TestWinContainerExitIP` do not work:
+`VPNCELL_TEST_VM=0`), and the lab's WireGuard needs no `ip rule`.
+`itest-distro.sh` only adds that rule in mirrored mode. The NAT subnet is
+inside the test destinations' `172.30.0.0/16`; the leak capture leaves it
+out in NAT mode (`natSubnetExclusion`, DESIGN.md §17.4 item 6).
+
+The same suite runs in CI on `windows-latest` (job `wsl-nat`,
+`test/ci/wsl-nat.ps1`; about 25 minutes, without `free-vm` and without
+`TestBrowser*`, which need a desktop session's portal in the distro).
+`.wslconfig` and the distro are made by the script; nothing is shared.
+
 ### Change or rebuild
 
 - Update Keycloak: change the image tag in the quadlet, `systemctl

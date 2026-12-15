@@ -7,18 +7,21 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-15):** W8 (#118) is done. Measured on `lab-win11`: WSL
-stops an idle distro about 18.7 s after the last Windows process that uses
-it ends (the relay holds it while Firefox runs; a terminal does too), and the
-profile's port is free for Windows at once. `vpncell windows-setup
---keep-alive` adds a per-user `Run` entry (no admin, no Task Scheduler) that
-runs the relay in `--keep-alive` mode: one hidden `wsl.exe` holds the distro,
-is started again after `wsl --shutdown` (12 s), and `--no-keep-alive` or
-`--remove` undoes it. Checked end to end with a real logon (the entry
-started it about a minute after logon). `instanceIdleTimeout=-1` works only
-under `[general]` in `.wslconfig` (not `[wsl2]`). Scopes and the fd store
-work under WSL's systemd: a daemon restart keeps the profiles, listeners and
-sessions. Next: W9 (#119), NAT mode and the WSL suite on `windows-latest`.
+**Current step (2026-12-15):** W9 (#119) is done. NAT mode works and is
+supported, with two limits (DESIGN.md §17.4 item 6, §17.8). There is no
+IPv6. And a Windows process that binds a profile's port first (while WSL is
+stopped) receives all connections to it: the daemon listens in the distro
+without a conflict and `wslrelay.exe` cannot take the port. Firefox's
+container requests, with the SOCKS login, reached such a process. While the
+distro runs, a squatter gets none (`SO_REUSEADDR`, `0.0.0.0` and `[::1]`
+binds succeed but the first listener keeps the connections). Mirrored mode
+has no such hole (the daemon refuses to listen). `windows-setup` now says
+this in NAT mode. The integration suite passes in NAT mode on `lab-win11`
+and in CI (`wsl-nat` on `windows-latest`, about 25 minutes, no `free-vm`)
+apart from the SOCKS restart flake of #145 (PR #146). Four leak tests had
+failed in NAT mode for a test-harness reason: the distro's NAT subnet is
+inside the lab's `172.30.0.0/16`. Next: W10 (#120), docs, interop checks
+and the first release.
 
 W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
 `-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
@@ -84,3 +87,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #116 (W6) | `feat/win-w6-setup` | [#151](https://github.com/gallbotond/vpncell/pull/151) | `vpncell windows-setup [--strict\|--remove]`, `vpncell env [--powershell]`; policy commands for HKLM; refusals |
 | #117 (W7) | `feat/win-w7-firefox` | [#153](https://github.com/gallbotond/vpncell/pull/153) | `test/winbrowser`, `browser-test.sh`; extension: Windows grace/target (`0.0.0.0:1`), no failover to the browser proxy (all platforms), Linux test `TestBrowserNoFailoverToBrowserProxy`; Firefox + geckodriver on lab-win11 |
 | #118 (W8) | `feat/win-w8-lifetime` | [#154](https://github.com/gallbotond/vpncell/pull/154) | `windows-setup --keep-alive`/`--no-keep-alive`, relay `--keep-alive` mode; lifetime measurements; `TestWinLifetime*`, `TestWinSystemdFdStoreAndScopes` |
+| #119 (W9) | `feat/win-w9-nat` | [#155](https://github.com/gallbotond/vpncell/pull/155) | NAT mode supported (limits measured), NAT tests (`nat_windows_test.go`), capture filter for WSL's NAT subnet, `windows-setup` NAT note, CI job `wsl-nat` on `windows-latest` (`test/ci/wsl-nat.ps1`) |
