@@ -44,6 +44,16 @@ function Invoke-Wsl([string[]]$WslArgs, [int]$Minutes, [string]$StdinFile = $nul
 	return $proc.ExitCode
 }
 
+# Run a bash script in the distro as root. The script goes over stdin: an
+# argument with spaces does not survive Start-Process's argument list (a
+# `bash -c "a; b"` ran only `a`, which a first run of this job showed).
+function Invoke-WslScript([string]$Script, [int]$Minutes) {
+	$f = New-TemporaryFile
+	[IO.File]::WriteAllText($f.FullName, ($Script -replace "`r", ''))
+	try { return Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-s') $Minutes $f.FullName }
+	finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+}
+
 # One retry after a timeout or a failure of WSL itself (not of the tests).
 function Step([string]$Name, [scriptblock]$Body) {
 	for ($try = 1; $try -le 2; $try++) {
@@ -80,15 +90,13 @@ echo 'vpncell ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-vpncell-ci
 chmod 0440 /etc/sudoers.d/90-vpncell-ci
 printf '[boot]\nsystemd=true\n[user]\ndefault=vpncell\n' > /etc/wsl.conf
 '@
-$setupFile = Join-Path $env:TEMP 'wsl-setup.sh'
-[IO.File]::WriteAllText($setupFile, ($setup -replace "`r", ''))
 Step "configure $Distro" {
-	$rc = Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-s') $StepTimeoutMinutes $setupFile
+	$rc = Invoke-WslScript $setup $StepTimeoutMinutes
 	if ($rc -ne 0) { return $false }
 	wsl.exe --terminate $Distro | Out-Null
 	Start-Sleep -Seconds 3
 	# Start it again and wait for systemd.
-	$rc = Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', 'systemctl is-system-running --wait; wslinfo --networking-mode') $StepTimeoutMinutes
+	$rc = Invoke-WslScript "systemctl is-system-running --wait || true`nwslinfo --networking-mode" $StepTimeoutMinutes
 	return ($rc -eq 0)
 }
 
@@ -102,7 +110,7 @@ $bundleWsl = (wsl.exe -d $Distro -u root -- wslpath -a ($Bundle -replace '\\', '
 Log "bundle: $Bundle -> $bundleWsl"
 $copy = "set -eu; rm -rf /root/vpncell-itest; mkdir -p /root/vpncell-itest; cp -a '$bundleWsl'/. /root/vpncell-itest/; chmod +x /root/vpncell-itest/bin/itest; ls /root/vpncell-itest/bin"
 Step 'copy the bundle' {
-	$rc = Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $copy) $StepTimeoutMinutes
+	$rc = Invoke-WslScript $copy $StepTimeoutMinutes
 	return ($rc -eq 0)
 }
 
@@ -113,14 +121,17 @@ $run = "VPNCELL_TEST_VM=0 bash /root/vpncell-itest/test/lab/win11/itest-distro.s
 $suiteRc = $null
 for ($try = 1; $try -le 2; $try++) {
 	Log "run the suite (attempt $try)"
-	$suiteRc = Invoke-Wsl @('-d', $Distro, '-u', 'root', '--', 'bash', '-c', $run) $SuiteTimeoutMinutes
+	$suiteRc = Invoke-WslScript $run $SuiteTimeoutMinutes
 	if ($null -ne $suiteRc) { break }
 	wsl.exe --shutdown 2>&1 | Out-Null
 	Start-Sleep -Seconds 5
 }
 # The log, for the job's artifact.
 New-Item -ItemType Directory -Force -Path "$Bundle\logs" | Out-Null
-wsl.exe -d $Distro -u root -- bash -c "cp /root/vpncell-itest/itest.log '$bundleWsl/logs/' 2>/dev/null; cp /root/vpncell-itest/lab-setup.log '$bundleWsl/logs/' 2>/dev/null; true" | Out-Null
+Invoke-WslScript "for f in itest.log lab-setup.log; do cp /root/vpncell-itest/`$f '$bundleWsl/logs/' 2>/dev/null || true; done" $StepTimeoutMinutes | Out-Null
 if ($null -eq $suiteRc) { throw 'the suite timed out twice' }
+# A zero exit status counts only if the suite really ran to its end.
+$tail = Get-Content "$Bundle\logs\itest.log" -Tail 5 -ErrorAction SilentlyContinue | Out-String
+if ($tail -notmatch 'itest exit status') { throw "the suite did not run to its end (no 'itest exit status' line in itest.log)" }
 Log "suite exit status $suiteRc"
 exit $suiteRc
