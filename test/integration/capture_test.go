@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/gallbotond/vpncell/internal/platform"
 )
 
 // Leak capture on the host's physical interface (DESIGN.md §15.3, with the
@@ -236,6 +238,32 @@ func (c *capture) containsMarker(marker string) bool {
 	return true
 }
 
+// natSubnetExclusion is a filter suffix that leaves out the distro's own
+// NAT subnet in WSL2's NAT mode (W9, #119). WSL picks that subnet from
+// 172.16.0.0/12 (172.30.96.0/20 on lab-win11), which can overlap the test
+// destinations' 172.30.0.0/16, and the Windows host (the subnet's .1) sends
+// multicast DNS and DHCP to the distro's interface: not profile traffic. A
+// real leak goes to a test destination outside that subnet (172.30.0.80 and
+// the like). Everywhere else the filter is unchanged.
+func (c *capture) natSubnetExclusion() string {
+	if !platform.WSL() || platform.WSLNetworkingMode() != "nat" {
+		return ""
+	}
+	ifi, err := net.InterfaceByName(c.iface)
+	if err != nil {
+		return ""
+	}
+	addrs, _ := ifi.Addrs()
+	var ex string
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && ipn.IP.To4() != nil {
+			ones, _ := ipn.Mask.Size()
+			ex += fmt.Sprintf(" and not net %s/%d", ipn.IP.Mask(ipn.Mask), ones)
+		}
+	}
+	return ex
+}
+
 // vpnPorts are the VPN ports of the WireGuard and OpenVPN test servers on
 // the VM; ocPorts are the OpenConnect gateway's.
 const (
@@ -261,7 +289,7 @@ func (c *capture) assertNoLeaks(markers ...string) {
 func (c *capture) assertNoLeaksPorts(ports string, icmpPorts []int, markers ...string) {
 	c.t.Helper()
 	c.stop()
-	if n, s := c.count("net 10.99.0.0/24 or net 10.200.0.0/14 or net 10.204.0.0/24 or net 172.30.0.0/16 or net 10.0.70.0/24 or net 10.8.0.0/24"); n > 0 {
+	if n, s := c.count("(net 10.99.0.0/24 or net 10.200.0.0/14 or net 10.204.0.0/24 or net 172.30.0.0/16 or net 10.0.70.0/24 or net 10.8.0.0/24)" + c.natSubnetExclusion()); n > 0 {
 		c.t.Errorf("LEAK: %d packets to test destinations on %s:\n%s", n, c.iface, s)
 	}
 	// ICMP errors that the host kernel sends back for tunnel packets from the
