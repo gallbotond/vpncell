@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,11 @@ type fakeWindows struct {
 	calls   [][]string
 	failReg bool
 	noRun   bool
+	// keep-alive: scripts that started it, instances "running" (stopped by
+	// the Stop-Process script), and a failing start.
+	started   []string
+	running   int
+	failStart bool
 }
 
 func (f *fakeWindows) toLinux(win string) string {
@@ -44,25 +50,52 @@ func (f *fakeWindows) run(name string, args ...string) (string, error) {
 	switch name {
 	case "cmd.exe":
 		return fakeLocalAppData, nil
+	case "powershell.exe":
+		script := args[len(args)-1]
+		switch {
+		case strings.Contains(script, "Start-Process"):
+			if f.failStart {
+				return "", errors.New("start failed")
+			}
+			f.started = append(f.started, script)
+			return "", nil
+		case strings.Contains(script, "Stop-Process"):
+			n := f.running
+			f.running = 0
+			return fmt.Sprint(n), nil
+		}
 	case "reg.exe":
+		// A value is "KEY\\NAME" ("" for the default value).
+		valueKey := func(a []string) string {
+			if len(a) > 2 && a[2] == "/v" {
+				return a[1] + `\` + a[3]
+			}
+			return a[1]
+		}
 		switch args[0] {
 		case "add":
 			if f.failReg {
 				return "", errors.New("access denied")
 			}
-			// reg add KEY /ve /t REG_SZ /d DATA /f
-			if len(args) != 8 || args[2] != "/ve" || args[3] != "/t" || args[4] != "REG_SZ" || args[5] != "/d" || args[7] != "/f" {
+			switch {
+			case len(args) == 8 && args[2] == "/ve" && args[3] == "/t" && args[4] == "REG_SZ" && args[5] == "/d" && args[7] == "/f":
+				f.reg[args[1]] = args[6] // reg add KEY /ve /t REG_SZ /d DATA /f
+			case len(args) == 9 && args[2] == "/v" && args[4] == "/t" && args[5] == "REG_SZ" && args[6] == "/d" && args[8] == "/f":
+				f.reg[args[1]+`\`+args[3]] = args[7] // reg add KEY /v NAME /t REG_SZ /d DATA /f
+				if args[3] == "vpncell-keepalive" {
+					f.running++
+				}
+			default:
 				f.t.Fatalf("unexpected reg add arguments %q", args)
 			}
-			f.reg[args[1]] = args[6]
 			return "", nil
 		case "query":
-			if _, ok := f.reg[args[1]]; ok {
+			if _, ok := f.reg[valueKey(args)]; ok {
 				return "", nil
 			}
 			return "", errors.New("exit status 1")
 		case "delete":
-			delete(f.reg, args[1])
+			delete(f.reg, valueKey(args))
 			return "", nil
 		}
 	}
@@ -101,7 +134,7 @@ func profileDir(f *fakeWindows) string {
 
 func TestWindowsSetup(t *testing.T) {
 	s, f, out := newTestSetup(t)
-	if err := s.Setup(false); err != nil {
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	dir := profileDir(f)
@@ -150,7 +183,7 @@ func TestWindowsSetup(t *testing.T) {
 
 func TestWindowsSetupStrictAndRerun(t *testing.T) {
 	s, f, out := newTestSetup(t)
-	if err := s.Setup(true); err != nil {
+	if err := s.Setup(true, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "dom.security.https_first_schemeless") {
@@ -159,14 +192,14 @@ func TestWindowsSetupStrictAndRerun(t *testing.T) {
 	// A rerun with the same relay changes nothing; a new relay replaces it.
 	exe := filepath.Join(profileDir(f), "vpncell-native-wsl.exe")
 	st1, _ := os.Stat(exe)
-	if err := s.Setup(false); err != nil {
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	if st2, _ := os.Stat(exe); !st2.ModTime().Equal(st1.ModTime()) {
 		t.Errorf("an identical relay was copied again")
 	}
 	os.WriteFile(s.relaySrc, []byte("MZ-relay-v2"), 0o755)
-	if err := s.Setup(false); err != nil {
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(exe); string(b) != "MZ-relay-v2" {
@@ -205,7 +238,7 @@ func TestWindowsSetupRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s, f, _ := newTestSetup(t)
 			c.mod(s, f)
-			err := s.Setup(false)
+			err := s.Setup(false, KeepAliveLeave)
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("error %v, want one containing %q", err, c.wantErr)
 			}
@@ -229,7 +262,7 @@ func TestWindowsSetupRefusals(t *testing.T) {
 
 func TestWindowsRemove(t *testing.T) {
 	s, f, out := newTestSetup(t)
-	if err := s.Setup(false); err != nil {
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
@@ -256,7 +289,7 @@ func TestWindowsRemove(t *testing.T) {
 
 func TestWindowsRemoveKeepsForeignFiles(t *testing.T) {
 	s, f, _ := newTestSetup(t)
-	if err := s.Setup(false); err != nil {
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
 		t.Fatal(err)
 	}
 	other := filepath.Join(profileDir(f), "notes.txt")
@@ -334,5 +367,123 @@ func TestDistroFromRoot(t *testing.T) {
 		if got := distroFromRoot(in); got != want {
 			t.Errorf("distroFromRoot(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+const runKeepAlive = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\vpncell-keepalive`
+
+func TestWindowsKeepAlive(t *testing.T) {
+	s, f, out := newTestSetup(t)
+	if err := s.Setup(false, KeepAliveAdd); err != nil {
+		t.Fatal(err)
+	}
+	// The logon entry runs the relay without a window, with the quoted path
+	// of a user name that has a space.
+	want := `conhost.exe --headless "` + fakeLocalAppData + `\vpncell\vpncell-native-wsl.exe" --keep-alive`
+	if got := f.reg[runKeepAlive]; got != want {
+		t.Errorf("Run value %q, want %q", got, want)
+	}
+	// It is started now, detached, with the path as one quoted argument.
+	if len(f.started) != 1 || !strings.Contains(f.started[0], `'"`+fakeLocalAppData+`\vpncell\vpncell-native-wsl.exe"'`) ||
+		!strings.Contains(f.started[0], "'--headless'") || !strings.Contains(f.started[0], "'--keep-alive'") || !strings.Contains(f.started[0], "-WindowStyle Hidden") {
+		t.Errorf("start commands: %v", f.started)
+	}
+	for _, w := range []string{"keep-alive:   on", "every Windows logon", "keep-alive.log"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("output lacks %q:\n%s", w, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "instanceIdleTimeout") {
+		t.Errorf("the lifetime note is printed although the keep-alive is on:\n%s", out.String())
+	}
+	// A rerun registers it again without a second logon entry.
+	if err := s.Setup(false, KeepAliveAdd); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for k := range f.reg {
+		if strings.HasSuffix(k, `\vpncell-keepalive`) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d keep-alive entries", n)
+	}
+}
+
+// Plain setup says what the lifetime is and how to change it, and leaves an
+// existing keep-alive alone.
+func TestWindowsSetupLeavesKeepAlive(t *testing.T) {
+	s, f, out := newTestSetup(t)
+	if err := s.Setup(false, KeepAliveAdd); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.reg[runKeepAlive]; !ok {
+		t.Errorf("a plain setup removed the keep-alive entry")
+	}
+	for _, w := range []string{"about 20 s", "--keep-alive", "instanceIdleTimeout=-1 under [general]", "all distributions"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("the lifetime note lacks %q:\n%s", w, out.String())
+		}
+	}
+}
+
+func TestWindowsNoKeepAlive(t *testing.T) {
+	s, f, out := newTestSetup(t)
+	if err := s.Setup(false, KeepAliveAdd); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := s.Setup(false, KeepAliveRemove); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.reg[runKeepAlive]; ok {
+		t.Errorf("the logon entry is still there")
+	}
+	if !strings.Contains(out.String(), "removed the keep-alive logon entry and stopped 1 running instance") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	// The relay Firefox uses stays registered.
+	if _, ok := f.reg[`HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell`]; !ok {
+		t.Errorf("the native messaging host was removed too")
+	}
+	// Nothing to remove the second time, and no error.
+	out.Reset()
+	if err := s.Setup(false, KeepAliveRemove); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "removed the keep-alive") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+func TestWindowsRemoveAlsoRemovesKeepAlive(t *testing.T) {
+	s, f, _ := newTestSetup(t)
+	if err := s.Setup(false, KeepAliveAdd); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reg) != 0 || f.running != 0 {
+		t.Errorf("left behind: %v, %d running", f.reg, f.running)
+	}
+}
+
+// If the keep-alive cannot start now, setup says so but the entry stays: it
+// starts at the next logon.
+func TestWindowsKeepAliveStartFails(t *testing.T) {
+	s, f, _ := newTestSetup(t)
+	f.failStart = true
+	err := s.Setup(false, KeepAliveAdd)
+	if err == nil || !strings.Contains(err.Error(), "next Windows logon") {
+		t.Fatalf("error %v", err)
+	}
+	if _, ok := f.reg[runKeepAlive]; !ok {
+		t.Errorf("the logon entry was not registered")
 	}
 }

@@ -90,7 +90,13 @@ func startFirefox(t testing.TB, ext bool, prefs map[string]any) *browser {
 		}
 		p[k] = v
 	}
-	s, err := webdriver.New(base, map[string]any{"binary": firefoxExe, "args": []string{"-headless"}, "prefs": p})
+	s, err := webdriver.New(base, map[string]any{
+		"binary": firefoxExe,
+		// -no-remote: a Firefox that runs already (Windows starts one at logon
+		// when a desktop session exists) must not take the new instance over.
+		"args":  []string{"-headless", "-no-remote"},
+		"prefs": p,
+	})
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
@@ -148,6 +154,9 @@ return ContextualIdentityService.create(arguments[0], "fingerprint", "blue").use
 }
 
 func (b *browser) removeContainer(id int) {
+	if b.s == nil { // the test closed the browser
+		return
+	}
 	b.chrome(cisImport+`
 ContextualIdentityService.remove(arguments[0]);`, []any{id}, nil)
 }

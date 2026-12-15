@@ -554,6 +554,28 @@ proxy settings are restored); a hard kill of the test binary can leave the
 HKCU proxy settings, the relay's settings, or `C:\w7\cap.etl`, and a
 running `pktmon` (`pktmon stop`).
 
+Lifetime tests (W8, #118): `TestWinLifetime*` and `TestWinSystemdFdStoreAndScopes`
+in `test/winbrowser` wait for WSL to stop the distro (about 19 s) and use
+`wsl --shutdown` and `windows-setup --keep-alive`. They need the lab to run
+as a systemd service (`vpncell-lab-w7.service`, started by the harness), not
+as a background job of a `wsl.exe --exec` session, which kept the distro up.
+A hard kill of the test binary can leave a keep-alive entry
+(`windows-setup --no-keep-alive` removes it) or the service
+(`systemctl stop vpncell-lab-w7`).
+
+Interactive logon on lab-win11 (W8, 2026-12-15): the unattended install's
+autologon covered only the first three logons, so the VM had no console
+session, and a logon entry such as the keep-alive's never ran. For the
+logon test, autologon was switched on for the `vpncell` account
+(`AutoAdminLogon`, `DefaultUserName`, `DefaultPassword` under
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`; the password is the
+env file's) and the VM rebooted. **It was reverted the same day**
+(`AutoAdminLogon=0`, `DefaultPassword` removed, rebooted: no console
+session, no stored password). With a console session Windows also starts
+Firefox at logon, so the tests start theirs with `-no-remote`. The VM's address is
+DHCP: if `LAB_WIN11_ADDR` in the env file is stale, ask Proxmox
+(`qm guest cmd 134 network-get-interfaces`).
+
 Windows-side tests (W5, #115): `test/lab/win11/relay-test.sh` cross-compiles
 the `internal/wslrelay` test binary, copies it to the Windows profile and
 runs it on Windows twice, with the tests' fake `wsl.exe` and with the real

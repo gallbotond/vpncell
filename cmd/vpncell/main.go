@@ -50,7 +50,7 @@ Firefox:
   firefox-setup --user              install the native messaging manifest for you
   firefox-policy install [--strict] (root) Firefox policy that stops HTTPS-record
                                     lookups outside the proxy (README "Firefox")
-  windows-setup [--strict|--remove] (WSL2) set up Windows Firefox for your Windows user
+  windows-setup [--keep-alive|--remove] (WSL2) set up Windows Firefox; --keep-alive keeps profiles up
 
 Other:
   version

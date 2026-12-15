@@ -52,6 +52,15 @@ func runChild(opts string) int {
 // in the distro.
 const killMarker = "7777.123"
 
+// testExe is this test binary, which acts as wsl.exe in the fake mode.
+func testExe(t *testing.T) string {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
 // pattern is the byte at offset i of the generated output.
 func pattern(i int) byte { return byte(i % 251) }
 

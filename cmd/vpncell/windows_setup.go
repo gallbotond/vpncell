@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gallbotond/vpncell/internal/brand"
@@ -37,6 +38,11 @@ const (
 	winRelayName    = "vpncell-native-wsl.exe"
 	winManifestName = "vpncell-native.json"
 	winRegKey       = `HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\` + brand.NativeHost
+	// The keep-alive logon entry (DESIGN.md §17.4 item 7): a per-user Run
+	// value, which needs no admin and no Task Scheduler and shows in
+	// Windows' list of startup apps.
+	winRunKey       = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+	winKeepAliveVal = "vpncell-keepalive"
 	winPolicyBase   = `HKLM:\SOFTWARE\Policies\Mozilla\Firefox\Preferences`
 )
 
@@ -110,11 +116,16 @@ func windowsExe(name string) (string, error) {
 	if p, err := exec.LookPath(name); err == nil {
 		return p, nil
 	}
-	if m, _ := filepath.Glob("/mnt/*/Windows/System32/" + name); len(m) > 0 {
-		sort.Strings(m)
-		return m[0], nil
+	for _, pattern := range []string{
+		"/mnt/*/Windows/System32/" + name,
+		"/mnt/*/Windows/System32/WindowsPowerShell/v1.0/" + name, // powershell.exe
+	} {
+		if m, _ := filepath.Glob(pattern); len(m) > 0 {
+			sort.Strings(m)
+			return m[0], nil
+		}
 	}
-	return "", fmt.Errorf("%s: not found in PATH or in /mnt/*/Windows/System32 (is the Windows drive mounted?)", name)
+	return "", fmt.Errorf("%s: not found in PATH or in the Windows system directory under /mnt/* (is the Windows drive mounted?)", name)
 }
 
 // runWindows runs a Windows program from a Windows working directory (a
@@ -198,8 +209,76 @@ func (s *winSetup) localDir() (linux, windows string, err error) {
 	return filepath.Join(lin, brand.Name), la + `\` + brand.Name, nil
 }
 
+// keepAliveCommand is the command line of the logon entry. conhost
+// --headless gives the console program the console it needs without a
+// window.
+func keepAliveCommand(winExe string) string {
+	return `conhost.exe --headless "` + winExe + `" ` + wslrelay.KeepAliveFlag
+}
+
+// psSingle quotes s for a PowerShell single-quoted string.
+func psSingle(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// startKeepAlive starts the keep-alive now, detached from this terminal (a
+// process started through interop would otherwise end with it). It does
+// nothing if one runs already (the relay holds a lock).
+func (s *winSetup) startKeepAlive(winExe string) error {
+	script := "Start-Process -FilePath conhost.exe -WindowStyle Hidden -ArgumentList " +
+		psSingle("--headless") + "," + psSingle(`"`+winExe+`"`) + "," + psSingle(wslrelay.KeepAliveFlag)
+	_, err := s.run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	return err
+}
+
+// stopKeepAlive ends running keep-alive processes (not Firefox's relay, which
+// is the same program without the flag) and returns how many it found.
+func (s *winSetup) stopKeepAlive() (int, error) {
+	script := `$n = 0; Get-CimInstance Win32_Process -Filter "Name='` + winRelayName + `'" | ` +
+		`Where-Object { $_.CommandLine -match [regex]::Escape('` + wslrelay.KeepAliveFlag + `') } | ` +
+		`ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; $n`
+	out, err := s.run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	return n, nil
+}
+
+// removeKeepAlive deletes the logon entry and stops what runs. It returns
+// whether an entry existed.
+func (s *winSetup) removeKeepAlive() (bool, error) {
+	existed := false
+	if _, err := s.run("reg.exe", "query", winRunKey, "/v", winKeepAliveVal); err == nil {
+		existed = true
+		if _, err := s.run("reg.exe", "delete", winRunKey, "/v", winKeepAliveVal, "/f"); err != nil {
+			return true, fmt.Errorf("removing the keep-alive entry: %w", err)
+		}
+	}
+	n, err := s.stopKeepAlive()
+	if err != nil {
+		return existed, fmt.Errorf("stopping the keep-alive: %w", err)
+	}
+	switch {
+	case existed && n > 0:
+		fmt.Fprintf(s.out, "removed the keep-alive logon entry and stopped %d running instance(s)\n", n)
+	case existed:
+		fmt.Fprintln(s.out, "removed the keep-alive logon entry")
+	case n > 0:
+		fmt.Fprintf(s.out, "stopped %d running keep-alive instance(s)\n", n)
+	}
+	return existed || n > 0, nil
+}
+
+// KeepAlive selects what Setup does about the keep-alive.
+type KeepAlive int
+
+const (
+	KeepAliveLeave  KeepAlive = iota // do not touch an existing entry
+	KeepAliveAdd                     // register the logon entry and start it now
+	KeepAliveRemove                  // remove the logon entry and stop it
+)
+
 // Setup does the per-user setup and prints what it did.
-func (s *winSetup) Setup(strict bool) error {
+func (s *winSetup) Setup(strict bool, keep KeepAlive) error {
 	if err := s.precheck(); err != nil {
 		return err
 	}
@@ -229,6 +308,25 @@ func (s *winSetup) Setup(strict bool) error {
 	}
 	fmt.Fprintf(s.out, "Windows Firefox set up for your Windows user:\n  distribution: %s\n  relay:        %s\n  manifest:     %s\n  registry:     %s\n",
 		s.distro, winExe, winManifest, winRegKey)
+	switch keep {
+	case KeepAliveAdd:
+		cmd := keepAliveCommand(winExe)
+		if _, err := s.run("reg.exe", "add", winRunKey, "/v", winKeepAliveVal, "/t", "REG_SZ", "/d", cmd, "/f"); err != nil {
+			return fmt.Errorf("registering the keep-alive logon entry: %w", err)
+		}
+		if err := s.startKeepAlive(winExe); err != nil {
+			return fmt.Errorf("starting the keep-alive: %w (it will start at your next Windows logon)", err)
+		}
+		fmt.Fprintf(s.out, "  keep-alive:   on. %s holds the distribution from now on and at every Windows logon\n                (entry %s under %s;\n                log %s\\%s)\n",
+			winRelayName, winKeepAliveVal, winRunKey, winDir, wslrelay.KeepAliveLog)
+	case KeepAliveRemove:
+		if _, err := s.removeKeepAlive(); err != nil {
+			return err
+		}
+	}
+	if keep != KeepAliveAdd {
+		fmt.Fprintf(s.out, "\nLifetime: WSL stops the distribution about 20 s after the last Windows program that uses it ends (Firefox with the\nextension, a WSL terminal), and with it every profile. To keep profiles up without them, run `vpncell windows-setup\n--keep-alive`, or set instanceIdleTimeout=-1 under [general] in %%USERPROFILE%%\\.wslconfig (it applies to all distributions).\n")
+	}
 	fmt.Fprintf(s.out, "\nFirefox policy (optional; needs an elevated PowerShell). It stops Firefox looking up HTTPS records\noutside the proxy (README \"Firefox\"). Add:\n\n  %s\n\nRemove:\n\n  %s\n\nRestart Firefox to apply it. `vpncell windows-setup --remove` undoes the per-user setup above.\n",
 		policyAddCommand(strict), policyRemoveCommand())
 	return nil
@@ -244,6 +342,9 @@ func (s *winSetup) Remove() error {
 		return err
 	}
 	var problems []string
+	if _, err := s.removeKeepAlive(); err != nil {
+		problems = append(problems, err.Error())
+	}
 	if _, err := s.run("reg.exe", "query", winRegKey); err == nil { // exists
 		if _, err := s.run("reg.exe", "delete", winRegKey, "/f"); err != nil {
 			problems = append(problems, fmt.Sprintf("removing %s: %v", winRegKey, err))
@@ -368,14 +469,23 @@ func policyRemoveCommand() string {
 func cmdWindowsSetup(args []string) error {
 	fs := flag.NewFlagSet("windows-setup", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	remove := fs.Bool("remove", false, "undo the per-user setup")
+	remove := fs.Bool("remove", false, "undo the per-user setup (also the keep-alive)")
 	strict := fs.Bool("strict", false, "also print the policy for HTTPS-First (as `firefox-policy install --strict`)")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (*remove && *strict) {
-		return errors.New("usage: vpncell windows-setup [--strict] | --remove\n  (inside the WSL2 distribution) set up Windows Firefox for your Windows user:\n  copies the relay, writes its settings and Firefox's manifest, registers it under HKCU")
+	keepOn := fs.Bool("keep-alive", false, "keep the distribution (and so the profiles) running without Firefox or a terminal: a logon entry holds it")
+	keepOff := fs.Bool("no-keep-alive", false, "remove the keep-alive again")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (*remove && (*strict || *keepOn || *keepOff)) || (*keepOn && *keepOff) {
+		return errors.New("usage: vpncell windows-setup [--strict] [--keep-alive | --no-keep-alive] | --remove\n  (inside the WSL2 distribution) set up Windows Firefox for your Windows user:\n  copies the relay, writes its settings and Firefox's manifest, registers it under HKCU;\n  --keep-alive also keeps the distribution running (a logon entry that holds it)")
 	}
 	s := newWinSetup()
 	if *remove {
 		return s.Remove()
 	}
-	return s.Setup(*strict)
+	keep := KeepAliveLeave
+	switch {
+	case *keepOn:
+		keep = KeepAliveAdd
+	case *keepOff:
+		keep = KeepAliveRemove
+	}
+	return s.Setup(*strict, keep)
 }

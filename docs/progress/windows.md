@@ -7,24 +7,18 @@ packaging, services and signing are
 only after the approved design for #69 (PR #99) is merged; it was
 merged on 2026-11-29.
 
-**Current step (2026-12-06):** W7 (#117) is done. Windows Firefox 161.0.1
-with the extension, through the relay and the WSL2 distro, works end to end
-(`test/winbrowser`, run on `lab-win11` by `test/lab/win11/browser-test.sh`):
-identity and exit per container, default tabs and private windows direct, no
-access to the host or its LAN, and a stopped distro means fail closed in about
-0.4 s with nothing on the wire and nothing at a process that took the
-profile's port. The extension is now platform-aware: **no grace period** and
-the fail-closed target **`0.0.0.0:1`** on Windows (measured: `127.0.0.1:1`
-and `::1` are squattable there, 52–77 connections per failed load; `0.0.0.0`
-and `::` reach nothing). A real leak was found and fixed for all platforms:
-a mapped container whose profile was unreachable **failed over to the
-browser's own proxy** (a Windows system proxy; a manual proxy on Linux), and
-now every SOCKS answer ends in `null`. Mirrored mode reserves the daemon's
-port against Windows processes in both directions; a squatter that takes a
-port while the distro is stopped denies the profile but cannot receive
-traffic, because the daemon refuses to hand out credentials for a port it
-could not bind. A standard user can bind `127.0.0.1:700` (no privileged
-ports). Next: W8 (#118), distro lifetime.
+**Current step (2026-12-15):** W8 (#118) is done. Measured on `lab-win11`: WSL
+stops an idle distro about 18.7 s after the last Windows process that uses
+it ends (the relay holds it while Firefox runs; a terminal does too), and the
+profile's port is free for Windows at once. `vpncell windows-setup
+--keep-alive` adds a per-user `Run` entry (no admin, no Task Scheduler) that
+runs the relay in `--keep-alive` mode: one hidden `wsl.exe` holds the distro,
+is started again after `wsl --shutdown` (12 s), and `--no-keep-alive` or
+`--remove` undoes it. Checked end to end with a real logon (the entry
+started it about a minute after logon). `instanceIdleTimeout=-1` works only
+under `[general]` in `.wslconfig` (not `[wsl2]`). Scopes and the fd store
+work under WSL's systemd: a daemon restart keeps the profiles, listeners and
+sessions. Next: W9 (#119), NAT mode and the WSL suite on `windows-latest`.
 
 W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
 `-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
@@ -89,3 +83,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | #115 (W5) | `feat/win-w5-relay` | [#150](https://github.com/gallbotond/vpncell/pull/150) | relay `vpncell-native-wsl.exe` (`internal/wslrelay`), shipped in the `.deb`; job object; tests incl. `windows-relay` CI job and `relay-test.sh` |
 | #116 (W6) | `feat/win-w6-setup` | [#151](https://github.com/gallbotond/vpncell/pull/151) | `vpncell windows-setup [--strict\|--remove]`, `vpncell env [--powershell]`; policy commands for HKLM; refusals |
 | #117 (W7) | `feat/win-w7-firefox` | [#153](https://github.com/gallbotond/vpncell/pull/153) | `test/winbrowser`, `browser-test.sh`; extension: Windows grace/target (`0.0.0.0:1`), no failover to the browser proxy (all platforms), Linux test `TestBrowserNoFailoverToBrowserProxy`; Firefox + geckodriver on lab-win11 |
+| #118 (W8) | `feat/win-w8-lifetime` | [#154](https://github.com/gallbotond/vpncell/pull/154) | `windows-setup --keep-alive`/`--no-keep-alive`, relay `--keep-alive` mode; lifetime measurements; `TestWinLifetime*`, `TestWinSystemdFdStoreAndScopes` |

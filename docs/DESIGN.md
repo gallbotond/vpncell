@@ -2775,7 +2775,7 @@ endpoint.
   ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
 - **Lifetime.** A distro stays up only while a Windows process holds it
   (a `wsl.exe` or a terminal). A systemd service alone does not. Then
-  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it)
+  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it; under `[general]`, see item 7)
   and the VM after `vmIdleTimeout` (60 s)
   ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config),
   [FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
@@ -2928,7 +2928,53 @@ not change:
    and nothing is forwarded). For profiles that must stay up without
    either, the companion can add a logon task that keeps one hidden
    `wsl.exe` running, or the user sets `instanceIdleTimeout=-1`. The user
-   chooses; the docs explain both.
+   chooses; the docs explain both. Measured and built in W8 (#118, on
+   `lab-win11`, WSL 3.0.5, mirrored mode):
+   - **Idle stop:** the distro stops **about 18.7 s** after the last
+     Windows process that uses it ends (the same with the daemon, the lab
+     and two tunnels up: `TestWinLifetimeIdle`; after Firefox ended:
+     18.4 s, `TestWinLifetimeFirefox`). Its SOCKS port is free for a
+     Windows process at once. While Firefox runs with the extension, the
+     relay alone holds the distro and the daemon stays up (checked over
+     45 s).
+   - **What does not hold the distro:** daemons and units (systemd
+     services, `vpncelld`, tunnels), login sessions that remain after a
+     `wsl.exe -u <user>` command, and a background process a command left
+     running (`setsid nohup sleep`, tested). One exception was found:
+     `vpncell-lab`, started with `setsid nohup … &` from a
+     `wsl.exe --exec bash -s` session, kept the distro up indefinitely
+     while the same shape with `sleep`, or `systemd-run`, did not. The
+     cause is not pinned down; start long-running programs as services.
+   - **`instanceIdleTimeout=-1`** keeps the distro up, but belongs under
+     **`[general]`** in `%USERPROFILE%\.wslconfig`, not `[wsl2]` (WSL
+     reports `Unknown key 'wsl2.instanceIdleTimeout'` and ignores it). It
+     applies to all distributions and ends only with `wsl --shutdown`.
+   - **Keep-alive** (`vpncell windows-setup --keep-alive`, built): a
+     per-user entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+     (not a Task Scheduler task: it needs no admin and no password, and it
+     shows in Windows' list of startup apps) runs
+     `conhost.exe --headless vpncell-native-wsl.exe --keep-alive`. That mode
+     of the relay runs `wsl.exe -d <distro> --exec /bin/sleep infinity`
+     inside its job object (so nothing outlives it), starts it again with
+     a delay of 2 s growing to 60 s when it ends (`wsl --shutdown`, an
+     update; the distro was back after 12 s), holds a lock so that only one
+     runs, and logs to `keep-alive.log` next to the relay. `--keep-alive`
+     also starts it at once, detached; `--no-keep-alive` and `--remove` delete
+     the entry and stop the running instance (not Firefox's relay, which is the
+     same program without the flag); the distro stops 18 s later.
+   - **Logon, end to end:** with the entry registered and an interactive
+     logon (autologon on `lab-win11`, a reboot), the entry started the
+     keep-alive about one minute after the logon (Windows delays startup
+     apps); the distro was up with no terminal and no Firefox. Without an
+     interactive logon nothing starts it: the keep-alive is for a user who
+     logs on, not a service.
+   - **Scopes and the fd store under WSL's systemd** (§13, checked by
+     `TestWinSystemdFdStoreAndScopes`): `FileDescriptorStoreMax=256` and
+     `FileDescriptorStorePreserve=yes` are in effect; after
+     `systemctl restart vpncelld` the store still holds its 3 descriptors,
+     the SOCKS listener is kept, the daemon takes the adopt path and the
+     profile stays up, and a session's systemd scope and its process
+     survive.
 8. **The Windows companion.** One Go program, `vpncell-native-wsl.exe`,
    plus its manifest. It runs `wsl.exe -d <distro> --exec
    /usr/lib/vpncell/vpncell-native` (distro name from its settings,
@@ -3529,7 +3575,7 @@ WSL-specific set:
 | `resolv.conf` stays private | during a profile session, `/mnt/wsl/resolv.conf` and another distro's `/etc/resolv.conf` are unchanged |
 | Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`). Built in `test/winbrowser` (W7): `TestWinContainers`, `TestWinContainerExitIP`, `TestWinDistroStopped`, run on `lab-win11` by `test/lab/win11/browser-test.sh` |
 | Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
-| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays |
+| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays. Built in `test/winbrowser` (W8): `TestWinLifetimeIdle`, `TestWinLifetimeFirefox`, `TestWinLifetimeKeepAlive` (also `wsl --shutdown` and `--no-keep-alive`), `TestWinSystemdFdStoreAndScopes` (daemon restart keeps profiles and sessions: fd store, scopes) |
 | Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
 | Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk. Mirrored mode is done (W7): `TestWinDistroStopped`, `TestWinPortTakenAcrossRestart`, `TestWinMirroredPortReservation`; NAT mode is W9 |
 
@@ -3653,8 +3699,8 @@ Open items (to settle during implementation, not decisions):
   replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
   the distro (`test/spikes/wslwg`).
 - ~~WSL2: whether mirrored mode reserves forwarded ports exclusively on
-  Windows~~ Done (W7): it does, in both directions (§17.4). Open: scopes
-  and the fd store under WSL's systemd (§17.4).
+  Windows~~ Done (W7): it does, in both directions (§17.4). ~~Scopes and
+  the fd store under WSL's systemd~~ Done (W8): they work (§17.4 item 7).
 - WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
   needs `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does
   not build. Check again on the Windows 11 VM, and arm64 when possible.
