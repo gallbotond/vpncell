@@ -93,6 +93,12 @@ func TestWinContainerExitIP(t *testing.T) {
 	if out, _ := wslRun("root", "test -f /root/w7-vm-wg.conf && echo yes"); !strings.Contains(out, "yes") {
 		t.Skip("no /root/w7-vm-wg.conf in the distro: run browser-test.sh with the test VM's WireGuard client (free-vm)")
 	}
+	// free-vm's WireGuard endpoint is IPv6-only (DESIGN.md §15.1): without
+	// IPv6 (the home network's, which comes and goes) the profile cannot
+	// connect, which says nothing about vpncell.
+	if out, _ := wslRun("root", "ip -6 route show default | head -1"); strings.TrimSpace(out) == "" {
+		t.Skip("the distro has no IPv6 default route: free-vm's WireGuard endpoint is IPv6-only")
+	}
 	const prof = "t-w7vm"
 	mustWSL(t, "root", "vpncell remove --kill "+prof+" >/dev/null 2>&1; vpncell import --replace --user vpncell "+prof+" /root/w7-vm-wg.conf >/dev/null && vpncell up "+prof+" >/dev/null && echo ok")
 	t.Cleanup(func() { wslRun("root", "vpncell remove --kill "+prof+" >/dev/null 2>&1") })

@@ -88,8 +88,14 @@ func stopKeepalive() {
 	keepalive = nil
 }
 
+// The lab runs as a systemd transient service, not as a background job of
+// this wsl.exe session: a process that a wsl.exe --exec session leaves
+// running keeps WSL from stopping the distro when nothing else holds it
+// (measured, W8; DESIGN.md §17.4 item 7), which would spoil every lifetime
+// test, and real daemons are services anyway.
 const labPrep = `
 set -e
+systemctl stop vpncell-lab-w7.service 2>/dev/null || true
 pkill -x vpncell-lab 2>/dev/null || true
 # Mirrored mode sends UDP to 127.0.0.1 to Windows, which answers only ports a
 # Linux process bound; the lab's WireGuard sockets are kernel sockets (W1).
@@ -98,7 +104,8 @@ ip rule del pref 0 $rule 2>/dev/null || true
 ip rule add pref 0 $rule
 for p in ` + profA + ` ` + profB + `; do vpncell remove --kill $p >/dev/null 2>&1 || true; done
 rm -f /run/vpncell-lab.log
-setsid nohup ` + w7DirLinux + `/vpncell-lab -dir /run/vpncell-lab -wg 2 > /run/vpncell-lab.log 2>&1 < /dev/null &
+systemd-run --quiet --no-block --unit=vpncell-lab-w7 -p StandardOutput=file:/run/vpncell-lab.log -p StandardError=file:/run/vpncell-lab.log \
+  ` + w7DirLinux + `/vpncell-lab -dir /run/vpncell-lab -wg 2
 for i in $(seq 1 60); do grep -q 'lab ready' /run/vpncell-lab.log 2>/dev/null && break; sleep 0.5; done
 grep -q 'lab ready' /run/vpncell-lab.log || { cat /run/vpncell-lab.log; echo "lab did not start"; exit 1; }
 n=0
@@ -135,7 +142,7 @@ func ensureLab(t testing.TB) {
 func teardownLab() {
 	wslRun("vpncell", "vpncell windows-setup --remove </dev/null")
 	wslRun("root", `for p in `+profA+` `+profB+`; do vpncell remove --kill $p >/dev/null 2>&1; done
-pkill -x vpncell-lab 2>/dev/null; ip rule del pref 0 to 127.0.0.1 ipproto udp dport 51901-52055 lookup local 2>/dev/null; true`)
+systemctl stop vpncell-lab-w7.service 2>/dev/null; pkill -x vpncell-lab 2>/dev/null; ip rule del pref 0 to 127.0.0.1 ipproto udp dport 51901-52055 lookup local 2>/dev/null; true`)
 	stopKeepalive()
 }
 
