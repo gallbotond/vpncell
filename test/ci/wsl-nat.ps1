@@ -108,7 +108,7 @@ if ($mode -ne $Mode) { throw "the distro runs in '$mode' mode, not '$Mode'" }
 # as on lab-win11).
 $bundleWsl = (wsl.exe -d $Distro -u root -- wslpath -a ($Bundle -replace '\\', '/') | Out-String).Trim()
 Log "bundle: $Bundle -> $bundleWsl"
-$copy = "set -eu; rm -rf /root/vpncell-itest; mkdir -p /root/vpncell-itest; cp -a '$bundleWsl'/. /root/vpncell-itest/; chmod +x /root/vpncell-itest/bin/itest; ls /root/vpncell-itest/bin"
+$copy = "set -eu; rm -rf /root/vpncell-itest; mkdir -p /root/vpncell-itest; cp -a '$bundleWsl'/. /root/vpncell-itest/; chmod +x /root/vpncell-itest/bin/itest; cp /root/vpncell-itest/test/lab/win11/itest-distro.sh /root/vpncell-itest/; ls /root/vpncell-itest/bin"
 Step 'copy the bundle' {
 	$rc = Invoke-WslScript $copy $StepTimeoutMinutes
 	return ($rc -eq 0)
@@ -117,7 +117,7 @@ Step 'copy the bundle' {
 # The suite. A timeout here is retried once (a freeze), a failing test is
 # not: it fails the job.
 $quoted = ($TestArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-$run = "VPNCELL_TEST_VM=0 bash /root/vpncell-itest/test/lab/win11/itest-distro.sh $quoted"
+$run = "VPNCELL_TEST_VM=0 bash /root/vpncell-itest/itest-distro.sh $quoted"
 $suiteRc = $null
 for ($try = 1; $try -le 2; $try++) {
 	Log "run the suite (attempt $try)"

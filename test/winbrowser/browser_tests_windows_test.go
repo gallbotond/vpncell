@@ -221,7 +221,10 @@ func firstWord(s string) string {
 func TestWinMirroredPortReservation(t *testing.T) {
 	ensureLab(t)
 	port := profilePort(t, profA)
-	mode := strings.TrimSpace(mustWSL(t, "vpncell", "wslinfo --networking-mode"))
+	mode := networkingMode(t)
+	if mode != "mirrored" {
+		t.Skipf("networking mode %q: this test measures mirrored mode; TestWinNATPortTakingWhileRunning is its NAT counterpart", mode)
+	}
 	t.Logf("networking mode %s; %s listens on 127.0.0.1:%d in the distro", mode, profA, port)
 
 	// 1. The daemon listens in the distro; can Windows bind the same port?
@@ -414,11 +417,18 @@ echo "--- vpncell socks:"; vpncell socks `+profA+` 2>&1 | sed -E 's#//[^@]*@#//<
 echo "--- listeners on port `+strconv.Itoa(port)+` in the distro:"; ss -ltnH 'sport = :`+strconv.Itoa(port)+`'
 echo "--- daemon log:"; journalctl -u vpncelld -b --no-pager -o cat | tail -12`)
 	t.Logf("distro after the restart with 127.0.0.1:%d taken by a Windows process:\n%s", port, out)
-	// The mechanism that keeps the traffic from the squatter: the daemon logs
-	// that it cannot listen and does not hand out credentials for a port it
-	// does not hold.
-	if !strings.Contains(out, "address already in use") || !strings.Contains(out, `no SOCKS listener for "`+profA+`"`) {
-		t.Errorf("the daemon neither reported the taken port nor refused to hand out credentials for it:\n%s", out)
+	nat := networkingMode(t) == "nat"
+	if !nat {
+		// The mechanism that keeps the traffic from the squatter: the daemon
+		// logs that it cannot listen and does not hand out credentials for a
+		// port it does not hold.
+		if !strings.Contains(out, "address already in use") || !strings.Contains(out, `no SOCKS listener for "`+profA+`"`) {
+			t.Errorf("the daemon neither reported the taken port nor refused to hand out credentials for it:\n%s", out)
+		}
+	} else if strings.Contains(out, "address already in use") {
+		// NAT mode: the distro does not see Windows' ports, so the daemon
+		// listens without a conflict (DESIGN.md §17.8, W9).
+		t.Errorf("in NAT mode the daemon should not see Windows' port conflict:\n%s", out)
 	}
 	waitFor(t, 60*time.Second, "the extension to reconnect", func() bool { return b.daemonUp() })
 	time.Sleep(3 * time.Second)
@@ -426,6 +436,21 @@ echo "--- daemon log:"; journalctl -u vpncelld -b --no-pager -o cat | tail -12`)
 	m := marker()
 	r := b.load(ca, false, "http://"+m+".example.com/?"+m, 30*time.Second)
 	t.Logf("container load with the port taken: ok=%v (%s); connections at the squatter: %d", r.ok, firstWord(r.text), hits())
+	if nat {
+		// KNOWN LIMITATION of NAT mode (DESIGN.md §17.8): the daemon holds
+		// the port in the distro, wslrelay.exe cannot take it on Windows, so
+		// the extension's connections, with the SOCKS credentials and the
+		// host names, reach the process that took it. Mirrored mode does not
+		// have this (it refuses the daemon's listen). If WSL changes this,
+		// the test fails: update §17.8 and the warnings with it.
+		if hits() == 0 {
+			t.Errorf("NAT mode: the process that took the port received nothing; the measured limitation (DESIGN.md §17.8) has changed")
+		}
+		if r.ok {
+			t.Errorf("a container loaded a page through a process that is not the daemon: %+v", r)
+		}
+		return
+	}
 	if n := hits(); n != 0 {
 		t.Errorf("the process that took the port received %d connection(s): the extension sent a mapped container's traffic to a port the daemon does not hold", n)
 	}

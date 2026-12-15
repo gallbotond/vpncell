@@ -56,6 +56,8 @@ type winSetup struct {
 	osRelease string
 	// inSession reports whether the caller runs inside a profile session.
 	inSession func() (bool, error)
+	// netMode is WSL's networking mode ("mirrored", "nat", or "").
+	netMode func() string
 	// run runs a Windows program through interop and returns its standard
 	// output.
 	run func(name string, args ...string) (string, error)
@@ -71,6 +73,7 @@ func newWinSetup() *winSetup {
 		relaySrc:  brand.WindowsRelay,
 		osRelease: "/etc/os-release",
 		inSession: callerInSession,
+		netMode:   platform.WSLNetworkingMode,
 		run:       runWindows,
 		wslpath: func(flag, p string) (string, error) {
 			out, err := exec.Command("wslpath", flag, p).Output()
@@ -327,10 +330,24 @@ func (s *winSetup) Setup(strict bool, keep KeepAlive) error {
 	if keep != KeepAliveAdd {
 		fmt.Fprintf(s.out, "\nLifetime: WSL stops the distribution about 20 s after the last Windows program that uses it ends (Firefox with the\nextension, a WSL terminal), and with it every profile. To keep profiles up without them, run `vpncell windows-setup\n--keep-alive`, or set instanceIdleTimeout=-1 under [general] in %%USERPROFILE%%\\.wslconfig (it applies to all distributions).\n")
 	}
+	if s.netMode != nil && s.netMode() == platform.WSLModeNAT {
+		io.WriteString(s.out, natModeNote)
+	}
 	fmt.Fprintf(s.out, "\nFirefox policy (optional; needs an elevated PowerShell). It stops Firefox looking up HTTPS records\noutside the proxy (README \"Firefox\"). Add:\n\n  %s\n\nRemove:\n\n  %s\n\nRestart Firefox to apply it. `vpncell windows-setup --remove` undoes the per-user setup above.\n",
 		policyAddCommand(strict), policyRemoveCommand())
 	return nil
 }
+
+// natModeNote is printed in WSL's NAT networking mode (DESIGN.md §17.4,
+// §17.8; measured in W9, #119).
+const natModeNote = `
+Networking: this WSL runs in NAT mode. Two limits (mirrored mode has neither; set networkingMode=mirrored under [wsl2]
+in %USERPROFILE%\.wslconfig, then run wsl --shutdown):
+  - There is no IPv6: a VPN endpoint that has only an IPv6 address cannot be reached.
+  - Windows' port for a profile is held by WSL's forwarding. If another Windows program takes that port while WSL
+    is stopped, the program receives the browser's connections to it, with the SOCKS login. Do not run untrusted
+    programs on this Windows account.
+`
 
 // Remove undoes Setup's per-user part and leaves nothing of it.
 func (s *winSetup) Remove() error {

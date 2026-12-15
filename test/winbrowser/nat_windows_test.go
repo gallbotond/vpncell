@@ -157,6 +157,12 @@ func TestWinNATPortTakingWhileRunning(t *testing.T) {
 			d, other := whoAnswers(addr, 20)
 			t.Logf("a second Windows process binds %-18s %-20s: BOUND; of 20 connections to %s the daemon answered %d, others %d, the squatter received %d",
 				a, o, addr, d, other, hits())
+			// Measured: the first listener keeps the connections (the relay's
+			// 127.0.0.1 socket is more specific than a wildcard and was there
+			// first). If a squatter ever receives one, §17.8 is out of date.
+			if h := hits(); h != 0 || d != 20 {
+				t.Errorf("a squatter bound %s (%s) while the daemon was forwarded and got %d of 20 connections (daemon %d)", a, o, h, d)
+			}
 			stop()
 		}
 	}
@@ -202,6 +208,14 @@ func TestWinNATPortTakenAcrossRestart(t *testing.T) {
 			d, other := whoAnswers(addr, 20)
 			t.Logf("squatter bound %s %s while the distro was stopped; of 20 connections from Windows the daemon answered %d, others %d, the squatter received %d",
 				addr, o, d, other, hits())
+			// KNOWN LIMITATION of NAT mode (DESIGN.md §17.8): the daemon
+			// listens in the distro (it cannot see Windows' ports), and
+			// wslrelay.exe cannot take the port, so the squatter gets all of
+			// it, whatever socket option it used. Mirrored mode refuses the
+			// daemon's listen instead. If this changes, update §17.8.
+			if h := hits(); h != 20 || d != 0 {
+				t.Errorf("NAT mode, squatter first (%s): the squatter got %d of 20 connections and the daemon %d; the measured limitation (DESIGN.md §17.8) has changed", o, h, d)
+			}
 		})
 	}
 }

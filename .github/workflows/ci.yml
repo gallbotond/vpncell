@@ -132,6 +132,10 @@ jobs:
   # endpoints) are left out, and no secrets are used. About 1 % of WSL2 jobs
   # freeze here (actions/runner-images#14938): test/ci/wsl-nat.ps1 gives each
   # step a timeout and one retry.
+  # ^TestBrowser (Linux Firefox, snap, in the distro) is left out: it needs
+  # a desktop session's portal, which a WSL2 distro has not, and Windows
+  # Firefox is what the Windows version ships (tested in test/winbrowser on
+  # lab-win11, W7).
   wsl-nat:
     name: wsl-nat
     runs-on: windows-latest
@@ -147,6 +151,7 @@ jobs:
         run: >-
           & "${{ github.workspace }}\bundle\test\ci\wsl-nat.ps1"
           -Bundle "${{ github.workspace }}\bundle"
+          -TestArgs '-test.skip','^TestBrowser'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
