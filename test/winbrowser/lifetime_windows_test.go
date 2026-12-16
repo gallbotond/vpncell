@@ -71,6 +71,10 @@ func TestWinLifetimeIdle(t *testing.T) {
 	ensureLab(t)
 	port := profilePort(t, profA)
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	if networkingMode(t) == "nat" {
+		// WSL forwards a new listener within about a second.
+		waitDaemonReachable(t, addr)
+	}
 	if ln, err := net.Listen("tcp", addr); err == nil {
 		ln.Close()
 		t.Fatalf("Windows could bind %s while the distro serves it", addr)

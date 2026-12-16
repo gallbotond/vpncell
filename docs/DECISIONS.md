@@ -42,7 +42,9 @@ merged to `main`, no Windows or macOS platform code is written.
   native messaging relay. Windows programs outside WSL are not confined:
   `vpncell env` (best effort, not fail-closed, may leak DNS) is all they
   get. Mirrored networking mode is supported and tested first; NAT mode
-  follows. The spike behind mirrored mode first passed on 2026-11-29:
+  followed in W9 (#119) with two limits: no IPv6, and a Windows process
+  that takes a profile's port while WSL is stopped receives the browser's
+  connections (DESIGN.md §17.8). The spike behind mirrored mode first passed on 2026-11-29:
   kernel WireGuard handshake replies reach the distro in that mode, for
   an IPv6 endpoint (§17.4 item 6, `test/spikes/wslwg`). An IPv4 endpoint
   is not tested yet: the lab has none.

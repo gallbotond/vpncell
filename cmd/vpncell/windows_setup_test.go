@@ -124,6 +124,7 @@ func newTestSetup(t *testing.T) (*winSetup, *fakeWindows, *bytes.Buffer) {
 	return &winSetup{
 		out: &out, wsl: true, distro: "Ubuntu-26.04", relaySrc: relay, osRelease: osr,
 		inSession: func() (bool, error) { return false, nil },
+		netMode:   func() string { return "mirrored" },
 		run:       f.run, wslpath: f.wslpath,
 	}, f, &out
 }
@@ -485,5 +486,27 @@ func TestWindowsKeepAliveStartFails(t *testing.T) {
 	}
 	if _, ok := f.reg[runKeepAlive]; !ok {
 		t.Errorf("the logon entry was not registered")
+	}
+}
+
+// W9 (#119): in NAT mode windows-setup says what NAT mode cannot do; in
+// mirrored mode it does not.
+func TestWindowsSetupNATNote(t *testing.T) {
+	s, _, out := newTestSetup(t)
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "NAT mode") {
+		t.Errorf("mirrored mode: unexpected NAT note:\n%s", out)
+	}
+	s, _, out = newTestSetup(t)
+	s.netMode = func() string { return "nat" }
+	if err := s.Setup(false, KeepAliveLeave); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"NAT mode", "no IPv6", "networkingMode=mirrored", "takes that port while WSL"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("NAT note lacks %q:\n%s", want, out)
+		}
 	}
 }

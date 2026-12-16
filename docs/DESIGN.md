@@ -2908,8 +2908,30 @@ not change:
 6. **Networking mode.** NAT mode works for IPv4 endpoints. Mirrored
    mode is needed for IPv6-only endpoints and for prompt reconnects, so the
    docs recommend it, and `vpncell status` shows the mode and warns when
-   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode is
-   supported and tested first (decision 2026-11-29); NAT mode follows.
+   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode was
+   supported and tested first (decision 2026-11-29); NAT mode followed in
+   W9 (#119) and is supported too, with the limits below.
+   - **NAT mode: measured (W9, 2026-12-15, `lab-win11` and the
+     `windows-latest` runner).** The distro has an `eth0` in a private
+     `172.x.x.x/20` network (`172.30.96.0/20` on `lab-win11`) with the
+     Windows host as gateway and DNS (`10.255.255.254` through DNS
+     tunnelling), IPv4 only: `curl -6` fails. The integration suite passes
+     in NAT mode like in mirrored mode, with the same exceptions (no
+     NetworkManager, no XFRM, no Linux Firefox; the free-vm tests need
+     IPv6). The kernel WireGuard handshake works without the `ip rule` that
+     mirrored mode needs. Windows Firefox with the extension, through
+     `wslrelay.exe`'s forwarding and the relay of §17.8: containers,
+     fail-closed state, distro stopped, system-proxy fallback, lifetime and
+     keep-alive tests pass.
+   - **The distro's subnet overlaps the test networks.** WSL picks the
+     NAT subnet from `172.16.0.0/12`, and the lab's destinations include
+     `172.30.0.0/16`. The Windows host sends mDNS and ARP to the distro's
+     `eth0`, and the distro itself talks NTP from its `172.30.x` address,
+     so the leak capture of the integration suite saw "packets to test
+     destinations" that were not profile traffic (four tests failed). In
+     NAT mode the capture now leaves out the interface's own subnet
+     (`natSubnetExclusion` in `test/integration/capture_test.go`); a leak
+     to a lab address outside that subnet (`172.30.0.80`) is still found.
    - **Kernel WireGuard in mirrored mode: verified (2026-11-29).**
      WireGuard's UDP socket is a kernel socket in the distro's network
      namespace (§4.3 step 2). WSL's port tracker learns the distro's
@@ -3083,16 +3105,34 @@ not change:
 **What is weaker than on Linux:**
 
 - **The forwarded port on Windows.** In NAT mode `wslrelay.exe` binds
-  `127.0.0.1:<port>` with `SO_REUSEADDR`, not exclusively. A Windows
-  process that binds the port first takes it, and one that binds with
-  `SO_REUSEADDR` too may share it, with "non-deterministic" delivery
-  ([Winsock](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
-  - Such a process would receive a container's requests and the SOCKS
-    credentials. This is the Windows port-squatting risk of §17.8, and it
-    exists here even while vpncell runs.
-  - On a one-person machine it needs software already running as that
-    user, which can read the user's browser anyway. On a shared machine
-    it is a real limitation and is documented.
+  `127.0.0.1:<port>` for the distro's listener (§17.4). Measured in W9
+  (`TestWinNATPortTakingWhileRunning`, `TestWinNATPortTakenAcrossRestart`,
+  `TestWinPortTakenAcrossRestart` in NAT mode on `lab-win11`):
+  - **While the distro runs**, a second Windows process cannot take
+    connections away from the daemon. Binding `127.0.0.1:<port>` without
+    options or with `SO_EXCLUSIVEADDRUSE` fails. With `SO_REUSEADDR`, and
+    binding `0.0.0.0` or `[::1]`, succeeds, but all 20 test connections
+    still reached the daemon (the first listener keeps them).
+  - **If the process binds first**, while the distro is stopped, it keeps
+    the port. When the distro starts again the daemon listens in the
+    distro without any conflict (the distro does not see Windows' ports),
+    hands out its SOCKS credentials, and `wslrelay.exe` cannot take the
+    port. **All connections from Windows then go to the squatter**: 20 of
+    20 in the raw test, whatever socket option it used; and with Firefox,
+    a mapped container's requests (10 connections) reached it, with the
+    SOCKS login and the host names. The container's page does not load,
+    so nothing reaches the network, but the squatter has the login and
+    the names. **This is a real limit of NAT mode** and mirrored mode does
+    not have it (next item: there the daemon refuses to listen). The
+    extension cannot tell, because it cannot open a raw connection to
+    check who answers.
+  - **What vpncell does:** `vpncell windows-setup` prints this limit in
+    NAT mode and says to use mirrored mode (the README's Windows section,
+    W10, will say the same). On a one-person machine the attack needs software that already
+    runs as that user (it can read the browser anyway); on a shared
+    machine it is a real limitation. A check that the port's owner is the
+    daemon (a nonce through the native channel) is not built; it is a
+    possible hardening if NAT mode matters.
   - **Mirrored mode reserves the port, in both directions** (W7, #117,
     `lab-win11`: `TestWinMirroredPortReservation`). While the distro's
     daemon listens on `127.0.0.1:700`, a Windows process cannot bind
@@ -3594,8 +3634,8 @@ WSL-specific set:
 | Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`). Built in `test/winbrowser` (W7): `TestWinContainers`, `TestWinContainerExitIP`, `TestWinDistroStopped`, run on `lab-win11` by `test/lab/win11/browser-test.sh` |
 | Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
 | Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays. Built in `test/winbrowser` (W8): `TestWinLifetimeIdle`, `TestWinLifetimeFirefox`, `TestWinLifetimeKeepAlive` (also `wsl --shutdown` and `--no-keep-alive`), `TestWinSystemdFdStoreAndScopes` (daemon restart keeps profiles and sessions: fd store, scopes) |
-| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
-| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk. Mirrored mode is done (W7): `TestWinDistroStopped`, `TestWinPortTakenAcrossRestart`, `TestWinMirroredPortReservation`; NAT mode is W9 |
+| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only). W9: NAT mode on `lab-win11` (`itest.sh` and `browser-test.sh` with `networkingMode=nat`) and on `windows-latest` (CI job `wsl-nat`, `test/ci/wsl-nat.ps1`; no free-vm, no IPv6) |
+| Port taking (new) | with the distro stopped, another Windows process binds a profile port: in mirrored mode the extension shows the fail-closed state and nothing reaches the port (W7: `TestWinDistroStopped`, `TestWinPortTakenAcrossRestart`, `TestWinMirroredPortReservation`). In NAT mode (W9: `TestWinNATPortTakingWhileRunning`, `TestWinNATPortTakenAcrossRestart`, `TestWinPortTakenAcrossRestart`): while the distro runs, no squatter gets a connection; **if it binds first it gets all of them** (§17.8), and the tests assert that measured limit |
 
 **macOS and the native Windows fallback.** The Linux tests map like this.
 "Lab" means in-process WireGuard server peers on their own userspace
@@ -3679,7 +3719,8 @@ The user decided these on 2026-11-29:
    decided with that spike.
 5. **Ubuntu on WSL2 is a supported Linux variant:** the same 26.04
    package, with the WSL changes of §17.4. Mirrored networking mode is
-   supported and tested first; NAT mode follows. This depended on the
+   supported and tested first; NAT mode followed in W9 (#119), with the
+   limits of §17.4 item 6 and §17.8. This depended on the
    first Windows spike: a kernel WireGuard handshake reply must reach
    the distro in mirrored mode (§17.4 item 6). The spike passed on
    2026-11-29, so mirrored mode comes first, with kernel WireGuard.
