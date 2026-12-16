@@ -302,7 +302,7 @@ func TestReadFromFakeNM(t *testing.T) {
 				"ca": "/c/ca.pem", "cert": "/c/cert.pem", "key": "/c/key.pem", "password-flags": "0"})},
 		}, secrets: map[string]Settings{"vpn": {"vpn": {"secrets": v(map[string]string{"password": pw})}}}},
 		settingsObj + "/2": {settings: Settings{
-			"connection": {"id": v("keyring"), "uuid": v("u-keyring"), "type": v("vpn")},
+			"connection": {"id": v("keyring"), "uuid": v("u-keyring"), "type": v("vpn"), "permissions": v([]string{"user:bob:"})},
 			"vpn": {"service-type": v(openvpnSvc), "data": v(map[string]string{
 				"connection-type": "password", "remote": "vpn.example.com", "username": "bob", "ca": "/c/ca.pem", "password-flags": "1"})},
 		}},
@@ -354,6 +354,9 @@ func TestReadFromFakeNM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(r.Owners) != 0 {
+		t.Errorf("system-wide connection has owners %q", r.Owners)
+	}
 	if r.Kind != "openvpn" || r.NeedsAuth || r.Auth != "alice\n"+pw+"\n" || !strings.Contains(r.Config, "auth-user-pass") || r.Summary != "OpenVPN, password-tls, 3 files" {
 		t.Errorf("work: %+v", r)
 	}
@@ -365,6 +368,9 @@ func TestReadFromFakeNM(t *testing.T) {
 	}
 	if !r.NeedsAuth || r.Auth != "" || !strings.Contains(r.AuthWhy, "password-flags 1") {
 		t.Errorf("keyring: %+v", r)
+	}
+	if !slices.Equal(r.Owners, []string{"bob"}) {
+		t.Errorf("keyring owners: %q", r.Owners)
 	}
 
 	c, _ = Find(cs, "lab-wg")
@@ -380,5 +386,30 @@ func TestReadFromFakeNM(t *testing.T) {
 	}
 	if _, _, err := importer.ParseWireGuard(r.Config); err != nil {
 		t.Errorf("generated wg-quick config does not import: %v", err)
+	}
+}
+
+// Issue #134: the users of a private connection, whose files are read as
+// those users.
+func TestOwners(t *testing.T) {
+	for _, c := range []struct {
+		perms []string
+		want  []string
+		bad   bool
+	}{
+		{nil, nil, false},
+		{[]string{"user:alice:"}, []string{"alice"}, false},
+		{[]string{"user:bob", "user:alice:", "user:bob:"}, []string{"alice", "bob"}, false},
+		{[]string{"group:staff:"}, nil, true},
+		{[]string{"user::"}, nil, true},
+	} {
+		s := Settings{"connection": {}}
+		if c.perms != nil {
+			s["connection"]["permissions"] = v(c.perms)
+		}
+		got, err := Owners(s)
+		if (err != nil) != c.bad || !slices.Equal(got, c.want) {
+			t.Errorf("Owners(%q) = %q, %v", c.perms, got, err)
+		}
 	}
 }

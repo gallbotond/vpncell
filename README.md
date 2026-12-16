@@ -489,6 +489,14 @@ same allowlist and report. The other `import` options work as usual
   (or asked for each time) cannot be read by root: give the OpenVPN
   username and password with `--auth-file`; for WireGuard, import a
   wg-quick file.
+- **Files** are read with the rights of whoever could choose them, never
+  simply as root: for a private connection (one that lists users in
+  `connection.permissions`, such as one made "for this user only" in the
+  desktop's settings) as each of those users; for a system-wide
+  connection as you, the user running `sudo`. A file that one of them
+  cannot read makes the import fail. Copy such a file where they can
+  read it, or, for a system-wide connection with root-only files, run
+  the import from a root shell (`sudo -i`).
 - `nmcli connection export` is not used: it drops settings such as
   `auth`.
 
