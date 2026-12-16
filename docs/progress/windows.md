@@ -53,33 +53,41 @@ W10 results (2026-12-16, `lab-win11`, mirrored mode, WSL 3.0.5, Firefox
 
 ### First release (prepared, not published)
 
-Nothing in the repository says how to publish a release, so publishing is
-the user's step. The release workflow is PR
-[#141](https://github.com/gallbotond/vpncell/pull/141)
-(`chore/release-workflow`): pushing a tag `vX.Y.Z` builds the `.deb` and the
-unsigned `.xpi` and creates a GitHub release. It is **open, not merged**,
-with one review finding not fixed (a hyphenated tag such as `v0.10.0-rc1`
-gives a `.deb` version that sorts above the final; a plain `v0.9.60` is
-not affected). The only release so far is `v0.1.0` (2026-11-26).
+The release workflow is merged
+([#141](https://github.com/gallbotond/vpncell/pull/141), with the review fix:
+a hyphenated tag gives a `.deb` version with `~`). Pushing a tag `vX.Y.Z`
+runs the tests, builds `vpncell_X.Y.Z_amd64.deb` and the unsigned `.xpi`
+from the tagged commit, and creates a GitHub release with `SHA256SUMS`. It
+does not sign. It has not run on GitHub yet (the first tag is its first
+run). The only release so far is `v0.1.0` (2026-11-26).
 
-Prepared on the dev host, in this track's worktree, `bin/release-0.9.60/`:
-`vpncell_0.9.60_amd64.deb` (the tested file), `vpncell-0.9.60-unsigned.xpi`
-(the extension from that `.deb`), `SHA256SUMS`, `RELEASE-NOTES.md`.
+The tested build is `0.9.60` from commit `400b0e7`. `main` has moved since
+(for example #142, OpenConnect popup and NetworkManager import), and a tag
+must point to a commit that has `release.yml`. So a release from `main` is
+not the tested build. Also, a tag `v0.9.60` would make a second, different
+package with the number `0.9.60`.
 
-Left for the user:
+Files from the tested build, on the dev host, in this track's worktree
+`../vpnns-w10/bin/release-0.9.60/`: `vpncell_0.9.60_amd64.deb`,
+`vpncell-0.9.60-unsigned.xpi`, `SHA256SUMS`, `RELEASE-NOTES.md`.
 
-1. **The extension's version.** The extension still has version `0.1.0`
+Steps for the user:
+
+1. **The extension's version.** It is still `0.1.0`
    (`extension/package.json`), which `v0.1.0` already signed on AMO. AMO
-   signs a version only once, so it needs a new version before
-   `packaging/amo-sign.sh` can sign it. Choose the number.
-2. Sign it (`packaging/amo-sign.sh`, your AMO keys). Release Firefox on
-   Windows installs only a signed extension.
-3. Publish: either merge #141 and push the tag `v0.9.60` (the workflow then
-   builds the `.deb` again from the tag; its programs come from the same
-   source, but it is not the file tested on `lab-win11`), or create the
-   release by hand from the tested files:
-   `gh release create v0.9.60 bin/release-0.9.60/vpncell_0.9.60_amd64.deb bin/release-0.9.60/vpncell-0.9.60-unsigned.xpi bin/release-0.9.60/SHA256SUMS --notes-file bin/release-0.9.60/RELEASE-NOTES.md`,
-   then add the signed `.xpi` with `gh release upload`.
+   signs a version only once. Choose a new number and merge the change.
+2. **Choose the release commit and version.** Take the next free `0.9.N` at
+   that time. Build it (`packaging/build-deb.sh 0.9.N`) and run
+   `test/lab/win11/readme-run.sh bin/vpncell_0.9.N_amd64.deb` on `lab-win11`
+   after a rollback to `clean-setup` (about 20 minutes, IPv6 not needed).
+3. **Sign** the extension of that commit (`packaging/amo-sign.sh`, your AMO
+   keys). Release Firefox on Windows installs only a signed extension.
+4. **Tag and push:** `git tag v0.9.N <commit>` and
+   `git push origin v0.9.N`. The workflow creates the release. Then add
+   the signed `.xpi` with `gh release upload v0.9.N bin/signed/<file>.xpi`
+   and, if you like, the prepared notes with
+   `gh release edit v0.9.N --notes-file <notes>` (the workflow generates
+   notes from the PR titles).
 
 W5 runs (2026-12-06): `internal/wslrelay` tests pass on Linux (also with
 `-race`), on Windows with the fake `wsl.exe` (`windows-latest` job
@@ -149,3 +157,4 @@ Only the Windows track edits this file. Add one row per merged PR.
 | post-merge review of #153/#146 | `fix/win-extension-stale-socks` | [#157](https://github.com/gallbotond/vpncell/pull/157) | extension: on Windows, drop cached SOCKS credentials when the daemon goes away and count it up only after refetching (`onDaemonUp`); `refresh()` no longer marks the daemon up after the native host went away; `TestWinPortTakenAcrossRestart` loads pages during the reconnect; full `test/winbrowser` suite pass on lab-win11 (exit-IP skip: no IPv6 route) |
 | #120 (W10, bug found by the README run) | `fix/win-remove-keepalive-log` | [#159](https://github.com/gallbotond/vpncell/pull/159) | `windows-setup --remove` also deletes `keep-alive.log`; before, it left `%LOCALAPPDATA%\vpncell` and exited 1 after a keep-alive had run |
 | #120 (W10) | `docs/win-w10-readme` | [#160](https://github.com/gallbotond/vpncell/pull/160) | README Windows section and support matrix; `readme-run.sh` (23/23 on `0.9.60` from `clean-setup`), `TestWinReadmeSetup`; OpenConnect in WSL2 tested (26 pass); IKEv2 arm64 not tested; release `0.9.60` prepared, not published |
+| #120 follow-up (release steps) | `docs/win-w10-release` | [#161](https://github.com/gallbotond/vpncell/pull/161) | "First release" rewritten for the merged release workflow (#141): bump the extension version, build and test the next `0.9.N` with `readme-run.sh`, sign, tag |
