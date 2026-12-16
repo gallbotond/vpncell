@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +185,87 @@ func nmWireGuardConnection(t *testing.T, name, wgConf string) {
 	})
 	if out, _ := run("", "nmcli", "-g", "GENERAL.STATE", "connection", "show", name); strings.TrimSpace(out) != "" {
 		t.Fatalf("%s is active", name)
+	}
+}
+
+// Issue #134: a private NetworkManager connection (connection.permissions)
+// can be changed by its users, so import --from-nm, which runs as root,
+// reads its files as those users. A file the user cannot read is refused;
+// once the user can read the files, the import works.
+func TestImportFromNMPrivate(t *testing.T) {
+	requireNM(t)
+	const conn, p = "t-nmpriv", "t-fromnmpriv"
+	dir := nmTestConnection(t, conn, theLab.Servers["ovpn1"].ClientConfig, "remote-cert-tls = server")
+	if out, err := run("", "nmcli", "connection", "modify", conn, "connection.permissions", "user:"+userAllowed); err != nil {
+		t.Fatalf("nmcli connection modify: %v %s", err, out)
+	}
+	defer removeProfile(t, p)
+
+	// The files are not the user's (0600, root's or the sudo user's).
+	r := root(t, "import", "--from-nm", "--user", userAllowed, conn, p)
+	if r.code == 0 || !strings.Contains(r.stderr, userAllowed+" cannot read") || !strings.Contains(r.stderr, "Permission denied") {
+		t.Fatalf("import of a private connection with files its user cannot read: %v", r)
+	}
+	if _, err := os.Stat("/etc/vpncell/profiles.d/" + p + ".toml"); err == nil {
+		t.Fatalf("a refused import left %s", p)
+	}
+
+	// The user's own files: the import works.
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := run("", "chown", "-R", userAllowed, dir); err != nil {
+		t.Fatalf("chown: %v %s", err, out)
+	}
+	r = root(t, "import", "--from-nm", "--user", userAllowed, conn, p)
+	if r.code != 0 || !strings.Contains(r.stdout, "profile "+p+" imported") {
+		t.Fatalf("import of a private connection with the user's files: %v", r)
+	}
+	for _, f := range []string{"ca.pem", "cert.pem", "key.pem"} {
+		if _, err := os.Stat("/etc/vpncell/secrets/" + p + "/" + f); err != nil {
+			t.Errorf("%s not stored: %v", f, err)
+		}
+	}
+}
+
+// Issue #134: a system-wide connection may come from any member of sudo or
+// netdev (Ubuntu's polkit rule), so its files are read as the user who runs
+// sudo, and a root-only file is refused. From a root shell (no SUDO_USER)
+// they are read as root.
+func TestImportFromNMSystemRootOnlyFile(t *testing.T) {
+	requireNM(t)
+	const conn, p = "t-nmsys", "t-fromnmsys"
+	dir := nmTestConnection(t, conn, theLab.Servers["ovpn1"].ClientConfig, "remote-cert-tls = server")
+	defer removeProfile(t, p)
+	key := filepath.Join(dir, "key.pem")
+	if err := os.Chown(key, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asSudo := func(sudoUser string) result {
+		env := []string{"-u", "SUDO_USER"}
+		if sudoUser != "" {
+			env = []string{"SUDO_USER=" + sudoUser}
+		}
+		out, err := run("", "env", append(env, cliPath, "import", "--from-nm", "--user", userAllowed, conn, p)...)
+		code := 0
+		if err != nil {
+			code = 1
+		}
+		return result{code: code, stdout: out, stderr: out}
+	}
+	if r := asSudo(userAllowed); r.code == 0 || !strings.Contains(r.stderr, userAllowed+" cannot read "+key) {
+		t.Fatalf("sudo import of a system-wide connection with a root-only key: %v", r)
+	}
+	if _, err := os.Stat("/etc/vpncell/profiles.d/" + p + ".toml"); err == nil {
+		t.Fatalf("a refused import left %s", p)
+	}
+	if r := asSudo(""); r.code != 0 || !strings.Contains(r.stdout, "profile "+p+" imported") {
+		t.Fatalf("root-shell import of a system-wide connection: %v", r)
 	}
 }
 

@@ -34,9 +34,9 @@ func inlineBlock(t *testing.T, conf, tag string) string {
 
 // nmTestConnection creates an inactive NetworkManager OpenVPN connection
 // named name (a t-… name) from a lab client config, with its files in a
-// temporary folder, and deletes it when the test ends. It is never
-// activated (AGENTS.md / issue limits).
-func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
+// temporary folder (returned), and deletes it when the test ends. It is
+// never activated (AGENTS.md / issue limits).
+func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) string {
 	t.Helper()
 	if !strings.HasPrefix(name, "t-") {
 		t.Fatalf("NetworkManager test connections must be named t-…, not %q", name)
@@ -61,6 +61,18 @@ func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
 			break
 		}
 	}
+	// A system-wide connection's files are read as the user who runs sudo
+	// (issue #134), like the files of a connection an administrator made.
+	if su := os.Getenv("SUDO_USER"); su != "" && su != "root" {
+		for _, d := range []string{filepath.Dir(dir), dir} {
+			if err := os.Chmod(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, err := run("", "chown", "-R", su, dir); err != nil {
+			t.Fatalf("chown: %v %s", err, out)
+		}
+	}
 	data = append(data, "remote = "+remote, "connection-type = tls")
 	data = append(data, extra...)
 	run("", "nmcli", "connection", "delete", name) // left over from an aborted run
@@ -73,6 +85,7 @@ func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
 			t.Errorf("nmcli connection delete %s: %v %s", name, err, out)
 		}
 	})
+	return dir
 }
 
 func nmRunning() (bool, string) {
