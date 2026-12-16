@@ -17,6 +17,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/client"
 	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/platform"
 	"golang.org/x/term"
 )
 
@@ -35,11 +36,13 @@ Profiles:
   login <profile>                   log in to an OpenConnect profile (password, one-time code)
   down [--force|--kill] <profile>   take a profile down
   socks <profile>                   print the profile's SOCKS5 proxy URL
+  env [--powershell] <profile>      print proxy environment variables (best effort, not confined)
   current [--json]                  which session and profile this terminal is in
 
 Administration (root):
   import [options] <name> <wg.conf|file.ovpn>
   import <name> --openconnect URL [options]  (see README "OpenConnect profiles")
+  import <name> --ikev2 FILE        (see README "IKEv2 profiles")
   remove [--force|--kill] <profile> take a profile down and delete its files
   reload                            re-read /etc/vpncell/profiles.d
 
@@ -47,6 +50,7 @@ Firefox:
   firefox-setup --user              install the native messaging manifest for you
   firefox-policy install [--strict] (root) Firefox policy that stops HTTPS-record
                                     lookups outside the proxy (README "Firefox")
+  windows-setup [--keep-alive|--remove] (WSL2) set up Windows Firefox; --keep-alive keeps profiles up
 
 Other:
   version
@@ -86,6 +90,10 @@ func main() {
 		err = cmdRemove(args)
 	case "reload":
 		_, err = client.Call(control.Request{Type: "reload"})
+	case "env":
+		err = cmdEnv(args)
+	case "windows-setup":
+		err = cmdWindowsSetup(args)
 	case "firefox-setup":
 		err = cmdFirefoxSetup(args)
 	case "firefox-policy":
@@ -190,6 +198,14 @@ func cmdStatus(args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(r.Status)
 	}
+	if platform.WSL() {
+		// DESIGN.md §17.4 item 6.
+		mode := platform.WSLNetworkingMode()
+		if mode == "" {
+			mode = "unknown"
+		}
+		fmt.Printf("WSL2, networking mode %s\n\n", mode)
+	}
 	for i, s := range r.Status {
 		if i > 0 {
 			fmt.Println()
@@ -272,7 +288,7 @@ func cmdUpDown(op string, args []string) error {
 		// Another connection with the same identity (issue #19).
 		printWarnings(os.Stderr, r.Status[0].Warnings, "")
 	}
-	if op == "up" && len(r.Status) == 1 && (r.Status[0].Backend == "openvpn" || r.Status[0].Backend == "openconnect") && r.Status[0].State != "up" {
+	if op == "up" && len(r.Status) == 1 && (r.Status[0].Backend == "openvpn" || r.Status[0].Backend == "openconnect" || r.Status[0].Backend == "ikev2") && r.Status[0].State != "up" {
 		// The daemon waited 20 s for OpenVPN or OpenConnect to connect,
 		// without success.
 		// (WireGuard has no connection step: it is "connecting" until the
@@ -430,6 +446,9 @@ func cmdShell(args []string) (int, error) {
 			chain = c
 			if !quiet {
 				fmt.Fprintln(os.Stderr, enterBanner(args[0], id, c))
+				if platform.WSL() {
+					fmt.Fprintln(os.Stderr, wslShellNote)
+				}
 			}
 			if title {
 				// Save the current title (xterm title stack), then set ours.
@@ -446,6 +465,10 @@ func cmdShell(args []string) (int, error) {
 	}
 	return code, err
 }
+
+// wslShellNote: profile shells on WSL2 cannot start Windows programs
+// (DESIGN.md §17.4 item 1).
+const wslShellNote = "vpncell: this is WSL2: Windows programs (.exe) cannot start from this shell; files under /mnt/c stay readable."
 
 // enterBanner, e.g. "vpncell: entering profile demo-openvpn → lab (session
 // 1b2c3d4e5f60; type exit to leave)" (issue #12).
@@ -523,8 +546,7 @@ func cmdSocks(args []string) error {
 	if err != nil {
 		return err
 	}
-	s := r.Socks
-	fmt.Printf("socks5h://%s:%s@%s:%d\n", s.Username, s.Password, s.Host, s.Port)
+	fmt.Println(socksURL(r.Socks))
 	return nil
 }
 
@@ -543,6 +565,7 @@ func cmdImport(args []string) error {
 	replace := fs.Bool("replace", false, "replace an existing profile's config (it must be down); its settings are kept unless a flag says otherwise")
 	tlsAuth := fs.Bool("tls-auth", false, "OpenVPN: use the config's tls-crypt key as tls-auth with key-direction 1 (only for servers that use tls-auth; README \"OpenVPN profiles\")")
 	fromNM := fs.Bool("from-nm", false, "import from a NetworkManager connection: --from-nm <connection> <name>; without arguments, list them")
+	ikev2 := fs.String("ikev2", "", "IKEv2: import this vpncell IKEv2 file (README \"IKEv2 profiles\")")
 	oc := addOCFlags(fs)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -551,11 +574,15 @@ func cmdImport(args []string) error {
 	if *fromNM && len(pos) == 0 {
 		return listNM()
 	}
-	if oc.url != "" {
+	if *ikev2 != "" {
+		if len(pos) != 1 || oc.url != "" || oc.used() || *fromNM || *authFile != "" || *tlsAuth {
+			return fmt.Errorf("usage: sudo vpncell import NAME --ikev2 FILE [--user u] [--group g] [--autostart a] [--replace]")
+		}
+	} else if oc.url != "" {
 		if len(pos) != 1 || *fromNM || *authFile != "" || *tlsAuth {
 			return fmt.Errorf("usage: sudo vpncell import NAME --openconnect URL [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U] [--password-file F] [--no-dtls] [--reconnect-timeout S] [--user u] [--group g] [--autostart a] [--replace]")
 		}
-	} else if oc.used() {
+	} else if oc.used() && !*fromNM {
 		return fmt.Errorf("--servercert, --login-user, --password-file and the other OpenConnect options need --openconnect URL")
 	} else if len(pos) != 2 {
 		return fmt.Errorf("usage: sudo vpncell import [--user u] [--group g] [--auth-file f] [--autostart a] [--replace] [--tls-auth] <name> <wg.conf|file.ovpn>\n       sudo vpncell import NAME --openconnect URL [options]\n       sudo vpncell import --from-nm [options] [<connection> <name>]")
@@ -565,10 +592,12 @@ func cmdImport(args []string) error {
 	}
 	var req *control.ImportRequest
 	switch {
+	case *ikev2 != "":
+		req, err = buildImportIKEv2(pos[0], *ikev2)
 	case oc.url != "":
 		req, err = oc.build(pos[0])
 	case *fromNM:
-		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth)
+		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth, oc)
 	default:
 		req, err = buildImport(pos[0], pos[1], *authFile, *tlsAuth)
 	}
@@ -639,7 +668,7 @@ func printReach(s control.ProfileStatus) {
 	case "allowed-ips":
 		fmt.Printf("  reaches:        %s\n", s.Reaches)
 	case "pushed":
-		if s.Backend == "openconnect" {
+		if s.Backend == "openconnect" || s.Backend == "ikev2" {
 			kind := "split tunnel"
 			if s.RedirectGateway {
 				kind = "full tunnel"

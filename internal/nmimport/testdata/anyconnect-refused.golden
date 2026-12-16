@@ -1,0 +1,8 @@
+vpn.data has settings vpncell does not know how to import: frobnicate;
+Cisco Secure Desktop / HostScan (enable_csd_trojan, csd_wrapper) would run code downloaded from the gateway;
+gateways that require it are not supported;
+a proxy is not supported (the tunnel must not depend on a host proxy);
+a software token (stoken_source "totp") is not imported: an OTP seed stored on disk would turn the second factor into a password;
+vpncell asks for the one-time code at login (--login interactive);
+stoken_string (a token seed) is never imported;
+a machine certificate (mcacert, mcakey) has no vpncell equivalent

@@ -9,8 +9,9 @@ uses:
   command.
 - **Firefox:** a WebExtension maps Multi-Account Containers to profiles.
 
-WireGuard, OpenVPN and OpenConnect (Cisco AnyConnect) profiles are
-supported, side by side.
+WireGuard, OpenVPN and OpenConnect (Cisco AnyConnect first; GlobalProtect,
+F5, Fortinet and others as described under "OpenConnect profiles") profiles
+are supported, side by side.
 
 Profiles may use the same private address ranges and internal hostnames; they
 never see each other, the host's `localhost` or the LAN. If a tunnel is down,
@@ -18,7 +19,30 @@ traffic fails instead of falling back to the normal connection.
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Build history and open items:
 [docs/PROGRESS.md](docs/PROGRESS.md) (index per platform; Linux:
-[docs/progress/linux.md](docs/progress/linux.md)).
+[docs/progress/linux.md](docs/progress/linux.md), Windows:
+[docs/progress/windows.md](docs/progress/windows.md)).
+
+## Supported platforms
+
+| Platform | State | Install |
+|---|---|---|
+| Ubuntu 26.04 LTS, amd64 | supported | "Install (Ubuntu 26.04 LTS)" |
+| Windows 11 x64, in an Ubuntu 26.04 WSL2 distribution | supported; mirrored networking mode recommended, NAT mode with limits | "Windows 11 (WSL2)" |
+| Windows without WSL2 | not available. A Firefox-only fallback comes later, and only if users ask for it ([#70](https://github.com/gallbotond/vpncell/issues/70)) | — |
+| macOS | not available. The design is approved (DESIGN.md §17.3); no code yet | — |
+| Other Linux distributions, arm64 | not tested; there is no arm64 package | — |
+
+What works where:
+
+| Feature | Ubuntu 26.04 | Windows 11 (WSL2) |
+|---|---|---|
+| WireGuard, OpenVPN profiles | yes | yes |
+| OpenConnect profiles | yes | yes; tested against lab servers only ("Limits on Windows") |
+| IKEv2 profiles | yes | no: Microsoft's x64 WSL kernel has no XFRM interfaces |
+| Confined shells (`vpncell shell`, `vpncell run`) | yes | yes, in WSL terminals |
+| Firefox containers | yes (deb, tarball and snap Firefox) | yes, Windows Firefox, unless Smart App Control is on |
+| Windows programs (PowerShell, Windows apps) | — | not confined; `vpncell env --powershell` is best effort |
+| Profiles start | at boot | when the distribution starts; they stop with it |
 
 ## Install (Ubuntu 26.04 LTS)
 
@@ -52,6 +76,8 @@ The package installs:
 | `/usr/lib/vpncell/vpncell-native` | Firefox native messaging host |
 | `/usr/lib/mozilla/native-messaging-hosts/vpncell.json` | its manifest (deb, tarball and snap Firefox) |
 | `/usr/lib/systemd/system/vpncell-openvpn@.service` | one OpenVPN tunnel per profile, started by the daemon |
+| `/usr/lib/systemd/system/vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf` | vpncell's own strongSwan charon for IKEv2 profiles, started and stopped by the daemon (needs `charon-systemd`, see "IKEv2 profiles") |
+| `/usr/share/vpncell/apparmor/charon-systemd` | AppArmor rules for vpncell's charon, included from `/etc/apparmor.d/local/usr.sbin.charon-systemd` by the package |
 | `/usr/lib/NetworkManager/conf.d/90-vpncell.conf` | keeps NetworkManager away from tunnel devices |
 | `/usr/share/vpncell/vpncell-unsigned.xpi` | the Firefox extension (unsigned) |
 | `/etc/vpncell/vpncell.toml` | global settings (SOCKS port range) |
@@ -108,13 +134,230 @@ make build extension    # bin/vpncelld, bin/vpncell, bin/vpncell-native, bin/vpn
 make test               # unit tests
 ```
 
+## Windows 11 (WSL2)
+
+On Windows, vpncell runs inside an Ubuntu 26.04 WSL2 distribution. It is
+the same `.deb` as on Ubuntu. Profiles, tunnels and confined shells work in
+the distribution as on Linux. Windows Firefox uses the same profiles
+through a small relay program, `vpncell-native-wsl.exe`, which the `.deb`
+contains. Windows programs outside WSL are not confined (see "Limits on
+Windows").
+
+You need Windows 11 x64 with WSL 2.5.1 or later. Tested with Windows 11
+Pro 25H2 and WSL 3.0.5 (kernel 6.18.58.1).
+
+### 1. Install WSL and Ubuntu 26.04
+
+In PowerShell as administrator:
+
+```powershell
+wsl --install -d Ubuntu-26.04
+```
+
+Restart Windows if WSL asks you to. Then open "Ubuntu 26.04" from the Start
+menu and create your Linux user. If WSL is already installed, run
+`wsl --update` and check the version with `wsl --version`. systemd must be
+on in the distribution; Ubuntu's WSL image turns it on by default
+(`systemctl is-system-running` answers `running` or `degraded`).
+
+### 2. Use mirrored networking mode (recommended)
+
+Put this in `%USERPROFILE%\.wslconfig` on Windows:
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Then run `wsl --shutdown` in PowerShell and open Ubuntu again. vpncell also
+works in WSL's default NAT mode, but NAT mode has two limits that mirrored
+mode does not have: no IPv6, and a hole in the port forwarding (see "Limits
+on Windows").
+
+### 3. Install the package in the distribution
+
+Get the `.deb` (`vpncell_<version>_amd64.deb`) from the
+[releases page](https://github.com/gallbotond/vpncell/releases), or build
+it ("Building from source"). In the Ubuntu terminal, copy it from Windows
+into your Linux home and install it from there:
+
+```bash
+cp /mnt/c/Users/<windows-user>/Downloads/vpncell_<version>_amd64.deb ~/
+sudo apt install ~/vpncell_<version>_amd64.deb
+sudo usermod -aG vpncell "$USER"
+```
+
+The group applies to WSL sessions that start after `usermod`: open a new
+Ubuntu terminal (or run `newgrp vpncell` in this one). Then check:
+
+```bash
+vpncell status      # first line: WSL2, networking mode mirrored
+```
+
+### 4. Import a profile and open a confined shell
+
+The same as on Ubuntu ("Profile files", "Terminal sessions"):
+
+```bash
+cp /mnt/c/Users/<windows-user>/Downloads/work.conf ~/
+sudo vpncell import work ~/work.conf
+vpncell shell work
+```
+
+In a profile shell, Windows programs do not start (`explorer.exe`,
+`code .`, `/mnt/c/.../*.exe`): they would run on Windows, outside the
+profile. Files under `/mnt/c` stay readable.
+
+### 5. Set up Windows Firefox
+
+1. Install Firefox for Windows, the
+   [Multi-Account Containers](https://addons.mozilla.org/firefox/addon/multi-account-containers/)
+   add-on, and the vpncell extension. Release Firefox installs only a
+   signed extension: use the signed `.xpi` (see "Signing"), with
+   about:addons → gear menu → "Install Add-on From File".
+2. In the Ubuntu terminal (a normal one, not a profile shell), run:
+
+   ```bash
+   vpncell windows-setup
+   ```
+
+   It needs no administrator rights. It copies the relay to
+   `%LOCALAPPDATA%\vpncell\`, writes the relay's settings (this
+   distribution's name) and Firefox's manifest next to it, and registers
+   the manifest under
+   `HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell`. It prints what it
+   did:
+
+   ```text
+   Windows Firefox set up for your Windows user:
+     distribution: Ubuntu-26.04
+     relay:        C:\Users\<you>\AppData\Local\vpncell\vpncell-native-wsl.exe
+     manifest:     C:\Users\<you>\AppData\Local\vpncell\vpncell-native.json
+     registry:     HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell
+   ```
+
+3. Restart Firefox. Open the vpncell toolbar popup and choose a profile for
+   each container, as on Linux ("Firefox").
+
+If Firefox is running the relay, `windows-setup` cannot replace it. Close
+Firefox and run the command again. Run `windows-setup` again after an
+upgrade of the package, so that Windows gets the new relay.
+
+### 6. Add the Firefox policy (elevated)
+
+The Firefox policy stops Firefox from looking up HTTPS records outside the
+proxy (see "The vpncell Firefox policy"). On Windows it is a registry
+policy under `HKLM`, so it needs an administrator. `vpncell windows-setup`
+prints two PowerShell commands: one that adds the policy and one that
+removes it. Each is one line. Copy the "Add" line into PowerShell opened
+with "Run as administrator", then restart Firefox. If you use
+DNS-over-HTTPS in Firefox, run `vpncell windows-setup --strict` instead:
+its "Add" line also turns HTTPS-First off, like
+`firefox-policy install --strict` on Linux.
+
+### 7. Keep profiles up (keep-alive)
+
+WSL stops the distribution about 20 s after the last Windows program that
+uses it ends, and every profile stops with it. Firefox with the extension
+holds the distribution, and so does an open Ubuntu terminal. Background
+services in the distribution do not. To keep profiles up without Firefox
+or a terminal, choose one:
+
+- `vpncell windows-setup --keep-alive`: adds the value `vpncell-keepalive`
+  under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At each
+  Windows logon it starts the relay in keep-alive mode, without a window,
+  and that holds the distribution. The command also starts it at once.
+  The log is `%LOCALAPPDATA%\vpncell\keep-alive.log`. It needs an
+  interactive logon: nothing starts it before you log on.
+  `vpncell windows-setup --no-keep-alive` removes it and stops it.
+- Or set `instanceIdleTimeout=-1` under `[general]` (not `[wsl2]`) in
+  `%USERPROFILE%\.wslconfig`. This applies to all distributions, and they
+  then run until `wsl --shutdown`.
+
+### 8. Windows programs (best effort)
+
+`vpncell env --powershell <profile>` prints the profile's proxy settings in
+PowerShell syntax. From PowerShell:
+
+```powershell
+wsl -d Ubuntu-26.04 vpncell env --powershell work | Invoke-Expression
+curl.exe https://ifconfig.me/ip
+```
+
+This is not confined. Programs that use the proxy variables (`curl.exe`,
+git, PowerShell 7) go through the profile. Programs that ignore them
+(Windows PowerShell 5.1, WinHTTP tools, Node.js, ssh) connect directly,
+and nothing fails closed. The variables contain the proxy password.
+
+### Uninstall on Windows
+
+Undo the Windows side first, while the package is still installed:
+
+```bash
+vpncell windows-setup --remove
+```
+
+It removes the registry key, the keep-alive entry and the files in
+`%LOCALAPPDATA%\vpncell\`, and prints the elevated command that removes
+the Firefox policy. Then run `sudo apt remove vpncell` in the distribution
+("Uninstall").
+
+### Limits on Windows
+
+- **Windows programs outside WSL are not confined.** PowerShell, cmd,
+  Windows git and Windows apps use the normal connection.
+  `vpncell env --powershell` is best effort only (step 8). Windows programs
+  cannot start from a profile shell.
+- **One user.** WSL is not a security boundary between Windows and the
+  distribution. Anyone who can run `wsl.exe` as your Windows user is root
+  in the distribution. Other distributions of the same Windows user share
+  its network namespace: they can reach the profiles' SOCKS ports, but not
+  their passwords. The `[access]` lists work only between the
+  distribution's own users.
+- **Profiles live only while the distribution runs** (step 7). On Ubuntu
+  they live from boot.
+- **Smart App Control blocks the relay.** The relay `.exe` is not signed.
+  Where Smart App Control is on, Windows does not run it, and Windows
+  Firefox containers do not work. WSL shells are not affected.
+- **No IKEv2.** Microsoft's x64 WSL kernel is built without
+  `CONFIG_XFRM_INTERFACE`, and vpncell's IKEv2 backend needs it.
+  Microsoft's arm64 WSL kernel has it as a module, but there is no arm64
+  package, and IKEv2 on arm64 is not tested.
+- **OpenConnect** in the distribution is tested only against local lab
+  servers: the 26 OpenConnect integration tests pass on the Windows test
+  machine in mirrored mode (ocserv 1.6.0 with password, certificate and
+  single sign-on logins, and openconnect's own test servers for
+  GlobalProtect, F5, Fortinet and Juniper). Not tested: a real vendor
+  gateway, and NAT mode.
+- **NAT mode.** WSL's default NAT mode has two limits. Mirrored mode
+  (step 2) has neither. `vpncell windows-setup` prints the same note in
+  NAT mode.
+  - There is no IPv6. A VPN endpoint that has only an IPv6 address cannot
+    be reached. `vpncell status` warns about such a profile.
+  - WSL's forwarding holds Windows' port for a profile. If another Windows
+    program takes that port while WSL is stopped, the program receives
+    the browser's connections to it, with the SOCKS login and the host
+    names. The pages do not load, so nothing reaches the network. While
+    the distribution runs, such a program gets nothing. Do not run
+    untrusted programs on this Windows account. In mirrored mode the
+    daemon does not listen on a port that a Windows program holds, so the
+    profile does not work in Firefox, but nothing reaches that program.
+- **Mirrored mode, not tested yet: a WireGuard server with an IPv4 address
+  only.** The lab's servers have IPv6 addresses only. A profile whose
+  endpoint is a local relay on `127.0.0.1` (wstunnel, udp2raw) does not
+  connect in mirrored mode; `vpncell status` warns about it.
+- After Windows sleeps, WSL sometimes loses its network (open WSL issues).
+  Sleep and resume are not tested with vpncell.
+- Linux Firefox inside the distribution (WSLg) is not supported: the snap
+  Firefox there cannot start the native host without a desktop portal.
+
 ## Profile files
 
 `/etc/vpncell/profiles.d/<name>.toml` (root-only), written by `import`;
 edit as root and run `sudo vpncell reload`:
 
 ```toml
-backend   = "wireguard"        # or "openvpn", "openconnect"
+backend   = "wireguard"        # or "openvpn", "openconnect", "ikev2"
 autostart = "on-use"           # "boot" | "on-use" (shell, run, SOCKS bring it up) | "manual"
 
 [wireguard]
@@ -123,10 +366,17 @@ config = "/etc/vpncell/secrets/work/wg.conf"
 # config = "/etc/vpncell/secrets/lab/client.ovpn"
 # [openconnect]                # see "OpenConnect profiles"
 # gateway       = "https://vpn.example.com/eng"
+# protocol      = "anyconnect"  # or gp, pulse, nc, f5, fortinet, array
 # server_cert   = ["pin-sha256:…"]
 # login         = "password-file"
 # user          = "alice"
 # password_file = "/etc/vpncell/secrets/corp/password"
+# [ikev2]                      # see "IKEv2 profiles"
+# server        = "vpn.example.com"
+# remote_id     = "vpn.example.com"
+# ca            = "/etc/vpncell/secrets/corp/ca.pem"
+# cert          = "/etc/vpncell/secrets/corp/cert.pem"
+# key           = "/etc/vpncell/secrets/corp/key.pem"
 
 [dns]
 servers    = ["10.99.0.53"]
@@ -203,10 +453,12 @@ running with the old settings, and `journalctl -u vpncelld` shows the error.
 | `vpncell up <profile>` / `down [--force\|--kill] <profile>` | bring a profile up or down (for OpenVPN, `up` exits with 3 if the tunnel is not connected after its 20 s wait; see "When an OpenVPN profile does not connect") |
 | `vpncell shell <profile>` | your shell inside the profile |
 | `vpncell run [-t\|-T] <profile> -- <cmd>...` | one command inside the profile |
-| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager VPN connection; without arguments, list them (see "Importing from NetworkManager") |
+| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager OpenVPN, OpenConnect or WireGuard connection; without arguments, list them (see "Importing from NetworkManager") |
 | `sudo vpncell import [--user u] [--group g] [--replace] <name> <file>` | import a `wg-quick` or `.ovpn` config (`--replace`: new config, same settings; see "Updating a profile's config") |
 | `sudo vpncell remove [--force\|--kill] <profile>` | take a profile down and delete its profile file and `/etc/vpncell/secrets/<name>/` (see "Removing a profile") |
 | `sudo vpncell reload` | re-read `/etc/vpncell/profiles.d` |
+| `vpncell env [--powershell] <profile>` | print the profile's proxy variables (best effort, not confined; see "Windows 11 (WSL2)", step 8) |
+| `vpncell windows-setup [--strict] [--keep-alive\|--no-keep-alive] \| --remove` | WSL2 only: set up Windows Firefox for your Windows user (see "Windows 11 (WSL2)") |
 
 ## Terminal sessions
 
@@ -298,6 +550,13 @@ For every configured profile the daemon listens on `127.0.0.1:<port>`
 `socks5h://user:pass@127.0.0.1:<port>` for profiles you may use, for example
 `curl -x "$(vpncell socks work)" https://ifconfig.me`.
 
+`vpncell env <profile>` prints the proxy environment variables for a profile
+(`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, with `socks5h://`), for example
+`eval "$(vpncell env work)"`; `--powershell` prints PowerShell syntax. This
+is **best effort and not confined**: programs that ignore the variables
+connect directly and resolve names on the normal network, and nothing fails
+closed. Use `vpncell shell <profile>` when that matters.
+
 - Every outbound connection and every DNS lookup for a SOCKS request is made
   from a socket created **inside** the profile's namespace, by threads that
   entered the namespace once and never leave it; each socket's namespace is
@@ -335,7 +594,7 @@ names are resolved inside the profile (`proxyDNS`).
   Multi-Account Containers can be mapped. The next line says which tunnel the current tab uses ("This tab: Work → work
   (up)", or that it connects directly); that container's row comes first
   and is highlighted. Then two sections. **Profiles**: one card per profile with its state (up,
-  connecting, down, failed or blocked), why it is not connected, what it
+  connecting, down, login needed, failed or blocked), why it is not connected, what it
   reaches, its Up/Down button and the containers that use it; the exit IP
   shows under the state if the profile sets `[status] exit_ip_url`
   (otherwise the state's tooltip says so). **Containers**: each container
@@ -343,9 +602,21 @@ names are resolved inside the profile (`proxyDNS`).
   theme.
 - The **toolbar badge** shows the current tab's tunnel: none for a direct
   tab, the profile's initial in green (up), amber (connecting) or grey
-  (down; it comes up when the tab connects), and a red `!` when the tab is
-  blocked (daemon not reachable, profile unknown, down with `autostart =
-  "manual"`, or failed). Its tooltip names the profile and state.
+  (down; it comes up when the tab connects), a blue `!` when the profile
+  needs a login (see below), and a red `!` when the tab is blocked (daemon
+  not reachable, profile unknown, down with `autostart = "manual"`, or
+  failed). Its tooltip names the profile and state.
+- **Login needed (OpenConnect `interactive` and `sso` profiles):** the
+  profile's card shows a blue "login needed" state, why (no login yet, the
+  login expired, the gateway ended it), and the exact command to run in a
+  terminal, with a Copy button: `vpncell login corp`. The badge on a tab of
+  a mapped container is a blue `!` and its tooltip has the same command. The
+  popup follows the daemon's `profile_changed` events, so it shows the
+  profile as up a moment after you log in. The tabs stay blocked (never
+  direct) until then. The popup has no login button: `vpncell login` runs
+  `openconnect` as you in a terminal (it asks for your password and code,
+  or opens your browser), and a button that starts that is a separate
+  design question.
 - **Only Multi-Account Containers can be mapped.** Default tabs and private
   windows always connect directly. Containers made by other extensions (for
   example Temporary Containers) get a new ID each time, so they are never
@@ -353,8 +624,8 @@ names are resolved inside the profile (`proxyDNS`).
   renaming keeps it (mappings are keyed by `cookieStoreId` and stored in
   `storage.local`, never synced).
 - **Fail closed:** if a mapped container's profile is unknown, down with
-  `autostart = "manual"`, or the daemon has been unreachable for more than
-  30 s, its requests get a proxy on `127.0.0.1:1` that always fails, the
+  `autostart = "manual"`, needs a login, or the daemon has been
+  unreachable for more than 30 s, its requests get a proxy on `127.0.0.1:1` that always fails, the
   toolbar icon shows a red "!" and a notification names the profile. They
   never go direct. During the first 30 s of a daemon restart the cached
   proxy details stay in use (the SOCKS ports stay bound, so connections
@@ -469,14 +740,44 @@ key by key, copies the files it uses root-only into
 same allowlist and report. The other `import` options work as usual
 (`--user`, `--group`, `--autostart`, `--replace`, `--auth-file`).
 
-- **OpenVPN** and **WireGuard** connections are supported. `tap`,
-  proxies, static-key mode, PKCS#11 and settings vpncell does not know
-  make the import fail with the reason; import an `.ovpn` file then.
+- **OpenVPN**, **OpenConnect** and **WireGuard** connections are supported.
+  For OpenVPN, `tap`, proxies, static-key mode, PKCS#11 and settings
+  vpncell does not know make the import fail with the reason; import an
+  `.ovpn` file then.
 - **Secrets:** a password or WireGuard private key that NetworkManager
   stores in the connection is read from it. One kept in a user's keyring
   (or asked for each time) cannot be read by root: give the OpenVPN
   username and password with `--auth-file`; for WireGuard, import a
   wg-quick file.
+- **OpenConnect (NetworkManager-openconnect):** the gateway (with its
+  path), `protocol`, the user name and group the login form remembered,
+  `disable_udp` (as `--no-dtls`) and a client certificate (`usercert`,
+  `userkey`: PEM or PKCS#12 without a passphrase) are imported. **No secret
+  is copied**, and none is read except the form's user name and group: not
+  the keyring password, not the connection's session cookie, not a token
+  seed. A connection with a client certificate becomes a `certificate`
+  profile; one without becomes `--login interactive` (you type the password
+  and code with `vpncell login NAME`; for single sign-on pass `--login
+  sso`). NetworkManager does not keep the gateway's certificate, so the pin
+  comes from `--servercert` or from the certificate the gateway shows when
+  you confirm it, as for `--openconnect`. `--login`, `--login-user`,
+  `--usergroup`, `--servercert`, `--allow-host`, `--password-file`,
+  `--protocol`, `--no-dtls`, `--reconnect-timeout` and `--cert`/`--key`
+  given on the command line win over the connection. `import` runs as root
+  and reads the certificate and key from the paths in the connection, which
+  its owner chose: it prints each path before it reads it and refuses a path
+  inside `/etc/vpncell`. Everything else is checked before the question about
+  the gateway's certificate.
+  **Refused, with the reason:** Cisco Secure Desktop / HostScan
+  (`enable_csd_trojan`, `csd_wrapper`: code downloaded from the gateway), a
+  proxy, a software token (`stoken_source`), a machine certificate, a
+  PKCS#11 key, and settings vpncell does not know. **Not carried over,
+  listed in the output:** the CA file (vpncell trusts only the pin), MTU,
+  user agent, reported OS, `prevent_invalid_cert`, and key passphrase
+  settings. The connection's `protocol` (`anyconnect`, `gp`, `pulse`, `nc`,
+  `f5`, `fortinet`, `array`) is passed on; the import applies the same
+  rules as `--protocol` (see "OpenConnect profiles", for example `--login
+  sso` works only with `anyconnect`).
 - `nmcli connection export` is not used: it drops settings such as
   `auth`.
 
@@ -485,7 +786,10 @@ same allowlist and report. The other `import` options work as usual
 `sudo vpncell import NAME file.ovpn [--auth-file creds.txt] [--tls-auth]` imports an
 OpenVPN client config. Files it references (`ca`, `cert`, `key`,
 `tls-auth`, `tls-crypt`, …) and inline blocks are stored root-only in
-`/etc/vpncell/secrets/NAME/`. Logins use stored credentials only: a config
+`/etc/vpncell/secrets/NAME/`. Referenced files must be in the config's own
+folder (or below it); a reference outside it, also through a symbolic link,
+is refused, because import runs as root and the `auth-user-pass` file is
+sent to the server. Copy such a file next to the config or put it inline. Logins use stored credentials only: a config
 that needs a password prompt, a one-time code or an encrypted private key
 is rejected (decrypt the key first; give username and password with
 `--auth-file` or an `<auth-user-pass>` block).
@@ -601,8 +905,8 @@ the guarantee that profile traffic never goes direct.
 
 ## OpenConnect profiles
 
-OpenConnect (Cisco AnyConnect / Secure Client gateways, and ocserv) needs
-the `openconnect` package; the vpncell package recommends it, so apt
+OpenConnect (Cisco AnyConnect / Secure Client gateways and ocserv; other
+vendors, see "Other vendors" below) needs the `openconnect` package; the vpncell package recommends it, so apt
 installs it by default (`sudo apt install openconnect` if you left it
 out). There is no client file to import: the import takes options, each
 with a fixed meaning.
@@ -615,6 +919,7 @@ sudo vpncell import corp --openconnect https://vpn.example.com/eng \
 | Option | What |
 |---|---|
 | `--openconnect URL` | the gateway: `https://host[:port][/path]`, no user, query or fragment |
+| `--protocol P` | `anyconnect` (the default), `gp`, `pulse`, `nc`, `f5`, `fortinet` or `array` (openconnect's own names; see "Other vendors") |
 | `--servercert pin-sha256:…` | the gateway's public key pin (repeatable). Without it, and with a terminal, `import` shows the gateway's certificate and asks whether to trust it. vpncell trusts pins only, never the system CAs |
 | `--login-user U` | the user name for the gateway (`--user` stays the local user allowed to use the profile) |
 | `--password-file F` | the password is the file's first line; stored root-only in `/etc/vpncell/secrets/NAME/password` |
@@ -639,6 +944,71 @@ it fails closed. The gateway's split routes are shown in `vpncell status`
 (`gateway routes`, `gateway excludes`) but not applied: the profile sends
 its own `[routing] routes` (by default everything) into the tunnel, and
 what the gateway does not carry fails instead of going direct.
+
+### Other vendors (GlobalProtect, Pulse, F5, Fortinet, Juniper, Array)
+
+`--protocol` selects the protocol openconnect speaks; everything else (pins,
+logins, the unit, the hook, fail-closed behaviour) is the same as for
+AnyConnect. **Only AnyConnect is tested end to end.** For the others vpncell
+has only OpenConnect's own fake servers (openconnect 9.12's test stubs,
+which `test/scripts/lab-setup.sh` installs), and those answer the login and
+the gateway's configuration, then refuse the tunnel. No real gateway of
+these vendors has been tried.
+
+| Vendor | `--protocol` | What is tested |
+|---|---|---|
+| Cisco AnyConnect, ocserv | `anyconnect` | **End to end** against ocserv (tunnel, reconnect, DTLS and TLS fallback, IPv4 and IPv6, split routes, pushed DNS, password, certificate, one-time code and SSO logins, daemon restart, overlap, leak captures; also on a VM over IPv6). Not yet against a real Cisco ASA/FTD |
+| Palo Alto GlobalProtect | `gp` | **Login phase only**: password login through the portal and the gateway, including a portal that names a gateway on another host (works with that host in `--allow-host`, is refused without it), and the cookie handed to the tunnel openconnect |
+| F5 BIG-IP | `f5` | **Login phase only** |
+| Fortinet SSL VPN | `fortinet` | **Login phase only** (Fortinet removed the SSL VPN tunnel mode in FortiOS 7.6.3: no special effort here) |
+| Juniper Network Connect | `nc` | **Login phase only** |
+| Ivanti / Pulse Connect Secure | `pulse` | **Not tested**: no fake server speaks it. Accepted and passed to openconnect |
+| Array Networks | `array` | **Not tested**: no fake server. Accepted and passed to openconnect |
+
+"Login phase only" means: the profile imports, `openconnect --authenticate`
+runs (in the tests as root's unit with a password file for all four
+protocols, and as you with `vpncell login` for GlobalProtect only), the
+cookie and the connect URL are checked against the profile, the cookie goes
+to the tunnel openconnect, and the fake gateway ends the session there
+(`failed: cookie-rejected` in the tests). So the hook's handling of what
+these gateways push (addresses, DNS, routes, domains; the checks are the
+same as for AnyConnect) is covered by unit tests, but no tunnel with these
+gateways has run: the environments in those tests come from the fake F5 and
+Fortinet servers' configuration and, for the other protocols, from the
+documentation of the variables. In particular, some
+of these protocols carry traffic in UDP (ESP) on ports other than 443: the
+leak captures that show "only TCP/UDP 443 to the gateway" were taken for
+AnyConnect only. The profile's namespace stays fail-closed whatever the
+transport; `--no-dtls` turns the UDP transport off.
+
+What differs from AnyConnect:
+
+- `--usergroup G` is openconnect's `--authgroup`: the gateway name (GlobalProtect), the
+  realm (Juniper, Pulse, Fortinet) or the domain (F5). The path in the URL is
+  kept as given.
+- **GlobalProtect** logs in at a portal first and then at the gateway the
+  portal names, often another host: add it with `--allow-host GATEWAY`. Its
+  certificate must match a pin: if it uses another key than the portal, add
+  that pin with another `--servercert`. The pin is what protects the password:
+  openconnect logs in at the gateway before vpncell can check the host
+  against `--allow-host`, so a gateway whose key matches a pin has received
+  the login even when the host is then refused (the cookie is never used).
+- `--login sso` works only with `anyconnect`: openconnect 9.12 does not use
+  `--external-browser` for the other protocols' SAML logins (GlobalProtect
+  prints the SAML URL and expects the cookie back through a form field).
+  `import` refuses it; use `--login interactive` where the gateway asks for a
+  password and a code.
+- A second factor on a profile with a password file is a form vpncell does
+  not expect: `login-failed`, not retried (one attempt; tested with
+  GlobalProtect and Fortinet). A refused password is `auth-failure` for
+  AnyConnect, and for Fortinet by its message as the fake server shows it (a
+  unit test; no end-to-end test); for the others vpncell does not know the
+  gateway's message, so it is `login-failed` (also not retried).
+- Only AnyConnect gateways send the session lifetime, so for the others
+  `vpncell status` shows no "login expires".
+- Gateways that tunnel everything as two halves (`0.0.0.0/1` and
+  `128.0.0.0/1`, `::/1` and `8000::/1`) count as a full tunnel in
+  `vpncell status`.
 
 ### Logging in yourself (password and one-time code)
 
@@ -710,6 +1080,76 @@ growing to 5 minutes. `vpncell down`
 logs the session off at the gateway. Logins that need a one-time code or a
 browser (SSO) come in later versions.
 
+## IKEv2 profiles
+
+IPsec IKEv2 with strongSwan. This version logs in with a **client
+certificate** (`auth = "pubkey"`), asks for a virtual **IPv4** address and
+DNS servers, and sends everything into the tunnel (full tunnel). PSK, EAP,
+IPv6 inside the tunnel and split routes come in later versions. Needs
+Linux with XFRM interfaces (not WSL2's current x64 kernel).
+
+**One-time setup.** vpncell only suggests `charon-systemd`, because its
+package starts a system strongSwan that would conflict with vpncell's own
+charon (it adds an `ip rule`, binds UDP 500 and 4500 and changes the
+host's DNS). Mask the system service first:
+
+```bash
+sudo systemctl mask strongswan.service
+sudo apt install charon-systemd
+```
+
+vpncell refuses to bring an IKEv2 profile up while `strongswan.service`,
+`strongswan-starter.service`, `strongswan-swanctl.service` or
+`ipsec.service` is active. It also needs the AppArmor include its package
+added to `/etc/apparmor.d/local/usr.sbin.charon-systemd`; if that line is
+missing (for example after you purged and reinstalled `charon-systemd`),
+`sudo dpkg-reconfigure vpncell` adds it again.
+
+**Import.** vendors have no common client file, so vpncell takes a small
+TOML file of its own:
+
+```toml
+server    = "vpn.example.com"      # host name or IP address
+remote_id = "vpn.example.com"      # the gateway's identity (default: server)
+local_id  = "alice@example.com"    # your identity (default: the certificate's subject)
+auth      = "pubkey"
+ca        = "ca.pem"               # the CA of the gateway's certificate (PEM)
+cert      = "client.pem"           # your certificate (PEM, or PKCS#12 without a passphrase)
+key       = "client.key"           # unencrypted PEM; may be in the cert file
+remote_ts = ["0.0.0.0/0"]          # optional: what to send into the tunnel
+ike_proposals = []                 # optional strongSwan proposals, e.g. "aes256-sha256-modp2048"
+esp_proposals = []
+mobike    = true
+```
+
+```bash
+sudo vpncell import corp --ikev2 corp-ikev2.toml
+```
+
+The CA, certificate and key must be in the import file's own folder (or
+below it; other paths are refused, as for OpenVPN). They are copied to
+`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its control socket; charon never
+reads them from disk. The CA is pinned **per profile**: a gateway whose
+certificate does not chain to *that* profile's CA is refused, and the system CAs are
+never trusted. Weak algorithms in the proposals (`md5`, `des`, `3des`,
+`modp768`, `modp1024`) are rejected. Keys that run programs or that vpncell
+sets itself (`updown`, `if_id_in`, `vips`, `start_action`, `version = 1`,
+…) are rejected with the reason.
+
+How it runs: vpncell starts **one** charon for all IKEv2 profiles
+(`vpncell-charon.service`, `journalctl -u vpncell-charon`) when the first
+profile comes up, and stops it with the last. Each profile gets an XFRM
+interface that is moved into the profile's namespace before any SA exists.
+The SAs and policies stay in the host's XFRM tables, where no process of a
+profile can see them. Every one of them carries the profile's `if_id`
+(`ip xfrm state` as root shows them, keys included), and they match only
+packets that come out of that interface: your own traffic is never
+encrypted by them. charon installs no routes, rules or addresses on the
+host and never touches the host's DNS; the virtual IP, the DNS servers and
+the routes are applied inside the namespace by vpncell. If charon dies,
+its SAs stay in the kernel until they expire, and vpncell replaces them
+when it starts a new one.
+
 ## Import safety
 
 Imported configs are untrusted. Nothing from a config is ever executed.
@@ -734,6 +1174,12 @@ Imported configs are untrusted. Nothing from a config is ever executed.
   pins, host names, user names). Options that would run programs or leak
   the session (`--script`, `--csd-wrapper`, `--setuid`, `--printcookie`,
   `--token-secret`, …) do not exist in vpncell.
+- **IKEv2:** a small TOML file with an allowlist of keys. Keys that run
+  programs (`updown`) or that vpncell sets itself (`if_id_*`, `mark_*`,
+  `vips`, `local_addrs`, `start_action`, …), IKEv1 (`version = 1`, XAuth),
+  encrypted keys and weak algorithms are rejected; unknown keys are
+  rejected. The CA and the client certificate are checked, and the key
+  must belong to the certificate.
 
 ## Tests
 
@@ -916,6 +1362,11 @@ See also DESIGN.md §12 (every change made during the build) and §16.
   (`firefox <url>`, `code`, `xdg-open`) escape the profile.
 - IPv6 works in a profile only when its tunnel has an IPv6 address;
   otherwise IPv6 connections fail at once (no fallback).
+- IKEv2 (this version): certificate login, IPv4 only, full tunnel; PSK, EAP,
+  IPv6 inside the tunnel and narrowed selectors come later. The host's
+  XFRM tables hold the profile's SAs (see "IKEv2 profiles"); a system
+  strongSwan service must stay masked; WSL2's x64 kernel has no XFRM
+  interfaces.
 - OpenVPN: `dev tap`, static-key mode, interactive logins (OTP, password
   prompts) and encrypted private keys are not supported. DCO is turned
   off.
@@ -924,5 +1375,6 @@ See also DESIGN.md §12 (every change made during the build) and §16.
   no network (fail closed).
 - A Tailscale exit node on the host carries the (encrypted) VPN tunnel
   packets; that is not a leak, but the tunnel then depends on it.
-- Ubuntu 26.04 LTS only; other distributions are untested (Ubuntu-specific
+- Ubuntu 26.04 LTS only, on a host or in WSL2 on Windows 11 (limits in
+  "Limits on Windows"); other distributions are untested (Ubuntu-specific
   code is in `internal/platform`).

@@ -17,12 +17,15 @@ type Status struct {
 	State         string // "up", "connecting", "failed: <reason>"
 	LastHandshake time.Time
 	ConnectedAt   time.Time
-	RxBytes       uint64
-	TxBytes       uint64
-	Addresses     []netip.Prefix
-	PushedDNS     []netip.Addr
-	PushedSearch  []string
-	Present       bool // the tunnel interface exists in the namespace
+	// Endpoints: the server addresses the tunnel sends to (WireGuard: the
+	// peers' current endpoints). Empty when the backend does not report them.
+	Endpoints    []netip.AddrPort
+	RxBytes      uint64
+	TxBytes      uint64
+	Addresses    []netip.Prefix
+	PushedDNS    []netip.Addr
+	PushedSearch []string
+	Present      bool // the tunnel interface exists in the namespace
 	// Terminal: the tunnel failed in a way that is not retried until the
 	// next `vpncell up` (OpenConnect: a hook failure, a refused login, a
 	// pin mismatch; DESIGN.md §4.5.3). The supervisor leaves it alone.

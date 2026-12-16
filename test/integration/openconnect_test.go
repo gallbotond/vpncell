@@ -512,7 +512,7 @@ func TestImportSafetyOpenConnect(t *testing.T) {
 		with("--servercert", "pin-sha256:short"),
 		with("--servercert", "sha1:0123456789abcdef0123456789abcdef01234567"),
 		with("--login-user", "-x"),
-		with("--protocol", "gp"),
+		with("--protocol", "ipsec"), // not one of openconnect's (OC8 accepts gp, pulse, nc, f5, fortinet, array)
 		with("--allow-host", "https://x/"),
 		with("--reconnect-timeout", "1"),
 		with("--login", "interactive"),

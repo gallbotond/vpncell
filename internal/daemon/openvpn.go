@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sdbus "github.com/coreos/go-systemd/v22/dbus"
+	"github.com/gallbotond/vpncell/internal/backend/ikev2"
 	"github.com/gallbotond/vpncell/internal/backend/openconnect"
 	"github.com/gallbotond/vpncell/internal/backend/openvpn"
 	"github.com/gallbotond/vpncell/internal/brand"
@@ -128,6 +129,9 @@ func (d *Daemon) stopUnknownTunnel(name string) {
 	}
 	ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
 	openconnect.StopProfileUnit(ctx, name)
+	if b, ok := d.backends[profile.BackendIKEv2].(*ikev2.Backend); ok {
+		b.Forget(ctx, name)
+	}
 	cancel()
 	netns.Do(name, func() error {
 		links, _ := netlink.LinkList()

@@ -69,7 +69,7 @@ type ExecRequest struct {
 // ImportRequest carries a config and the files it references.
 type ImportRequest struct {
 	Name      string            `json:"name"`
-	Kind      string            `json:"kind"` // "wireguard" | "openvpn" | "openconnect"
+	Kind      string            `json:"kind"` // "wireguard" | "openvpn" | "openconnect" | "ikev2"
 	Config    string            `json:"config"`
 	Files     map[string]string `json:"files,omitempty"`     // referenced path -> content
 	AuthFile  string            `json:"auth_file,omitempty"` // content of a user/pass file

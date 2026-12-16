@@ -55,6 +55,8 @@ type Daemon struct {
 	socks    *socksManager
 	// logins: OpenConnect cookies of logins users ran (memory only).
 	logins loginStore
+	// wsl: WSL2 facts (DESIGN.md §17.4); zero on plain Ubuntu.
+	wsl wslInfo
 }
 
 // extension lets later build steps hook into the daemon lifecycle without
@@ -163,6 +165,7 @@ func Run(ctx context.Context, opt Options) error {
 	os.Chmod(filepath.Join(brand.RunDir, "state"), 0o700)
 	os.Chmod(filepath.Join(brand.RunDir, "sessions"), 0o700)
 
+	d.initWSL()
 	d.loadProfiles()
 	if _, err := os.Stat(bootedMarker()); err != nil {
 		d.log.Info("first start since boot: removing leftovers")
@@ -195,6 +198,9 @@ func Run(ctx context.Context, opt Options) error {
 	<-ctx.Done()
 	sdNotify("STOPPING=1")
 	ln.Close()
+	// Stop accepting SOCKS connections before the namespace factories
+	// close, so none is accepted only to fail (DESIGN.md §7, §13).
+	d.socks.drain(socksDrainTimeout)
 	d.shutdown()
 	return nil
 }
@@ -413,6 +419,7 @@ func (d *Daemon) cleanupLeftovers() {
 	removeHostLinks(d.log)
 	d.cleanupOpenVPNUnits()
 	openconnect.CleanupUnits(d.log)
+	cleanupIKEv2(d)
 	ents, _ := os.ReadDir(filepath.Join(brand.RunDir, "profiles"))
 	for _, e := range ents {
 		os.RemoveAll(filepath.Join(brand.RunDir, "profiles", e.Name()))

@@ -46,7 +46,8 @@ func TestParseOpenConnect(t *testing.T) {
 		"ctl password":   func(i *OCInput) { i.Password = "a\x01b" },
 		"no user":        func(i *OCInput) { i.User = "" },
 		"option user":    func(i *OCInput) { i.User = "--script=x" },
-		"protocol":       func(i *OCInput) { i.Protocol = "gp" },
+		"protocol":       func(i *OCInput) { i.Protocol = "ipsec" },
+		"sso+gp":         func(i *OCInput) { i.Protocol = "gp"; i.Login = "sso"; i.HasPasswordFile = false; i.Password = "" },
 		"interactive+pw": func(i *OCInput) { i.Login = "interactive" },
 		"sso+pw":         func(i *OCInput) { i.Login = "sso" },
 		"allow-host URL": func(i *OCInput) { i.AllowHosts = []string{"https://other"} },
@@ -68,6 +69,36 @@ func TestParseOpenConnect(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), testPW) {
 			t.Errorf("%s: password in error", name)
+		}
+	}
+	// Every protocol openconnect speaks (OC8): accepted and kept as given,
+	// with any login method but sso (anyconnect only).
+	for _, pr := range profile.Protocols {
+		in := goodOC()
+		in.Protocol = pr
+		c, rep, err := ParseOpenConnect(in)
+		if err != nil || c.Protocol != pr || !strings.Contains(strings.Join(rep.Kept, "|"), "protocol "+pr) {
+			t.Errorf("protocol %s: %+v %v", pr, c, err)
+		}
+		in = OCInput{URL: "https://vpn.example.com/", ServerCert: []string{ocPin}, Login: "sso", Protocol: pr}
+		_, _, err = ParseOpenConnect(in)
+		if (err == nil) != (pr == "anyconnect") {
+			t.Errorf("sso with %s: %v", pr, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "--login interactive") {
+			t.Errorf("sso with %s: the error does not say what to use: %v", pr, err)
+		}
+		in.Login = "interactive"
+		if _, _, err := ParseOpenConnect(in); err != nil {
+			t.Errorf("interactive with %s: %v", pr, err)
+		}
+	}
+	// A protocol is never passed through unchecked.
+	for _, pr := range []string{"GP", "juniper", "anyconnect ", "gp\n--script=x", "--protocol=gp", "ipsec"} {
+		in := goodOC()
+		in.Protocol = pr
+		if _, _, err := ParseOpenConnect(in); err == nil || !strings.Contains(err.Error(), "anyconnect, gp, pulse, nc, f5, fortinet, array") {
+			t.Errorf("protocol %q: %v", pr, err)
 		}
 	}
 	// sso stores nothing and needs no gateway user.
@@ -93,8 +124,10 @@ func FuzzParseOpenConnect(f *testing.F) {
 	f.Add("https://vpn.example.com/eng", ocPin, "alice", "grp", "host.example.com", "pw\n", 0)
 	f.Add("https://[2001:db8::1]:8443/", ocPin, "a b", "", "", "x", 30)
 	f.Fuzz(func(t *testing.T, u, pin, user, group, host, pw string, timeout int) {
+		// The protocol comes from the input too: every one the importer
+		// accepts must make a valid profile.
 		in := OCInput{URL: u, ServerCert: []string{pin}, User: user, Usergroup: group, Password: pw,
-			HasPasswordFile: true, ReconnectTimeout: timeout}
+			HasPasswordFile: true, ReconnectTimeout: timeout, Protocol: profile.Protocols[timeout&0xff%len(profile.Protocols)]}
 		if host != "" {
 			in.AllowHosts = []string{host}
 		}

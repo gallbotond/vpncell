@@ -325,6 +325,9 @@ func (d *Daemon) profileStatus(c *caller, p *profile.Profile) control.ProfileSta
 	if ps.State != backend.StateDown {
 		describeReach(&ps, p, st, servers)
 		ps.Warnings = identityWarnings(p, false)
+		if d.wsl.on {
+			ps.Warnings = append(ps.Warnings, wslEndpointWarnings(d.wsl.mode, st.Endpoints)...)
+		}
 	}
 	if p.Backend == profile.BackendOpenConnect {
 		if !st.LoginExpires.IsZero() && ps.State != backend.StateDown {

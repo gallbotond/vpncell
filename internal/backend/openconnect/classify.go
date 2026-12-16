@@ -30,7 +30,13 @@ const (
 // not a stable API; OC3 pins them in tests against the lab server.
 var (
 	certMismatch = []string{"fingerprint(s) specified via --servercert match"}
-	authFailed   = []string{"Login failed.", "401 Authentication failed"}
+	// "Login failed." and "401 Authentication failed": AnyConnect (ocserv).
+	// "Invalid credentials; try again.": Fortinet, after its 405 (seen
+	// against OpenConnect's fake FortiGate, OC8). The other protocols'
+	// refusals (GlobalProtect: HTTP 512 and a new prompt) are not
+	// positively known, so they end as login-failed, which is not retried
+	// either.
+	authFailed = []string{"Login failed.", "401 Authentication failed", "Invalid credentials; try again."}
 	// Transport failures before the server answered.
 	transport = []string{
 		"Failed to open HTTPS connection",

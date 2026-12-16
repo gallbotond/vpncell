@@ -19,6 +19,8 @@
 # SSH, as in test/spikes/wslwg. They are never written to the Windows disk
 # or printed, and are deleted from the distro when the run ends. In the
 # distro they are named vm-wg.conf and vm-ovpn.ovpn, as the suite expects.
+# vm-oc.env (free-vm's ocserv login, OC4 #85) travels the same way; the
+# OpenConnect VM tests need it.
 #
 # lab-win11 has its own WireGuard client on free-vm, `vpncell-test-win11`
 # (/var/lib/vpncell-test/vm/vm-wg-win11.conf on the dev host). Never send
@@ -43,6 +45,7 @@ use_vm=${VPNCELL_TEST_VM:-1}
 vmconf=/var/lib/vpncell-test/vm
 wg_src=${VM_WG_CONF:-$vmconf/vm-wg-win11.conf}
 ovpn_src=${VM_OVPN_CONF:-$vmconf/vm-ovpn-win11.ovpn}
+oc_src=${VM_OC_ENV:-$vmconf/vm-oc.env}
 if [[ "$use_vm" != 0 ]]; then
 	if ! sudo test -f "$wg_src"; then
 		echo "no $wg_src: lab-win11 needs its own WireGuard client on free-vm (wg-easy client vpncell-test-win11), never the dev host's vm-wg.conf; or set VPNCELL_TEST_VM=0" >&2
@@ -51,6 +54,10 @@ if [[ "$use_vm" != 0 ]]; then
 	if ! sudo test -f "$ovpn_src"; then
 		ovpn_src=$vmconf/vm-ovpn.ovpn
 		echo "warning: using the shared OpenVPN certificate ($ovpn_src); do not run vm-ovpn on the dev host at the same time" >&2
+	fi
+	if ! sudo test -f "$oc_src"; then
+		echo "no $oc_src: run test/scripts/vm-ocserv-setup.sh on the dev host first, or set VPNCELL_TEST_VM=0" >&2
+		exit 2
 	fi
 fi
 
@@ -80,9 +87,9 @@ eof=ITEST_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 	echo 'set -euo pipefail'
 	echo "vmconf=$vmconf"
 	echo 'install -d -m 0700 "$vmconf"'
-	echo 'trap '\''rm -f "$vmconf"/vm-wg.conf "$vmconf"/vm-ovpn.ovpn'\'' EXIT'
+	echo 'trap '\''rm -f "$vmconf"/vm-wg.conf "$vmconf"/vm-ovpn.ovpn "$vmconf"/vm-oc.env'\'' EXIT'
 	if [[ "$use_vm" != 0 ]]; then
-		for pair in "vm-wg.conf:$wg_src" "vm-ovpn.ovpn:$ovpn_src"; do
+		for pair in "vm-wg.conf:$wg_src" "vm-ovpn.ovpn:$ovpn_src" "vm-oc.env:$oc_src"; do
 			printf "(umask 077; cat > \"\$vmconf/%s\") <<'%s'\n" "${pair%%:*}" "$eof"
 			sudo cat "${pair#*:}" | tr -d '\r' | sed -e '$a\'
 			printf '%s\n' "$eof"

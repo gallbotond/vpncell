@@ -117,3 +117,35 @@ test("header bar (issue #40)", async () => {
   assert.match(headerView(false).text, /not reachable — mapped containers are blocked/);
   assert.match(CONTAINERS_NOTE, /Only Multi-Account Containers can be mapped/);
 });
+
+test("login-needed in the badge and the pill (OC7)", async () => {
+  const { badgeFor, pillView, blockedReason, BADGE_LOGIN, BADGE_BLOCKED } = await import("../build/view.js");
+  const socks = { host: "127.0.0.1", port: 700, username: "u", password: "p" };
+  const st = {
+    ready: true,
+    mapping: { "firefox-container-1": "corp", "firefox-container-2": "bare" },
+    profiles: {
+      corp: { state: "login-needed", autostart: "on-use", socks, login: { command: "vpncell login corp", reason: "expired" } },
+      bare: { state: "login-needed", autostart: "on-use", socks },
+    },
+    daemonUp: true,
+    daemonDownSince: 0,
+  };
+  const b = badgeFor({ cookieStoreId: "firefox-container-1" }, st, 1);
+  assert.deepEqual(b, { text: "!", color: BADGE_LOGIN, title: "corp: login needed, run: vpncell login corp" });
+  assert.notEqual(BADGE_LOGIN, BADGE_BLOCKED, "not the red failure colour");
+  assert.equal(badgeFor({ cookieStoreId: "firefox-container-2" }, st, 1).title, "bare: login needed");
+  // A direct tab has no badge, whatever the profile does.
+  assert.equal(badgeFor({ cookieStoreId: "firefox-default" }, st, 1).text, "");
+  // Once the profile is up the badge is the normal green initial.
+  st.profiles.corp = { state: "up", autostart: "on-use", socks };
+  assert.equal(badgeFor({ cookieStoreId: "firefox-container-1" }, st, 1).text, "C");
+
+  assert.equal(blockedReason("login-needed", "vpncell login corp"), "login needed, run: vpncell login corp");
+  assert.deepEqual(pillView("login-needed", undefined), { cls: "login", text: "login needed" });
+  // Not "blocked" even when a container maps it.
+  assert.deepEqual(pillView("login-needed", "login needed, run: vpncell login corp"), { cls: "login", text: "login needed" });
+  assert.deepEqual(pillView("up", undefined), { cls: "up", text: "up" });
+  assert.deepEqual(pillView("up", "x"), { cls: "bad", text: "blocked" });
+  assert.deepEqual(pillView("failed: boom", undefined), { cls: "bad", text: "failed" });
+});

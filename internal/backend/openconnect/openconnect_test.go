@@ -218,6 +218,17 @@ func TestClassifyLogin(t *testing.T) {
 			"Please enter your password.", "Please enter your OTP password.", "Password:", "***", "User input required in non-interactive mode",
 			"Failed to complete authentication"}, ReasonLoginFailed, ExitLogin},
 		{nil, ReasonLoginFailed, ExitLogin},
+		// Other vendors (OC8), lines seen against OpenConnect's fake
+		// servers. Fortinet's refusal is positively known; GlobalProtect's
+		// (HTTP 512, then a new prompt) and a 2FA challenge are not: both
+		// are login-failed, which is not retried either.
+		{[]string{"Connected to HTTPS on 127.0.0.1", "POST https://127.0.0.1/remote/logincheck", "Got HTTP response: HTTP/1.1 405 METHOD NOT ALLOWED",
+			"Unexpected 405 result from server", "Invalid credentials; try again.", "Password:", "***", "User input required in non-interactive mode",
+			"Failed to complete authentication"}, ReasonAuthFailure, ExitLogin},
+		{[]string{"Connected to HTTPS on 127.0.0.1", "Please login to this fake GP VPN portal", "Got HTTP response: HTTP/1.1 512 UNKNOWN",
+			"Unexpected 512 result from server", "Please login to this fake GP VPN portal", "Password:", "***", "User input required in non-interactive mode",
+			"Failed to complete authentication"}, ReasonLoginFailed, ExitLogin},
+		{[]string{"Connected to HTTPS on 127.0.0.1", "Please enter the second factor", "User input required in non-interactive mode"}, ReasonLoginFailed, ExitLogin},
 	}
 	for _, c := range cases {
 		r, code := ClassifyLogin(c.lines)
@@ -398,6 +409,13 @@ func TestFullFamily(t *testing.T) {
 		{[]netip.Prefix{p("10.0.0.0/8")}, false},
 		{[]netip.Prefix{p("10.0.0.0/8"), p("0.0.0.0/0")}, true},
 		{[]netip.Prefix{p("::/0")}, true},
+		// Two halves (F5 pushes ::/1 and 8000::/1, OpenVPN-style 0/1 and
+		// 128/1): the whole family. One half, or a half twice, is not.
+		{[]netip.Prefix{p("::/1"), p("8000::/1")}, true},
+		{[]netip.Prefix{p("0.0.0.0/1"), p("10.0.0.0/8"), p("128.0.0.0/1")}, true},
+		{[]netip.Prefix{p("0.0.0.0/1")}, false},
+		{[]netip.Prefix{p("128.0.0.0/1"), p("200.0.0.0/1").Masked()}, false},
+		{[]netip.Prefix{p("0.0.0.0/2"), p("64.0.0.0/2"), p("128.0.0.0/1")}, false}, // covered, not recognised: only reported
 	} {
 		if got := fullFamily(c.inc); got != c.want {
 			t.Errorf("%v: %v", c.inc, got)

@@ -56,16 +56,32 @@ type Server struct {
 	Log      *slog.Logger
 	Backend  Backend
 	MaxConns int64
+	// DrainGrace: Shutdown also waits for connections that started
+	// relaying less than this long ago (default DefaultDrainGrace).
+	DrainGrace time.Duration
 
 	mu     sync.Mutex
 	user   []byte
 	pass   []byte
 	ln     net.Listener
 	conns  atomic.Int64
-	active map[net.Conn]struct{}
+	active map[net.Conn]*connState
+	// closed: Shutdown was called; Serve does not start.
 	closed bool
+	// serving is closed when the accept loop has returned.
+	serving chan struct{}
 	// Accepted counts handled connections (for tests and status).
 	Accepted atomic.Uint64
+}
+
+// DefaultDrainGrace is the default Server.DrainGrace.
+const DefaultDrainGrace = 2 * time.Second
+
+// connState is what Shutdown needs to know about one connection.
+type connState struct {
+	// relaySince is when the request succeeded and relaying started (Unix
+	// nanoseconds); 0 while the handshake is in progress.
+	relaySince atomic.Int64
 }
 
 // SetCredentials replaces the username and password.
@@ -78,14 +94,21 @@ func (s *Server) SetCredentials(user, pass string) {
 // Serve accepts connections until the listener is closed.
 func (s *Server) Serve(ln net.Listener) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	s.ln = ln
 	if s.active == nil {
-		s.active = map[net.Conn]struct{}{}
+		s.active = map[net.Conn]*connState{}
 	}
 	if s.MaxConns == 0 {
 		s.MaxConns = 4096
 	}
+	done := make(chan struct{})
+	s.serving = done
 	s.mu.Unlock()
+	defer close(done)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -105,25 +128,85 @@ func (s *Server) Serve(ln net.Listener) {
 			c.Close()
 			continue
 		}
-		s.track(c, true)
+		st := &connState{}
+		s.track(c, st)
 		go func() {
 			defer s.conns.Add(-1)
-			defer s.track(c, false)
+			defer s.track(c, nil)
 			defer c.Close()
 			s.Accepted.Add(1)
-			s.handle(c)
+			s.handleConn(c, st)
 		}()
 	}
 }
 
-func (s *Server) track(c net.Conn, add bool) {
+// track adds c (st != nil) or removes it (st == nil).
+func (s *Server) track(c net.Conn, st *connState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if add {
-		s.active[c] = struct{}{}
+	if st != nil {
+		s.active[c] = st
 	} else {
 		delete(s.active, c)
 	}
+}
+
+// Shutdown stops accepting and waits until the requests in progress are
+// done, or ctx ends (DESIGN.md §7, §13). It closes only the listener's Go
+// handle: when the descriptor stays in systemd's fd store, new connections
+// wait in the backlog for the next daemon instead of being accepted by one
+// that is about to exit. A request is in progress while its handshake runs
+// (the profile's namespace factory must still be open) and for DrainGrace
+// after relaying starts, so a short request that has just been sent still
+// gets its answer. Relays older than that are not waited for; they close
+// when the daemon exits. Shutdown returns the number of connections still
+// open.
+func (s *Server) Shutdown(ctx context.Context) int {
+	s.mu.Lock()
+	s.closed = true
+	ln, serving := s.ln, s.serving
+	grace := s.DrainGrace
+	s.mu.Unlock()
+	if grace == 0 {
+		grace = DefaultDrainGrace
+	}
+	if ln != nil {
+		ln.Close()
+	}
+	if serving != nil {
+		// Once the accept loop has returned, every accepted connection is
+		// tracked.
+		select {
+		case <-serving:
+		case <-ctx.Done():
+		}
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		busy, open := s.busy(time.Now(), grace)
+		if busy == 0 {
+			return open
+		}
+		select {
+		case <-ctx.Done():
+			return open
+		case <-tick.C:
+		}
+	}
+}
+
+// busy counts the connections Shutdown waits for, and all open ones.
+func (s *Server) busy(now time.Time, grace time.Duration) (busy, open int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, st := range s.active {
+		since := st.relaySince.Load()
+		if since == 0 || now.Sub(time.Unix(0, since)) < grace {
+			busy++
+		}
+	}
+	return busy, len(s.active)
 }
 
 // Stop closes the listener's Go handle (the descriptor itself may stay in
@@ -163,7 +246,9 @@ func readN(r io.Reader, n int) ([]byte, error) {
 	return b, err
 }
 
-func (s *Server) handle(c net.Conn) {
+func (s *Server) handle(c net.Conn) { s.handleConn(c, &connState{}) }
+
+func (s *Server) handleConn(c net.Conn, st *connState) {
 	c.SetDeadline(time.Now().Add(15 * time.Second))
 	// Greeting.
 	h, err := readN(c, 2)
@@ -303,6 +388,7 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 	defer out.Close()
+	st.relaySince.Store(time.Now().UnixNano())
 	if err := reply(c, repSuccess, out.LocalAddr()); err != nil {
 		return
 	}

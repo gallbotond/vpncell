@@ -1,7 +1,7 @@
 # Test lab
 
 This directory holds the Go helpers for the integration tests' local lab
-(`lab.go`, `openvpn.go`, `ocserv.go`, `strongswan.go`, `forward.go`,
+(`lab.go`, `openvpn.go`, `ocserv.go`, `fake.go`, `strongswan.go`, `forward.go`,
 `hoststate.go`). This file also records the homelab VMs that the interop
 tests use (DESIGN.md §15.5, #63). Nothing in `make itest` depends on them.
 
@@ -25,7 +25,8 @@ the repository.
 | `AddWireGuard` | kernel WireGuard; the device is created in the host namespace and moved into the lab namespace | `127.0.0.1:51900+index` (UDP) | 1–6 |
 | `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
-| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500, from the lab namespace `vclab-<name>-h` only (not from the host yet) | 31 |
+| `AddFake` | OpenConnect's fake servers for GlobalProtect, F5, Fortinet and Juniper (OC8, #89), as nobody inside the lab namespace | `https://127.0.99.<index>:4443/` (GlobalProtect also `127.0.98.<index>`), TCP | 71–74 (self-test), 81–94 |
+| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500 from the lab namespace `vclab-<name>-h`; from the host namespace through `RelayIKE` on `127.0.99.<index>` UDP 500 and 4500 (IK2, #93) | 31 (self-test), 41, 45 |
 
 Server indexes are 1–155 (`lab.MaxIndex`): `10.99.0.(100+index)` and the
 `10.20x.<index>.0/24` pools must stay valid addresses. The `Add…` helpers
@@ -122,6 +123,64 @@ DESIGN.md §4.5.1, `FINGERPRINT` = the pin), and fail with a wrong password
 namespace, the password must not be in its log, and `HostState` must be
 the same before, while the server runs, and after `Remove`.
 
+### Fake servers (`AddFake`)
+
+OpenConnect 9.12's test stubs (`fake-gp-server.py`, `fake-f5-server.py`,
+`fake-fortinet-server.py`, `fake-juniper-server.py`, installed and
+checksum-pinned by `test/scripts/lab-setup.sh` in
+`/opt/vpncell-lab/openconnect-tests/`) as login servers for the other
+vendors' protocols (DESIGN.md §4.5.12, OC8, #89). `AddFake(name, index,
+kind)` with kind `gp`, `f5`, `fortinet` or `nc` (Juniper Network Connect):
+
+- **What they do.** They serve the login (any non-empty user and password;
+  the stubs only check that the fields are there), the gateway's
+  configuration (F5 and Fortinet push DNS, routes and addresses) and then
+  end the session at the tunnel request, so no tunnel is ever up:
+  `openconnect --cookie-on-stdin` against them exits 2 (`Cookie was
+  rejected by server`), which vpncell reports as `failed: cookie-rejected`
+  after a fresh login. They test the **login phase and the cookie
+  hand-over only**. There is no stub for Pulse (the Juniper one answers
+  Pulse's IF-T/TLS request with HTTP 501) or for Array.
+- **Where they run.** Flask as `nobody` (`setpriv`) in the lab namespace, listening on
+  `127.0.99.<index>:4443` there; a forwarder in the test process offers the
+  same address on the host loopback, so the host namespace gets no
+  addresses or routes. For GlobalProtect, whose portal names its own listen
+  address as the gateway, a second forwarder offers `127.0.98.<index>`
+  (`Server.PortalURL`): a profile that uses it as the portal gets a gateway
+  on another host (`Server.Gateway`), as with a real GlobalProtect.
+- **The Werkzeug shim.** The F5, Fortinet and Juniper stubs pass bytes to
+  `Response.set_cookie`, which the Werkzeug 3.1 of Ubuntu 26.04 refuses
+  (HTTP 500 at the end of the login). The pinned scripts are not edited:
+  the lab writes `shim.py` (decodes the bytes, then runs the script with
+  `runpy`) to the server's directory and starts that. The shim also
+  switches off Werkzeug's debugger and reloader, which the stubs turn on
+  (`debug=True`): the servers are reachable on the host loopback, and every
+  path, `/CONFIGURE` included, is forwarded, so any local user can change a
+  running stub's behaviour (test servers on a test host). GlobalProtect's
+  stub does not need the cookie fix.
+- **Files and helpers.** The server's directory has the certificate and key
+  (a lab PKI like ocserv's, `Server.Pin` is the key's pin), `fake.log`
+  (Werkzeug's access log: `FakeLog`, `FakeRequests(method, path)` count the
+  requests) and the generated test user and password (`Server.User`,
+  `Server.Password`, `Server.PasswordFile`). `FakeConfigure(form)` posts to
+  the stub's `/CONFIGURE` (2FA variants, gateway lists; an empty form
+  resets it) from inside the namespace.
+- Cookies: GlobalProtect `authcookie=…&portal=…`, F5 `MRHSession=…; F5_ST=…`,
+  Fortinet `SVPNCOOKIE=…`, Juniper `DSID=…`. The stubs put the password in
+  the cookie (base64), so a "password not in the journal" check cannot use the
+  cookie's absence.
+
+Self-test: `make itest RUN='^TestLabFakeServers$' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
+VPNCELL_TEST_VM=0'` (`test/integration/lab_fake_test.go`): for each stub
+`openconnect --authenticate` as the test user succeeds with the pin (the
+five assignments, `FINGERPRINT` = the pin, the stub's cookie shape) and fails
+with a wrong pin; GlobalProtect and Fortinet refuse an empty password; the
+GlobalProtect portal on `127.0.98.x` ends the login at the gateway host;
+Pulse against the Juniper stub fails with 501; Fortinet's 2FA variant
+through `FakeConfigure`; the stubs run outside the host namespace and
+`HostState` is the same before, during and after.
+The vpncell tests on top of them are `test/integration/openconnect_vendors_test.go`.
+
 ### strongSwan (`AddStrongSwan`)
 
 IKEv2 responder for the IKEv2 backend (DESIGN.md §4.6, layer IK1):
@@ -182,15 +241,35 @@ apart from charon's socket policies, nothing in the profile namespace, no
 `ip rule … lookup 220`; both charons outside the host namespace; no
 `/run/charon*` files; and `HostState` the same before, during and after.
 
-Not covered yet: reaching the responder from the real host namespace,
-where vpncell's charon runs in IK2 (#93). The lab has no veth into the
-host namespace (it would add routes), and a host-loopback forwarder like
-ocserv's needs UDP encapsulation (NAT-T) for ESP. Decided on 2026-11-29
-(DESIGN.md 4.6.10 item 6): IK2 reuses the forwarder. It changes the
-source address, so charon detects NAT and moves to port 4500 (ESP in
-UDP). The forwarder must then relay both 500 and 4500, and the test
-should check that the SAs have `encap espinudp`, so that IK2 really tests
-the NAT-T path.
+**Reaching the responder from the host namespace (IK2, #93; DESIGN.md
+4.6.10 item 6).** vpncell's charon runs in the real host namespace, and
+the lab has no veth into it (that would add host routes). `Server.RelayIKE`
+starts a UDP relay in the test process: it listens on UDP 500 and 4500 of
+the host loopback address `127.0.99.<index>` (`Server.HostGateway`) and
+sends each client's datagrams to the responder from the responder's
+"host side" namespace (`vclab-<name>-h`, address `198.51.100.2`), so the
+responder answers a client at that address. The relay changes the source
+address and port, so charon detects NAT, moves to port 4500 and uses ESP in
+UDP: `TestIKEv2Skeleton` asserts `encap espinudp` on every SA and that the
+loopback capture shows packets to port 4500. Raw ESP waits for the
+`free-vm` tests (IK4). `StopIKERelay` makes the responder silent (the
+unreachable test). Nothing is added to the host namespace: no address, no
+route, no firewall rule; the relay's sockets are UDP listeners on
+`127.0.99.<index>:500/4500`, which `HostState` lists as "UDP 500/4500
+listeners" (they exist from the start of the run, so the comparison
+holds). The harness (`setupIKEv2Lab`) creates two responders, `ikgw1` (41)
+and `ikgw2` (45), with the profiles `t-ik1` and `t-ik2`; they join the
+shared overlap, fail-closed and stress scenarios. `VPNCELL_TEST_IK=0` turns
+the IKEv2 lab off; it is also off when `charon-systemd` or vpncell's
+`strongswan.conf` is missing, or in a WSL2 distro without XFRM interfaces
+(`TestIKEv2Prerequisites` fails when the installed package should have
+worked).
+
+The IKEv2 tests never touch the user's own profiles: each test records
+their states and the daemon's journal and fails if one of them changed
+(`guardUserProfiles`), and compares `lab.HostState` (XFRM entries aside
+while a tunnel is up: they are checked separately, every one with a
+vpncell `if_id`).
 
 ## lab-idp (Keycloak)
 
@@ -281,6 +360,25 @@ login.
   token.
 - After a reboot of the VM, Keycloak starts by itself and the checks pass
   again.
+
+#### NAT mode (W9, #119)
+
+The VM runs in mirrored mode. To run a suite in NAT mode (the WSL default),
+write `[wsl2]` / `networkingMode=nat` to `%USERPROFILE%\.wslconfig`, keep the
+mirrored file (`.wslconfig.mirrored`), run `wsl --shutdown`, and check
+`wslinfo --networking-mode` in the distro. Put the mirrored file back when
+you are done. In NAT mode the distro has `eth0` in a `172.x.x.x/20` network
+(`172.30.96.0/20` here), the Windows host is `.1`, there is no IPv6 (so the
+IPv6-only `free-vm` endpoints and `TestWinContainerExitIP` do not work:
+`VPNCELL_TEST_VM=0`), and the lab's WireGuard needs no `ip rule`.
+`itest-distro.sh` only adds that rule in mirrored mode. The NAT subnet is
+inside the test destinations' `172.30.0.0/16`; the leak capture leaves it
+out in NAT mode (`natSubnetExclusion`, DESIGN.md §17.4 item 6).
+
+The same suite runs in CI on `windows-latest` (job `wsl-nat`,
+`test/ci/wsl-nat.ps1`; about 25 minutes, without `free-vm` and without
+`TestBrowser*`, which need a desktop session's portal in the distro).
+`.wslconfig` and the distro are made by the script; nothing is shared.
 
 ### Change or rebuild
 
@@ -418,12 +516,103 @@ strongSwan units, as `test/scripts/lab-setup.sh` does on the dev host,
 and creates the test users `vctest1`–`vctest3`; `vpncell` (the distro
 user) is in the group `vpncell`.
 
+The local test lab under `/opt/vpncell-lab` (ocserv 1.6.0 with OIDC,
+Dex, openconnect 9.12's fake servers, libreswan 5.2 unpacked; built by
+`test/scripts/lab-setup.sh`, #102) is also in the distro since
+2026-12-06. Each run of `itest-distro.sh` runs `test/scripts/lab-setup.sh --check` (read-only,
+quick) and, only if a check fails, the full `lab-setup.sh`, with its
+apt build dependencies. The first install takes several minutes; the
+output goes to `/root/vpncell-itest/lab-setup.log`. If the install
+fails, the suite still runs and the tests that need the lab fail with a
+message that names `lab-setup.sh`. After a rollback to `clean-setup` the
+next run installs the lab again. The first install there showed two
+gaps in `lab-setup.sh`, now fixed: it did not list `libcrypt-dev` (the
+dev host had it through `build-essential`), and its downloads did not
+retry when `www.infradead.org` reset the connection.
+
 Changes on Windows after `clean-setup`: on 2026-12-06 `lab-setup.ps1`'s
 `PasswordAuthentication no` was applied by hand to `sshd_config` (backup
 `sshd_config.bak` next to it): the file still had the default
 `#PasswordAuthentication yes`. Key login works and a password login is
 refused. Rolling back to `clean-setup`
 brings the old setting back; apply the block again.
+
+Second WSL distro (W4, #114, 2026-12-06): `Debian`, installed with
+`wsl.exe --install -d Debian --web-download --no-launch` and never
+started otherwise (no user set up; it is only read as root through
+`wsl.exe -d Debian --exec`). `TestWSLSessionDNSFilesPrivate` uses it to
+check that a session's resolver files do not reach other distros; without
+a second distro that part is not run (the test logs "no second WSL
+distro"), so keep Debian installed. Ubuntu-26.04 stays the default distro. Rolling back
+to `clean-setup` removes Debian; install it again.
+
+On 2026-12-16 (W10) the VM was rolled back to `clean-setup` and Firefox
+162.0.1 and geckodriver 0.37.1 were installed again the same way (see the
+end of this section for what else was restored).
+
+Firefox and geckodriver (W7, #117, 2026-12-06, lasting changes on the
+Windows side, not in the distro): Firefox 161.0.1 (the official installer
+from download.mozilla.org, win64 en-US, Authenticode signature of Mozilla
+Corporation checked, installed with `/S`) in `C:\Program Files\Mozilla
+Firefox`, and geckodriver 0.37.1 (`geckodriver-v0.37.1-win64.zip` from
+the `mozilla/geckodriver` release, SHA-256 compared with GitHub's digest)
+in `C:\w7`. `C:\w7` also receives the test binary, the extension and the
+lab command from `test/lab/win11/browser-test.sh`. Firefox updates itself
+unless a test disables it (the tests do). Rolling back to `clean-setup`
+removes both; install them again the same way.
+
+Windows Firefox tests (W7, #117): `test/lab/win11/browser-test.sh
+[-test.run=Regexp]` builds `bin/vpncell.xpi`, `bin/vpncell-lab` and the
+`test/winbrowser` test binary, copies them to `C:\w7` and runs the tests on
+Windows. The tests start the lab (two WireGuard servers, overlapping
+subnets) and two profiles in the distro, register the host with
+`vpncell windows-setup`, drive Firefox with geckodriver, capture the
+adapters with `pktmon`, stop and restart the distro (the relay's settings
+point at a non-existent distro meanwhile, because the extension's reconnect
+would restart the distro through the relay within 2 s), and clean up. The
+distro needs the `vpncell` package under test. Notes: `pktmon` and the
+registry need the elevated SSH session; `TestFailClosedTargets` and
+`TestWinSystemProxyFallback` change nothing that outlives them (the system
+proxy settings are restored); a hard kill of the test binary can leave the
+HKCU proxy settings, the relay's settings, or `C:\w7\cap.etl`, and a
+running `pktmon` (`pktmon stop`).
+
+Lifetime tests (W8, #118): `TestWinLifetime*` and `TestWinSystemdFdStoreAndScopes`
+in `test/winbrowser` wait for WSL to stop the distro (about 19 s) and use
+`wsl --shutdown` and `windows-setup --keep-alive`. They need the lab to run
+as a systemd service (`vpncell-lab-w7.service`, started by the harness), not
+as a background job of a `wsl.exe --exec` session, which kept the distro up.
+A hard kill of the test binary can leave a keep-alive entry
+(`windows-setup --no-keep-alive` removes it) or the service
+(`systemctl stop vpncell-lab-w7`).
+
+Interactive logon on lab-win11 (W8, 2026-12-15): the unattended install's
+autologon covered only the first three logons, so the VM had no console
+session, and a logon entry such as the keep-alive's never ran. For the
+logon test, autologon was switched on for the `vpncell` account
+(`AutoAdminLogon`, `DefaultUserName`, `DefaultPassword` under
+`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`; the password is the
+env file's) and the VM rebooted. **It was reverted the same day**
+(`AutoAdminLogon=0`, `DefaultPassword` removed, rebooted: no console
+session, no stored password). With a console session Windows also starts
+Firefox at logon, so the tests start theirs with `-no-remote`. The VM's address is
+DHCP: if `LAB_WIN11_ADDR` in the env file is stale, ask Proxmox
+(`qm guest cmd 134 network-get-interfaces`).
+
+Windows-side tests (W5, #115): `test/lab/win11/relay-test.sh` cross-compiles
+the `internal/wslrelay` test binary, copies it to the Windows profile and
+runs it on Windows twice, with the tests' fake `wsl.exe` and with the real
+one against `Ubuntu-26.04` (framing through `wsl.exe`, hard kill of the
+relay). PowerShell 5.1 splits unquoted `-test.x=y` arguments; the script
+quotes them. An orphaned test process keeps the SSH output open, so a
+failing kill test can hang the script: kill `wslrelay*` processes from a
+second connection.
+
+Gotcha for tests that run `wsl.exe` or other Windows programs from inside
+the distro: the working directory must be a Windows path (for example
+`/mnt/c`). From a directory like `/root/vpncell-itest/...`, `wsl.exe`
+exits 1 without output (`Invalid argument`). Give `wsl.exe` an empty stdin
+too (`</dev/null`), or it reads the rest of a script from `wsl.sh`.
 
 Other changes on Windows after `clean-setup`: on 2026-12-06 Windows Update
 installed KB5132061 (build 26200.9974) and restarted Windows in the middle
@@ -432,6 +621,44 @@ of a suite run. Since then the policy key
 `AUOptions=2` (notify before download) and
 `NoAutoRebootWithLoggedOnUsers=1`, so updates wait until someone installs
 them. Install them by hand between runs (Settings, Windows Update).
+
+README run (W10, #120): `test/lab/win11/readme-run.sh <.deb>` follows the
+README's "Windows 11 (WSL2)" steps on a VM rolled back to `clean-setup`
+and checks each step (install, import, confined command, interop refused,
+`windows-setup`, the elevated policy line, keep-alive, a Windows Firefox
+container through the profile with `TestWinReadmeSetup`, `vpncell env
+--powershell`, uninstall). Roll back and start the VM by hand first. Test
+setup that is not a README step: one lab WireGuard server in the distro
+(unit `vpncell-lab-w10`, endpoint `127.0.0.1:51901`, with the mirrored-mode
+`ip rule`), Firefox and geckodriver if missing, and the extension as a
+temporary add-on (release Firefox installs only a signed one). Gotchas
+found while writing it:
+
+- WSL stops the distro about 20 s after the last `wsl.exe` ends, so
+  between two `wsl.sh` calls the distro may restart. Anything started in
+  it (the lab server, the `ip rule`) is then gone, and a profile stays
+  `connecting`. Hold the distro while you need it.
+- Windows OpenSSH ends every process of a session when the session ends.
+  A keep-alive that `windows-setup --keep-alive` starts from a `wsl.sh`
+  call is therefore gone when that call returns (the Run entry stays).
+  The script starts the keep-alive and runs the Firefox test in one SSH
+  session. This is the lab's SSH, not a user's terminal.
+- Start `vpncell-lab` with a fresh `-dir` (under `/run`) and delete its
+  log first: with a kept directory the server gets new keys while the old
+  client file stays, and a stale log names the old file.
+- Rolling back to `clean-setup` on this ZFS storage works only while
+  `clean-setup` is the newest snapshot: Proxmox's ZFS plugin rolls back
+  only to the most recent one. A snapshot taken to save the current state
+  therefore blocks the rollback until it is deleted.
+
+Restored after the W10 rollback (2026-12-16): the Windows Update policy
+(`AUOptions=2`, `NoAutoRebootWithLoggedOnUsers=1`), key-only sshd
+(`PasswordAuthentication no`, backup `sshd_config.bak`; restart sshd with a
+plain `Restart-Service sshd -Force` in the SSH session, because a detached
+restart dies with the session), Firefox 162.0.1 and geckodriver 0.37.1 in
+`C:\w7`, the second distro `Debian`, and in the distro the lab
+(`lab-setup.sh`, by `itest.sh`), `wireguard-tools` and the test packages.
+The distro has package `0.9.60`.
 
 ### Run the integration suite in the distro
 
@@ -463,7 +690,7 @@ VPNCELL_TEST_VM=0 test/lab/win11/itest.sh bin/vpncell_0.9.N_amd64.deb
 It builds the test binary on the dev host, copies it with the tracked
 files, the `.deb` and `bin/vpncell.xpi` to the Windows user's profile,
 and runs `itest-distro.sh` as root in the distro: install the test
-dependencies and the `.deb`, create the test users, run the suite with
+dependencies, the lab (`lab-setup.sh`, if its check fails) and the `.deb`, create the test users, run the suite with
 `VPNCELL_TEST_INSTALLED=1`. `free-vm`'s configs go inside the script that
 `wsl.sh` sends, never to the Windows disk, and are deleted from the
 distro at the end. The log stays in `/root/vpncell-itest/itest.log`.

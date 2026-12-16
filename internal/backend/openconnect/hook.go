@@ -262,18 +262,31 @@ func splitRoutes(get func(string) string, k string, v6 bool) ([]netip.Prefix, er
 	return out, nil
 }
 
-// fullFamily: no split include route of the family, or one that covers it
-// all (a /0 entry).
+// fullFamily: no split include route of the family, or the routes cover
+// it all: a /0 entry, or the two /1 halves that gateways of other vendors
+// push instead (F5's fake server sends ::/1 and 8000::/1; the same trick
+// as OpenVPN's 0.0.0.0/1 and 128.0.0.0/1). The routes are all in one
+// family.
 func fullFamily(inc []netip.Prefix) bool {
 	if len(inc) == 0 {
 		return true
 	}
+	var low, high bool
 	for _, r := range inc {
-		if r.Bits() == 0 {
+		switch {
+		case r.Bits() == 0:
 			return true
+		case r.Bits() == 1:
+			// The low half starts at the unspecified address (the
+			// routes are masked already).
+			if r.Masked().Addr().IsUnspecified() {
+				low = true
+			} else {
+				high = true
+			}
 		}
 	}
-	return false
+	return low && high
 }
 
 // maskBits returns the prefix length of a contiguous IPv4 netmask, or -1.

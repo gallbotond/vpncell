@@ -36,6 +36,25 @@ if [ ${#missing[@]} -gt 0 ]; then
 	apt-get install -y -q --no-install-recommends "${missing[@]}" >/dev/null
 fi
 
+# The local test lab under /opt/vpncell-lab (ocserv 1.6.0 with OIDC, Dex,
+# openconnect's fake servers, libreswan), which the OpenConnect tests since
+# OC6 need. Built once in the distro, like on the dev host (#102); the
+# read-only check is quick, the first install is slow (it builds ocserv
+# and Dex). A failed install does not stop the run: the tests that need
+# the lab fail and name it.
+lab_log=$d/lab-setup.log
+if bash "$d/test/scripts/lab-setup.sh" --check >"$lab_log" 2>&1; then
+	echo "==> lab-setup --check: ok"
+else
+	echo "==> lab-setup: $(grep -c '^FAIL' "$lab_log" || true) check(s) failed; installing (slow the first time)"
+	if bash "$d/test/scripts/lab-setup.sh" >"$lab_log" 2>&1; then
+		echo "==> lab-setup: installed, all checks passed"
+	else
+		echo "==> lab-setup failed; the suite runs without the lab. Last lines of $lab_log:" >&2
+		tail -20 "$lab_log" >&2
+	fi
+fi
+
 deb=$(ls "$d"/bin/vpncell_*_amd64.deb)
 echo "==> install $(basename "$deb")"
 apt-get install -y -q "$deb" >/dev/null
