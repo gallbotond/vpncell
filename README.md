@@ -19,7 +19,30 @@ traffic fails instead of falling back to the normal connection.
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Build history and open items:
 [docs/PROGRESS.md](docs/PROGRESS.md) (index per platform; Linux:
-[docs/progress/linux.md](docs/progress/linux.md)).
+[docs/progress/linux.md](docs/progress/linux.md), Windows:
+[docs/progress/windows.md](docs/progress/windows.md)).
+
+## Supported platforms
+
+| Platform | State | Install |
+|---|---|---|
+| Ubuntu 26.04 LTS, amd64 | supported | "Install (Ubuntu 26.04 LTS)" |
+| Windows 11 x64, in an Ubuntu 26.04 WSL2 distribution | supported; mirrored networking mode recommended, NAT mode with limits | "Windows 11 (WSL2)" |
+| Windows without WSL2 | not available. A Firefox-only fallback comes later, and only if users ask for it ([#70](https://github.com/gallbotond/vpncell/issues/70)) | — |
+| macOS | not available. The design is approved (DESIGN.md §17.3); no code yet | — |
+| Other Linux distributions, arm64 | not tested; there is no arm64 package | — |
+
+What works where:
+
+| Feature | Ubuntu 26.04 | Windows 11 (WSL2) |
+|---|---|---|
+| WireGuard, OpenVPN profiles | yes | yes |
+| OpenConnect profiles | yes | yes; tested against lab servers only ("Limits on Windows") |
+| IKEv2 profiles | yes | no: Microsoft's x64 WSL kernel has no XFRM interfaces |
+| Confined shells (`vpncell shell`, `vpncell run`) | yes | yes, in WSL terminals |
+| Firefox containers | yes (deb, tarball and snap Firefox) | yes, Windows Firefox, unless Smart App Control is on |
+| Windows programs (PowerShell, Windows apps) | — | not confined; `vpncell env --powershell` is best effort |
+| Profiles start | at boot | when the distribution starts; they stop with it |
 
 ## Install (Ubuntu 26.04 LTS)
 
@@ -110,6 +133,223 @@ Needs `golang-go` (1.26) and Node.js/npm (for the extension).
 make build extension    # bin/vpncelld, bin/vpncell, bin/vpncell-native, bin/vpncell.xpi
 make test               # unit tests
 ```
+
+## Windows 11 (WSL2)
+
+On Windows, vpncell runs inside an Ubuntu 26.04 WSL2 distribution. It is
+the same `.deb` as on Ubuntu. Profiles, tunnels and confined shells work in
+the distribution as on Linux. Windows Firefox uses the same profiles
+through a small relay program, `vpncell-native-wsl.exe`, which the `.deb`
+contains. Windows programs outside WSL are not confined (see "Limits on
+Windows").
+
+You need Windows 11 x64 with WSL 2.5.1 or later. Tested with Windows 11
+Pro 25H2 and WSL 3.0.5 (kernel 6.18.58.1).
+
+### 1. Install WSL and Ubuntu 26.04
+
+In PowerShell as administrator:
+
+```powershell
+wsl --install -d Ubuntu-26.04
+```
+
+Restart Windows if WSL asks you to. Then open "Ubuntu 26.04" from the Start
+menu and create your Linux user. If WSL is already installed, run
+`wsl --update` and check the version with `wsl --version`. systemd must be
+on in the distribution; Ubuntu's WSL image turns it on by default
+(`systemctl is-system-running` answers `running` or `degraded`).
+
+### 2. Use mirrored networking mode (recommended)
+
+Put this in `%USERPROFILE%\.wslconfig` on Windows:
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Then run `wsl --shutdown` in PowerShell and open Ubuntu again. vpncell also
+works in WSL's default NAT mode, but NAT mode has two limits that mirrored
+mode does not have: no IPv6, and a hole in the port forwarding (see "Limits
+on Windows").
+
+### 3. Install the package in the distribution
+
+Get the `.deb` (`vpncell_<version>_amd64.deb`) from the
+[releases page](https://github.com/gallbotond/vpncell/releases), or build
+it ("Building from source"). In the Ubuntu terminal, copy it from Windows
+into your Linux home and install it from there:
+
+```bash
+cp /mnt/c/Users/<windows-user>/Downloads/vpncell_<version>_amd64.deb ~/
+sudo apt install ~/vpncell_<version>_amd64.deb
+sudo usermod -aG vpncell "$USER"
+```
+
+The group applies to WSL sessions that start after `usermod`: open a new
+Ubuntu terminal (or run `newgrp vpncell` in this one). Then check:
+
+```bash
+vpncell status      # first line: WSL2, networking mode mirrored
+```
+
+### 4. Import a profile and open a confined shell
+
+The same as on Ubuntu ("Profile files", "Terminal sessions"):
+
+```bash
+cp /mnt/c/Users/<windows-user>/Downloads/work.conf ~/
+sudo vpncell import work ~/work.conf
+vpncell shell work
+```
+
+In a profile shell, Windows programs do not start (`explorer.exe`,
+`code .`, `/mnt/c/.../*.exe`): they would run on Windows, outside the
+profile. Files under `/mnt/c` stay readable.
+
+### 5. Set up Windows Firefox
+
+1. Install Firefox for Windows, the
+   [Multi-Account Containers](https://addons.mozilla.org/firefox/addon/multi-account-containers/)
+   add-on, and the vpncell extension. Release Firefox installs only a
+   signed extension: use the signed `.xpi` (see "Signing"), with
+   about:addons → gear menu → "Install Add-on From File".
+2. In the Ubuntu terminal (a normal one, not a profile shell), run:
+
+   ```bash
+   vpncell windows-setup
+   ```
+
+   It needs no administrator rights. It copies the relay to
+   `%LOCALAPPDATA%\vpncell\`, writes the relay's settings (this
+   distribution's name) and Firefox's manifest next to it, and registers
+   the manifest under
+   `HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell`. It prints what it
+   did:
+
+   ```text
+   Windows Firefox set up for your Windows user:
+     distribution: Ubuntu-26.04
+     relay:        C:\Users\<you>\AppData\Local\vpncell\vpncell-native-wsl.exe
+     manifest:     C:\Users\<you>\AppData\Local\vpncell\vpncell-native.json
+     registry:     HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell
+   ```
+
+3. Restart Firefox. Open the vpncell toolbar popup and choose a profile for
+   each container, as on Linux ("Firefox").
+
+If Firefox is running the relay, `windows-setup` cannot replace it. Close
+Firefox and run the command again. Run `windows-setup` again after an
+upgrade of the package, so that Windows gets the new relay.
+
+### 6. Add the Firefox policy (elevated)
+
+The Firefox policy stops Firefox from looking up HTTPS records outside the
+proxy (see "The vpncell Firefox policy"). On Windows it is a registry
+policy under `HKLM`, so it needs an administrator. `vpncell windows-setup`
+prints two PowerShell commands: one that adds the policy and one that
+removes it. Each is one line. Copy the "Add" line into PowerShell opened
+with "Run as administrator", then restart Firefox. If you use
+DNS-over-HTTPS in Firefox, run `vpncell windows-setup --strict` instead:
+its "Add" line also turns HTTPS-First off, like
+`firefox-policy install --strict` on Linux.
+
+### 7. Keep profiles up (keep-alive)
+
+WSL stops the distribution about 20 s after the last Windows program that
+uses it ends, and every profile stops with it. Firefox with the extension
+holds the distribution, and so does an open Ubuntu terminal. Background
+services in the distribution do not. To keep profiles up without Firefox
+or a terminal, choose one:
+
+- `vpncell windows-setup --keep-alive`: adds the value `vpncell-keepalive`
+  under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At each
+  Windows logon it starts the relay in keep-alive mode, without a window,
+  and that holds the distribution. The command also starts it at once.
+  The log is `%LOCALAPPDATA%\vpncell\keep-alive.log`. It needs an
+  interactive logon: nothing starts it before you log on.
+  `vpncell windows-setup --no-keep-alive` removes it and stops it.
+- Or set `instanceIdleTimeout=-1` under `[general]` (not `[wsl2]`) in
+  `%USERPROFILE%\.wslconfig`. This applies to all distributions, and they
+  then run until `wsl --shutdown`.
+
+### 8. Windows programs (best effort)
+
+`vpncell env --powershell <profile>` prints the profile's proxy settings in
+PowerShell syntax. From PowerShell:
+
+```powershell
+wsl -d Ubuntu-26.04 vpncell env --powershell work | Invoke-Expression
+curl.exe https://ifconfig.me/ip
+```
+
+This is not confined. Programs that use the proxy variables (`curl.exe`,
+git, PowerShell 7) go through the profile. Programs that ignore them
+(Windows PowerShell 5.1, WinHTTP tools, Node.js, ssh) connect directly,
+and nothing fails closed. The variables contain the proxy password.
+
+### Uninstall on Windows
+
+Undo the Windows side first, while the package is still installed:
+
+```bash
+vpncell windows-setup --remove
+```
+
+It removes the registry key, the keep-alive entry and the files in
+`%LOCALAPPDATA%\vpncell\`, and prints the elevated command that removes
+the Firefox policy. Then run `sudo apt remove vpncell` in the distribution
+("Uninstall").
+
+### Limits on Windows
+
+- **Windows programs outside WSL are not confined.** PowerShell, cmd,
+  Windows git and Windows apps use the normal connection.
+  `vpncell env --powershell` is best effort only (step 8). Windows programs
+  cannot start from a profile shell.
+- **One user.** WSL is not a security boundary between Windows and the
+  distribution. Anyone who can run `wsl.exe` as your Windows user is root
+  in the distribution. Other distributions of the same Windows user share
+  its network namespace: they can reach the profiles' SOCKS ports, but not
+  their passwords. The `[access]` lists work only between the
+  distribution's own users.
+- **Profiles live only while the distribution runs** (step 7). On Ubuntu
+  they live from boot.
+- **Smart App Control blocks the relay.** The relay `.exe` is not signed.
+  Where Smart App Control is on, Windows does not run it, and Windows
+  Firefox containers do not work. WSL shells are not affected.
+- **No IKEv2.** Microsoft's x64 WSL kernel is built without
+  `CONFIG_XFRM_INTERFACE`, and vpncell's IKEv2 backend needs it.
+  Microsoft's arm64 WSL kernel has it as a module, but there is no arm64
+  package, and IKEv2 on arm64 is not tested.
+- **OpenConnect** in the distribution is tested only against local lab
+  servers: the 26 OpenConnect integration tests pass on the Windows test
+  machine in mirrored mode (ocserv 1.6.0 with password, certificate and
+  single sign-on logins, and openconnect's own test servers for
+  GlobalProtect, F5, Fortinet and Juniper). Not tested: a real vendor
+  gateway, and NAT mode.
+- **NAT mode.** WSL's default NAT mode has two limits. Mirrored mode
+  (step 2) has neither. `vpncell windows-setup` prints the same note in
+  NAT mode.
+  - There is no IPv6. A VPN endpoint that has only an IPv6 address cannot
+    be reached. `vpncell status` warns about such a profile.
+  - WSL's forwarding holds Windows' port for a profile. If another Windows
+    program takes that port while WSL is stopped, the program receives
+    the browser's connections to it, with the SOCKS login and the host
+    names. The pages do not load, so nothing reaches the network. While
+    the distribution runs, such a program gets nothing. Do not run
+    untrusted programs on this Windows account. In mirrored mode the
+    daemon does not listen on a port that a Windows program holds, so the
+    profile does not work in Firefox, but nothing reaches that program.
+- **Mirrored mode, not tested yet: a WireGuard server with an IPv4 address
+  only.** The lab's servers have IPv6 addresses only. A profile whose
+  endpoint is a local relay on `127.0.0.1` (wstunnel, udp2raw) does not
+  connect in mirrored mode; `vpncell status` warns about it.
+- After Windows sleeps, WSL sometimes loses its network (open WSL issues).
+  Sleep and resume are not tested with vpncell.
+- Linux Firefox inside the distribution (WSLg) is not supported: the snap
+  Firefox there cannot start the native host without a desktop portal.
 
 ## Profile files
 
@@ -217,6 +457,8 @@ running with the old settings, and `journalctl -u vpncelld` shows the error.
 | `sudo vpncell import [--user u] [--group g] [--replace] <name> <file>` | import a `wg-quick` or `.ovpn` config (`--replace`: new config, same settings; see "Updating a profile's config") |
 | `sudo vpncell remove [--force\|--kill] <profile>` | take a profile down and delete its profile file and `/etc/vpncell/secrets/<name>/` (see "Removing a profile") |
 | `sudo vpncell reload` | re-read `/etc/vpncell/profiles.d` |
+| `vpncell env [--powershell] <profile>` | print the profile's proxy variables (best effort, not confined; see "Windows 11 (WSL2)", step 8) |
+| `vpncell windows-setup [--strict] [--keep-alive\|--no-keep-alive] \| --remove` | WSL2 only: set up Windows Firefox for your Windows user (see "Windows 11 (WSL2)") |
 
 ## Terminal sessions
 
@@ -1128,5 +1370,6 @@ See also DESIGN.md §12 (every change made during the build) and §16.
   no network (fail closed).
 - A Tailscale exit node on the host carries the (encrypted) VPN tunnel
   packets; that is not a leak, but the tunnel then depends on it.
-- Ubuntu 26.04 LTS only; other distributions are untested (Ubuntu-specific
+- Ubuntu 26.04 LTS only, on a host or in WSL2 on Windows 11 (limits in
+  "Limits on Windows"); other distributions are untested (Ubuntu-specific
   code is in `internal/platform`).

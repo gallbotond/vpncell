@@ -3172,8 +3172,8 @@ not change:
     extension cannot tell, because it cannot open a raw connection to
     check who answers.
   - **What vpncell does:** `vpncell windows-setup` prints this limit in
-    NAT mode and says to use mirrored mode (the README's Windows section,
-    W10, will say the same). On a one-person machine the attack needs software that already
+    NAT mode and says to use mirrored mode. The README's Windows section
+    ("Limits on Windows", W10) says the same. On a one-person machine the attack needs software that already
     runs as that user (it can read the browser anyway); on a shared
     machine it is a real limitation. A check that the port's owner is the
     daemon (a nonce through the native channel) is not built; it is a
@@ -3312,7 +3312,13 @@ The Linux track adds OpenConnect (#81) and IPsec IKEv2 (#91). They are
 designed in §4.5 and §4.6 (PRs #100 and #101), not here.
 
 - **Windows with WSL2, OpenConnect:** `openconnect` uses a tun device,
-  like OpenVPN, so it should work in the distro as on Linux. Not tested.
+  like OpenVPN, so it works in the distro as on Linux. Tested in W10
+  (#120, 2026-12-16, `lab-win11`, mirrored mode, package `0.9.59`): all
+  26 `TestOpenConnect*` integration tests pass against the local lab
+  (ocserv 1.6.0 with password, certificate and SSO logins, DTLS fallback,
+  split routes, reconnects, crashes; openconnect's fake GlobalProtect, F5,
+  Fortinet and Juniper servers). Not tested: a real vendor gateway, and
+  NAT mode.
 - **Windows with WSL2, IKEv2:** the Linux design needs XFRM interfaces
   (`CONFIG_XFRM_INTERFACE`). Microsoft's WSL kernel
   `linux-msft-wsl-6.18.64.1` (2026-11-23) builds it as a module for arm64
@@ -3320,7 +3326,8 @@ designed in §4.5 and §4.6 (PRs #100 and #101), not here.
   ([config-wsl](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/x86/configs/config-wsl#L1242),
   [config-wsl-arm64](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/arm64/configs/config-wsl-arm64#L1206)).
   So IKEv2 does not work on x64 Windows with Microsoft's kernel. On arm64
-  it may, but that is not tested. When the module is missing, the backend
+  it may, but that is not tested (W10 had no arm64 Windows host, and the
+  `.deb` is amd64 only). When the module is missing, the backend
   fails with a clear message, as in §17.4 item 3. A later WSL kernel may
   add it; check again on the Windows 11 VM (open item, §17.13).
 - **macOS and the native Windows fallback:** neither backend for now.
@@ -3812,10 +3819,12 @@ Open items (to settle during implementation, not decisions):
 - ~~WSL2: whether mirrored mode reserves forwarded ports exclusively on
   Windows~~ Done (W7): it does, in both directions (§17.4). ~~Scopes and
   the fd store under WSL's systemd~~ Done (W8): they work (§17.4 item 7).
-- WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
+- WSL2 backends (§17.6.1): ~~OpenConnect in the distro~~ done (W10:
+  the lab tests pass in mirrored mode); IKEv2
   needs `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does
-  not build. Check again on the Windows 11 VM, and arm64 when possible.
+  not build. Check again on the Windows 11 VM, and arm64 when possible
+  (W10: there is no arm64 Windows host, so arm64 is still not tested).
 - `socks.errCode` maps Linux errnos; with gVisor errors (macOS, native
   Windows) it needs its own mapping (deferred from #80).
-- README: a per-OS support matrix, written when a platform ships, not
-  before.
+- ~~README: a per-OS support matrix, written when a platform ships~~ Done
+  (W10, #120): README "Supported platforms".
