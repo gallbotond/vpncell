@@ -651,6 +651,15 @@ found while writing it:
   only to the most recent one. A snapshot taken to save the current state
   therefore blocks the rollback until it is deleted.
 
+Restored after the W10 rollback (2026-12-16): the Windows Update policy
+(`AUOptions=2`, `NoAutoRebootWithLoggedOnUsers=1`), key-only sshd
+(`PasswordAuthentication no`, backup `sshd_config.bak`; restart sshd with a
+plain `Restart-Service sshd -Force` in the SSH session, because a detached
+restart dies with the session), Firefox 162.0.1 and geckodriver 0.37.1 in
+`C:\w7`, the second distro `Debian`, and in the distro the lab
+(`lab-setup.sh`, by `itest.sh`), `wireguard-tools` and the test packages.
+The distro has package `0.9.60`.
+
 ### Run the integration suite in the distro
 
 `test/lab/win11/itest.sh` runs the integration suite against a `.deb`
