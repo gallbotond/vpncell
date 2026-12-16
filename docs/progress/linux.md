@@ -797,6 +797,7 @@ passed before each run. Tests run against the installed package
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
+| #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
 
 ### #145 (package 0.9.46)
 
@@ -856,6 +857,27 @@ logs. While `/run` was full, the daemon could not rewrite the user
 profiles' DNS files on adopt. The atomic writes kept the old files, so
 nothing was lost. Follow-up: the lab teardown should kill its servers
 even when a run is interrupted, and the lab should cap `server.log`.
+
+### #134 (package 0.9.58, 2026-12-16)
+
+Found again in a post-merge review (2026-12-16) of the PRs merged without
+review; the issue had been open since 2026-12-06. `vpncell import`
+(root) read every file an OpenVPN config or IKEv2 import file names, so
+`auth-user-pass /etc/vpncell/secrets/<other>/auth.txt` with an attacker's
+`remote` sent another profile's login to that server. The CLI now opens
+referenced files through `os.Root` on the config's folder: paths outside
+it, `..` and symbolic links that leave it are refused. `askpass`,
+`secret` and `dh` files are no longer read (the daemon rejects them).
+`ikImportFile` (IKEv2 itest helper) copies the lab certificates next to
+its import file.
+
+Tests: `make build && make test` pass (new `cmd/vpncell/import_test.go`;
+its refusal tests fail on main). Against 0.9.58
+(`VPNCELL_TEST_INSTALLED=1`, `IKEv2|ImportSafety|Reach`): all IKEv2 and
+import-safety tests pass. `TestReachVMOpenVPN` failed with
+`network-unreachable`: the test VM did not answer. The import step before
+it passed. Not changed: `--from-nm` reads NetworkManager's absolute paths
+(low severity, left in #134).
 
 ## Issue run (2026-11-28)
 
