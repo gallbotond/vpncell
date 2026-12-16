@@ -69,6 +69,10 @@ func waitFor(t testing.TB, d time.Duration, what string, f func() bool) {
 var (
 	labMu     sync.Mutex
 	keepalive *exec.Cmd
+	// labUsed says ensureLab ran, so that TestMain removes only what the
+	// tests set up: TestWinReadmeSetup checks a setup that a person made by
+	// following the README, and must leave it in place.
+	labUsed bool
 )
 
 func startKeepalive() {
@@ -125,6 +129,7 @@ func ensureLab(t testing.TB) {
 	t.Helper()
 	labMu.Lock()
 	defer labMu.Unlock()
+	labUsed = true
 	startKeepalive()
 	out, err := wslRun("root", `systemctl is-active vpncelld >/dev/null || systemctl start vpncelld; sleep 1; systemctl is-active vpncelld`)
 	if err != nil || !strings.Contains(out, "active") {
@@ -140,6 +145,9 @@ func ensureLab(t testing.TB) {
 
 // teardownLab removes what ensureLab set up (not the distro's package).
 func teardownLab() {
+	if !labUsed {
+		return
+	}
 	wslRun("vpncell", "vpncell windows-setup --remove </dev/null")
 	wslRun("root", `for p in `+profA+` `+profB+`; do vpncell remove --kill $p >/dev/null 2>&1; done
 systemctl stop vpncell-lab-w7.service 2>/dev/null; pkill -x vpncell-lab 2>/dev/null; ip rule del pref 0 to 127.0.0.1 ipproto udp dport 51901-52055 lookup local 2>/dev/null; true`)

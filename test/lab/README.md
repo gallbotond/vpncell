@@ -546,6 +546,10 @@ a second distro that part is not run (the test logs "no second WSL
 distro"), so keep Debian installed. Ubuntu-26.04 stays the default distro. Rolling back
 to `clean-setup` removes Debian; install it again.
 
+On 2026-12-16 (W10) the VM was rolled back to `clean-setup` and Firefox
+162.0.1 and geckodriver 0.37.1 were installed again the same way (see the
+end of this section for what else was restored).
+
 Firefox and geckodriver (W7, #117, 2026-12-06, lasting changes on the
 Windows side, not in the distro): Firefox 161.0.1 (the official installer
 from download.mozilla.org, win64 en-US, Authenticode signature of Mozilla
@@ -617,6 +621,44 @@ of a suite run. Since then the policy key
 `AUOptions=2` (notify before download) and
 `NoAutoRebootWithLoggedOnUsers=1`, so updates wait until someone installs
 them. Install them by hand between runs (Settings, Windows Update).
+
+README run (W10, #120): `test/lab/win11/readme-run.sh <.deb>` follows the
+README's "Windows 11 (WSL2)" steps on a VM rolled back to `clean-setup`
+and checks each step (install, import, confined command, interop refused,
+`windows-setup`, the elevated policy line, keep-alive, a Windows Firefox
+container through the profile with `TestWinReadmeSetup`, `vpncell env
+--powershell`, uninstall). Roll back and start the VM by hand first. Test
+setup that is not a README step: one lab WireGuard server in the distro
+(unit `vpncell-lab-w10`, endpoint `127.0.0.1:51901`, with the mirrored-mode
+`ip rule`), Firefox and geckodriver if missing, and the extension as a
+temporary add-on (release Firefox installs only a signed one). Gotchas
+found while writing it:
+
+- WSL stops the distro about 20 s after the last `wsl.exe` ends, so
+  between two `wsl.sh` calls the distro may restart. Anything started in
+  it (the lab server, the `ip rule`) is then gone, and a profile stays
+  `connecting`. Hold the distro while you need it.
+- Windows OpenSSH ends every process of a session when the session ends.
+  A keep-alive that `windows-setup --keep-alive` starts from a `wsl.sh`
+  call is therefore gone when that call returns (the Run entry stays).
+  The script starts the keep-alive and runs the Firefox test in one SSH
+  session. This is the lab's SSH, not a user's terminal.
+- Start `vpncell-lab` with a fresh `-dir` (under `/run`) and delete its
+  log first: with a kept directory the server gets new keys while the old
+  client file stays, and a stale log names the old file.
+- Rolling back to `clean-setup` on this ZFS storage works only while
+  `clean-setup` is the newest snapshot: Proxmox's ZFS plugin rolls back
+  only to the most recent one. A snapshot taken to save the current state
+  therefore blocks the rollback until it is deleted.
+
+Restored after the W10 rollback (2026-12-16): the Windows Update policy
+(`AUOptions=2`, `NoAutoRebootWithLoggedOnUsers=1`), key-only sshd
+(`PasswordAuthentication no`, backup `sshd_config.bak`; restart sshd with a
+plain `Restart-Service sshd -Force` in the SSH session, because a detached
+restart dies with the session), Firefox 162.0.1 and geckodriver 0.37.1 in
+`C:\w7`, the second distro `Debian`, and in the distro the lab
+(`lab-setup.sh`, by `itest.sh`), `wireguard-tools` and the test packages.
+The distro has package `0.9.60`.
 
 ### Run the integration suite in the distro
 
