@@ -393,7 +393,7 @@ passed before each run. Tests run against the installed package
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
 | #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
 | #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | [#144](https://github.com/gallbotond/vpncell/pull/144) | merged |
-| #88 OC7: `login-needed` in the Firefox popup and badge; `import --from-nm` for NetworkManager-openconnect; package 0.9.54, full suite (see below) | `feat/oc7-popup-nm-import` | [#142](https://github.com/gallbotond/vpncell/pull/142) | merged |
+| #88 OC7: `login-needed` in the Firefox popup and badge; `import --from-nm` for NetworkManager-openconnect; package 0.9.59, full suite pass except the free-vm tests (host IPv6 down, see below) | `feat/oc7-popup-nm-import` | [#142](https://github.com/gallbotond/vpncell/pull/142) | merged |
 | OpenConnect hook: split route cap 64 → 1024 (review finding on #123; the routes are only reported) | `fix/oc-split-route-cap` | [#139](https://github.com/gallbotond/vpncell/pull/139) | open |
 
 ### #83 OC2 (package 0.9.26)
@@ -712,7 +712,7 @@ passed before each run. Tests run against the installed package
   installed package. Host state unchanged in each self-check;
   `lab-setup.sh --check` passed before and after.
 
-### #88 OC7 (package 0.9.54)
+### #88 OC7 (package 0.9.59)
 
 - **Popup and badge.** `decideWithReason` fails closed with its own reason
   `login-needed` for an OpenConnect profile in `login-needed` (it was
@@ -767,7 +767,23 @@ passed before each run. Tests run against the installed package
   GitGuardian dashboard). Rebased on `main` after OC8 and IK2 (one conflict,
   `extension/src/decide.ts`: Windows' fail-closed variants and the
   login-needed line).
-- Full suite against 0.9.54 (with `free-vm`): SUITE_RESULT
+- Full suite against 0.9.59 (with `free-vm`): 93 passed, 6 skipped, 11 failed. All
+  11 failures need `free-vm` and are not OC7: `TestVMExitIP`, `TestVMOpenConnect`,
+  `TestVMOpenConnectOverlap`, `TestPingVM`, `TestReachVMOpenVPN`,
+  `TestOpenVPNReasonWrongKey`, `TestVMFailClosedAndDNS`, `TestVMSocks`,
+  `TestVMOpenVPNConfigAsDownloaded`, and the `snap` variants of
+  `TestBrowserContainers` and `TestBrowserLeakPaths` (they use `vm-ovpn`). On
+  2026-12-15 and again on 2026-12-16 the host had no global IPv6 address or
+  default route on `ens18` (no router advertisement; only link-local), and
+  `free-vm`'s WireGuard and OpenVPN endpoints are IPv6, so every try ends in
+  `network-unreachable`. I did not touch host routing (hard limit). The same
+  set failed on the first run, on 0.9.54, before this rebase. All OC7 tests
+  pass (`TestImportFromNMOpenConnect` certificate, password, refused), and so
+  do the other OpenConnect, import and extension tests; `lab-setup.sh
+  --check` passed before the run. **The VM tests still need a re-run once the
+  IPv6 uplink is back** (an open item for you: check the router's IPv6/RA).
+  `TestSessionIdentity` failed once on the first run (profile still
+  "connecting" at the check) and passes on re-run.
 
 ## New backends: IKEv2 (2026-12-06)
 
