@@ -371,7 +371,9 @@ func (s *winSetup) Remove() error {
 	} else {
 		fmt.Fprintln(s.out, winRegKey, "was not registered")
 	}
-	for _, f := range []string{winRelayName, winManifestName, wslrelay.SettingsFile} {
+	// The keep-alive's log is vpncell's too; removeKeepAlive above stopped
+	// the process that writes it.
+	for _, f := range []string{winRelayName, winManifestName, wslrelay.SettingsFile, wslrelay.KeepAliveLog} {
 		p := filepath.Join(dir, f)
 		if err := os.Remove(p); err == nil {
 			fmt.Fprintln(s.out, "removed", p)
