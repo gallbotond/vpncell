@@ -3149,7 +3149,14 @@ not change:
     out credentials for a port it does not hold (`no SOCKS listener for
     "<profile>"`), so the extension has nothing to send and the container
     fails closed. The squatter receives no connection
-    (`TestWinPortTakenAcrossRestart`). How soon Windows lets go of a
+    (`TestWinPortTakenAcrossRestart`, which loads pages from the moment the
+    distro may start again). For this the Windows extension drops its
+    cached credentials when the daemon goes away and counts it as up only
+    after it has fetched new ones (`onDaemonUp`, `decide.ts`). Linux keeps
+    the cached ones across a restart (#145), because there the ports are
+    root-only and stay bound in the fd store; on Windows doing the same
+    sent the first requests after `daemon_up` and the credentials to the
+    squatter (post-merge review, 2026-12-16). How soon Windows lets go of a
     stopped distro's port varies: a squatter could take it at once in some
     runs and only after 27.6 s in another (mirrored mode keeps the port
     reserved meanwhile, which is the safe side).

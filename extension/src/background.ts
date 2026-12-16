@@ -19,6 +19,9 @@ import {
   TunnelProblem,
   ReachView,
   applyStatus,
+  onDaemonUp,
+  onDaemonDown,
+  markUp,
 } from "./decide.js";
 import { badgeFor, blockedReason } from "./view.js";
 
@@ -93,9 +96,9 @@ function onNative(msg: any): void {
   if (!ev) return;
   switch (ev.kind) {
     case "daemon_up":
-      st.daemonUp = true;
-      st.daemonDownSince = 0;
-      // A new daemon may have new credentials (after a reboot).
+      // A new daemon may have new credentials (after a reboot). On Windows
+      // the daemon counts as up only once they are fetched (onDaemonUp).
+      onDaemonUp(st);
       refreshCredentials().catch(() => {});
       break;
     case "daemon_down":
@@ -113,10 +116,7 @@ function onNative(msg: any): void {
 }
 
 function markDaemonDown(): void {
-  if (st.daemonUp || st.daemonDownSince === 0) {
-    st.daemonUp = false;
-    st.daemonDownSince = Date.now();
-  }
+  onDaemonDown(st, Date.now());
   updateBadge();
   setTimeout(updateBadge, graceMsFor(st) + 500);
 }
@@ -136,6 +136,7 @@ function scheduleRefresh(delay: number): void {
 // ones and those whose port moved (credentials change only when the daemon
 // restarted after a reboot, or the port changed).
 async function refresh(refetch = false): Promise<void> {
+  const conn = port;
   let status: any[];
   try {
     status = (await call("status")) ?? [];
@@ -144,8 +145,13 @@ async function refresh(refetch = false): Promise<void> {
     return;
   }
   await applyStatus(st, status, refetch, (name) => call("socks", name));
-  st.daemonUp = true;
-  st.daemonDownSince = 0;
+  // The native host may have gone away while the credentials were fetched
+  // (markDaemonDown); that must not be undone here.
+  if (port !== conn || port === null) {
+    updateBadge();
+    return;
+  }
+  markUp(st);
   firstContact();
   updateBadge();
 }

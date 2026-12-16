@@ -11,6 +11,9 @@ import {
   failClosedFor,
   noFailover,
   applyStatus,
+  onDaemonUp,
+  onDaemonDown,
+  markUp,
 } from "../build/decide.js";
 
 const socks = { host: "127.0.0.1", port: 700, username: "u", password: "p" };
@@ -270,4 +273,39 @@ test("a failed credentials fetch fails closed", async () => {
     throw new Error("native host disconnected");
   });
   assert.deepEqual(decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now).slice(0, 2), [FAIL_CLOSED, "no-credentials"]);
+});
+
+// On Windows another process can bind the profile's 127.0.0.1 port while
+// the distro is down. After "daemon_up" a mapped container must not use the
+// cached port and credentials before the daemon has given them again: it
+// fails closed until refresh() has fetched them (markUp).
+test("Windows: daemon_up keeps mapped containers closed until credentials are refetched", async () => {
+  const st = { ...base(), windows: true };
+  onDaemonDown(st, now);
+  assert.equal(st.profiles.work.socks, undefined);
+  onDaemonUp(st);
+  assert.equal(st.daemonUp, false);
+  assert.deepEqual(decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now).slice(0, 2), [FAIL_CLOSED_WINDOWS, "daemon-down"]);
+  // The daemon could not take its port back: the fetch fails.
+  await applyStatus(st, [{ name: "work", state: "up", autostart: "on-use", socks_port: 700 }], true, async () => {
+    throw new Error("no SOCKS listener");
+  });
+  markUp(st);
+  assert.deepEqual(decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now).slice(0, 2), [FAIL_CLOSED_WINDOWS, "no-credentials"]);
+});
+
+test("Windows: daemon_up with the cached credentials still set never proxies them", () => {
+  const st = { ...base(), windows: true };
+  onDaemonUp(st);
+  const [r] = decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now);
+  assert.deepEqual(r, FAIL_CLOSED_WINDOWS);
+});
+
+test("Linux: daemon_up keeps the cached credentials in use (#145)", () => {
+  const st = base();
+  onDaemonDown(st, now);
+  assert.equal(st.profiles.work.socks.username, "u");
+  onDaemonUp(st);
+  assert.equal(st.daemonUp, true);
+  assert.equal(decideWithReason({ cookieStoreId: "firefox-container-1" }, st, now)[1], "proxied");
 });
