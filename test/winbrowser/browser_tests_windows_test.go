@@ -407,9 +407,40 @@ func TestWinPortTakenAcrossRestart(t *testing.T) {
 	t.Logf("another Windows process took 127.0.0.1:%d %v after the distro stopped", port, took.Round(100*time.Millisecond))
 	defer release()
 
-	// The distro starts again with the port taken.
+	// The distro starts again with the port taken. Pages load from the
+	// moment the relay can reach it, not only once the extension has
+	// reconnected: right after "daemon_up" the extension must not use the
+	// port and credentials it cached before the restart (cached ones went
+	// to the squatter after #145).
+	nat := networkingMode(t) == "nat"
 	relayDistro(t, distro)
 	startKeepalive()
+	loads, upSince := 0, time.Time{}
+	for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); {
+		m := marker()
+		r := b.load(ca, false, "http://"+m+".example.com/?"+m, 10*time.Second)
+		loads++
+		if r.ok {
+			t.Errorf("a container loaded a page although its profile's port is not served by the daemon: %+v", r)
+			break
+		}
+		if !b.daemonUp() {
+			continue
+		}
+		if upSince.IsZero() {
+			upSince = time.Now()
+		} else if time.Since(upSince) > 3*time.Second {
+			break
+		}
+	}
+	if upSince.IsZero() {
+		t.Fatal("the extension did not reconnect within 90 s")
+	}
+	t.Logf("%d container loads while the extension reconnected, the port taken; connections at the squatter: %d", loads, hits())
+	if n := hits(); n != 0 && !nat {
+		t.Errorf("the process that took the port received %d connection(s): the extension sent a mapped container's traffic to a port the daemon does not hold", n)
+	}
+
 	out, _ := wslRun("root", `systemctl is-active vpncelld >/dev/null || systemctl start vpncelld; sleep 2
 echo "--- profile files:"; ls /etc/vpncell/profiles.d/ 2>&1
 echo "--- vpncell list:"; vpncell list 2>&1
@@ -417,7 +448,6 @@ echo "--- vpncell socks:"; vpncell socks `+profA+` 2>&1 | sed -E 's#//[^@]*@#//<
 echo "--- listeners on port `+strconv.Itoa(port)+` in the distro:"; ss -ltnH 'sport = :`+strconv.Itoa(port)+`'
 echo "--- daemon log:"; journalctl -u vpncelld -b --no-pager -o cat | tail -12`)
 	t.Logf("distro after the restart with 127.0.0.1:%d taken by a Windows process:\n%s", port, out)
-	nat := networkingMode(t) == "nat"
 	if !nat {
 		// The mechanism that keeps the traffic from the squatter: the daemon
 		// logs that it cannot listen and does not hand out credentials for a
@@ -425,36 +455,20 @@ echo "--- daemon log:"; journalctl -u vpncelld -b --no-pager -o cat | tail -12`)
 		if !strings.Contains(out, "address already in use") || !strings.Contains(out, `no SOCKS listener for "`+profA+`"`) {
 			t.Errorf("the daemon neither reported the taken port nor refused to hand out credentials for it:\n%s", out)
 		}
-	} else if strings.Contains(out, "address already in use") {
+		return
+	}
+	if strings.Contains(out, "address already in use") {
 		// NAT mode: the distro does not see Windows' ports, so the daemon
 		// listens without a conflict (DESIGN.md §17.8, W9).
 		t.Errorf("in NAT mode the daemon should not see Windows' port conflict:\n%s", out)
 	}
-	waitFor(t, 60*time.Second, "the extension to reconnect", func() bool { return b.daemonUp() })
-	time.Sleep(3 * time.Second)
-
-	m := marker()
-	r := b.load(ca, false, "http://"+m+".example.com/?"+m, 30*time.Second)
-	t.Logf("container load with the port taken: ok=%v (%s); connections at the squatter: %d", r.ok, firstWord(r.text), hits())
-	if nat {
-		// KNOWN LIMITATION of NAT mode (DESIGN.md §17.8): the daemon holds
-		// the port in the distro, wslrelay.exe cannot take it on Windows, so
-		// the extension's connections, with the SOCKS credentials and the
-		// host names, reach the process that took it. Mirrored mode does not
-		// have this (it refuses the daemon's listen). If WSL changes this,
-		// the test fails: update §17.8 and the warnings with it.
-		if hits() == 0 {
-			t.Errorf("NAT mode: the process that took the port received nothing; the measured limitation (DESIGN.md §17.8) has changed")
-		}
-		if r.ok {
-			t.Errorf("a container loaded a page through a process that is not the daemon: %+v", r)
-		}
-		return
-	}
-	if n := hits(); n != 0 {
-		t.Errorf("the process that took the port received %d connection(s): the extension sent a mapped container's traffic to a port the daemon does not hold", n)
-	}
-	if r.ok {
-		t.Errorf("a container loaded a page although its profile's port is not served: %+v", r)
+	// KNOWN LIMITATION of NAT mode (DESIGN.md §17.8): the daemon holds the
+	// port in the distro, wslrelay.exe cannot take it on Windows, so the
+	// extension's connections, with the SOCKS credentials and the host
+	// names, reach the process that took it. Mirrored mode does not have
+	// this (it refuses the daemon's listen). If WSL changes this, the test
+	// fails: update §17.8 and the warnings with it.
+	if hits() == 0 {
+		t.Errorf("NAT mode: the process that took the port received nothing; the measured limitation (DESIGN.md §17.8) has changed")
 	}
 }

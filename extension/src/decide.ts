@@ -170,6 +170,46 @@ export async function applyStatus(
   for (const name of Object.keys(st.profiles)) if (!seen.has(name)) delete st.profiles[name];
 }
 
+/**
+ * What a "daemon_up" event changes. On Linux and macOS the daemon counts as
+ * up at once, and the cached credentials stay in use while refresh() fetches
+ * them again (#145): the SOCKS ports (700-799) are root-only and stay bound
+ * in systemd's fd store across a restart, so nobody else holds them.
+ *
+ * On Windows any process can bind 127.0.0.1:<port> while the distro is down
+ * (DESIGN.md §17.4), and the daemon then fails to listen there. Sending a
+ * mapped container to the cached port would give that process the requests
+ * and the profile's SOCKS credentials. So the cached credentials are dropped,
+ * and the daemon counts as up only when refresh() has fetched new ones
+ * (markUp); until then a mapped container fails closed.
+ */
+export function onDaemonUp(st: State): void {
+  if (st.windows) {
+    forgetCredentials(st);
+    return;
+  }
+  markUp(st);
+}
+
+/** Called when the daemon or the native host goes away. On Windows the
+ * cached credentials are dropped (see onDaemonUp). */
+export function onDaemonDown(st: State, now: number): void {
+  if (st.daemonUp || st.daemonDownSince === 0) {
+    st.daemonUp = false;
+    st.daemonDownSince = now;
+  }
+  if (st.windows) forgetCredentials(st);
+}
+
+export function markUp(st: State): void {
+  st.daemonUp = true;
+  st.daemonDownSince = 0;
+}
+
+function forgetCredentials(st: State): void {
+  for (const p of Object.values(st.profiles)) p.socks = undefined;
+}
+
 export type ProxyResult =
   | { type: "direct" }
   | {
