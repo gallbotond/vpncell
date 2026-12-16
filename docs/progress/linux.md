@@ -5,6 +5,16 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**OC7 (#88, popup state and import from NetworkManager) done (2026-12-15),
+package 0.9.54** (PR #142; see "#88 OC7" in "New backends, layer 2 and up").
+The Firefox popup and badge show `login-needed` with the exact command
+(`vpncell login <profile>`), and `vpncell import --from-nm` reads
+NetworkManager-openconnect connections (nothing is copied out of
+NetworkManager's secrets except the form's user name and group; what has no
+vpncell equivalent is refused or listed). The popup has no login button: it
+shows the command and a Copy button (open item 25). Next: OC9 (#90) and the
+IKEv2 layers.
+
 **IK2 (#93, IKEv2 walking skeleton) done (2026-12-06), package 0.9.53**
 (PR #152; see "#93 IK2" in "New backends: IKEv2"). `backend = "ikev2"`:
 certificate login, virtual IPv4 and DNS from the configuration payload,
@@ -383,6 +393,7 @@ passed before each run. Tests run against the installed package
 | #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
 | #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
 | #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | [#144](https://github.com/gallbotond/vpncell/pull/144) | merged |
+| #88 OC7: `login-needed` in the Firefox popup and badge; `import --from-nm` for NetworkManager-openconnect; package 0.9.54, full suite (see below) | `feat/oc7-popup-nm-import` | [#142](https://github.com/gallbotond/vpncell/pull/142) | merged |
 | OpenConnect hook: split route cap 64 → 1024 (review finding on #123; the routes are only reported) | `fix/oc-split-route-cap` | [#139](https://github.com/gallbotond/vpncell/pull/139) | open |
 
 ### #83 OC2 (package 0.9.26)
@@ -700,6 +711,63 @@ passed before each run. Tests run against the installed package
   OC8 tests and `TestImportSafetyOpenConnect` pass on 0.9.43, the
   installed package. Host state unchanged in each self-check;
   `lab-setup.sh --check` passed before and after.
+
+### #88 OC7 (package 0.9.54)
+
+- **Popup and badge.** `decideWithReason` fails closed with its own reason
+  `login-needed` for an OpenConnect profile in `login-needed` (it was
+  "tunnel down" before); the badge is a blue `!` titled "login needed, run:
+  vpncell login <profile>"; the popup shows a "login needed" pill, the reason
+  (`no-login`, `cookie-rejected`, `expired`, from the `profile_changed`
+  event, since `status` does not carry it), the command in a box and a Copy
+  button (clipboard, with a select-the-text fallback). The command is the
+  status field `login_command`; the event handler falls back to
+  `vpncell login <name>` only when the name is a safe one. The extension never
+  runs the command. A login-needed profile is not listed as "blocked" in the
+  popup; other block reasons still are.
+- **`import --from-nm`.** `internal/nmimport` knows
+  `org.freedesktop.NetworkManager.openconnect`. `vpn.data` keys come from the
+  plugin's `shared/nm-service-defines.h`. Mapped: `gateway`, `protocol`
+  (OC8's list), `usercert`/`userkey` (certificate login; copied into the
+  profile directory, refused inside `/etc/vpncell`), `disable_udp`
+  (`--no-dtls`), the form answers `form:<id>:username` and `group_list`.
+  Refused with the reason: CSD/trojan, proxy, software token, machine
+  certificate, PKCS#11 URLs and unknown keys. Listed as not carried over:
+  `cacert`, `mtu`, `prevent_invalid_cert`, `useragent`, `reported_os`,
+  `key_pass`, `pem_passphrase_fsid` and the cached `xmlconfig`, `lasthost`,
+  `autoconnect`, `certsigs`. The server pin comes from `--servercert` or trust
+  on first use, because NetworkManager does not save `gwcert`.
+- **Secrets.** The session cookie, `gwcert`, the resolved gateway and the
+  passphrases in NetworkManager's secrets are never read into a value that
+  leaves the importer: `PickFormAnswers` keeps only `form:*:username` and
+  `form:*:group_list`. A test with a private D-Bus checks that the cookie does
+  not reach the result; the integration test searches the profile, the daemon
+  log and `/run/vpncell` for the planted secrets. Passwords stay in the
+  password file the user names (`--password-file`) or are asked at login.
+- **Flags and checks.** OpenConnect flags on the command line win over the
+  connection's values (`ocFlags.withNM`); the importer's parser runs as a dry
+  run before the trust-on-first-use question, so a bad gateway or protocol is
+  refused before the network is touched.
+- Tests: unit (extension: decision, view, status/event mapping; Go: golden
+  `vpn.data` files for password, certificate and refused, variants,
+  `PickFormAnswers`, fake NetworkManager over a private D-Bus,
+  `withNM`, `buildImportNMOpenConnect`). Integration
+  `TestImportFromNMOpenConnect` (certificate connects to the lab ocserv;
+  password; refused), `assertNoSecret`. The test data is made up; user names
+  and passwords in the tests are generated at run time (GitGuardian flags
+  literal pairs).
+- Review (fresh subagent), fixed on the branch: path guard and the printed
+  path for certificates, protocol quoting in the summary, `--key` alone must
+  not be overwritten, dry run before trust on first use, wording, IPv6
+  gateway brackets, the popup hiding other block reasons, the safe fallback
+  command in the event handler.
+- I squashed the branch to one commit and force-pushed once, to remove a
+  literal user/password pair that GitGuardian flagged in a test (the check
+  passed afterwards; the incident on the old commit may still show in the
+  GitGuardian dashboard). Rebased on `main` after OC8 and IK2 (one conflict,
+  `extension/src/decide.ts`: Windows' fail-closed variants and the
+  login-needed line).
+- Full suite against 0.9.54 (with `free-vm`): SUITE_RESULT
 
 ## New backends: IKEv2 (2026-12-06)
 
@@ -1442,6 +1510,11 @@ have the ping fix; new ones do.
     approved: charon drops its capabilities and the hook needs
     `CAP_SYS_ADMIN` for `setns`. The bounding set (four capabilities) is the
     limit.
+25. **The popup shows the login command but has no login button (OC7).**
+    The login needs a terminal (password, OTP) or the user's browser (SSO);
+    the extension would have to ask the daemon to start it. DESIGN.md does
+    not say so, so I only show and copy the command. A button that runs
+    `vpncell login` through the native host is a design question for you.
 
 ## Final report
 
