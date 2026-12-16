@@ -497,7 +497,10 @@ same allowlist and report. The other `import` options work as usual
 `sudo vpncell import NAME file.ovpn [--auth-file creds.txt] [--tls-auth]` imports an
 OpenVPN client config. Files it references (`ca`, `cert`, `key`,
 `tls-auth`, `tls-crypt`, …) and inline blocks are stored root-only in
-`/etc/vpncell/secrets/NAME/`. Logins use stored credentials only: a config
+`/etc/vpncell/secrets/NAME/`. Referenced files must be in the config's own
+folder (or below it); a reference outside it, also through a symbolic link,
+is refused, because import runs as root and the `auth-user-pass` file is
+sent to the server. Copy such a file next to the config or put it inline. Logins use stored credentials only: a config
 that needs a password prompt, a one-time code or an encrypted private key
 is rejected (decrypt the key first; give username and password with
 `--auth-file` or an `<auth-user-pass>` block).
@@ -834,8 +837,9 @@ mobike    = true
 sudo vpncell import corp --ikev2 corp-ikev2.toml
 ```
 
-The CA, certificate and key are copied to `/etc/vpncell/secrets/NAME/`
-(root-only) and given to charon over its control socket; charon never
+The CA, certificate and key must be in the import file's own folder (or
+below it; other paths are refused, as for OpenVPN). They are copied to
+`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its control socket; charon never
 reads them from disk. The CA is pinned **per profile**: a gateway whose
 certificate does not chain to *that* profile's CA is refused, and the system CAs are
 never trusted. Weak algorithms in the proposals (`md5`, `des`, `3des`,

@@ -1799,7 +1799,8 @@ esp_proposals = []
 mobike    = true
 ```
 
-- Referenced files are read by the CLI and stored under
+- Referenced files are read by the CLI, only from the import file's own
+  folder (issue #134), and stored under
   `secrets/<name>/` (0600 root); the profile's `[ikev2]` section points at
   them. The daemon gives them to charon over vici; charon never reads them.
 - Rejected: unknown keys; anything that runs a program (`updown`);

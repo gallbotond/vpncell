@@ -111,9 +111,22 @@ func ikImportFile(s *lab.Server, caFile, extra string) (string, error) {
 	if caFile == "" {
 		caFile = filepath.Join(s.ClientDir, "ca.pem")
 	}
+	// The CLI reads only files in the import file's folder (issue #134).
+	for src, dst := range map[string]string{
+		caFile:                                   "ca.pem",
+		filepath.Join(s.ClientDir, "client.pem"): "client.pem",
+		filepath.Join(s.ClientDir, "client.key"): "client.key",
+	} {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(dir, dst), b, 0o600); err != nil {
+			return "", err
+		}
+	}
 	text := fmt.Sprintf("server = %q\nremote_id = %q\nlocal_id = %q\nca = %q\ncert = %q\nkey = %q\n%s",
-		s.HostGateway, s.ServerID, s.ClientID, caFile,
-		filepath.Join(s.ClientDir, "client.pem"), filepath.Join(s.ClientDir, "client.key"), extra)
+		s.HostGateway, s.ServerID, s.ClientID, "ca.pem", "client.pem", "client.key", extra)
 	f := filepath.Join(dir, "ikev2.toml")
 	return f, os.WriteFile(f, []byte(text), 0o600)
 }
