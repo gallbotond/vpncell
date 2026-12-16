@@ -716,6 +716,8 @@ Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it tests, builds
 the `.deb` and the unsigned `.xpi`, and attaches both (with `SHA256SUMS`) to a
 GitHub release. It does not sign. After the release exists, sign the extension
 yourself and add it with `gh release upload vX.Y.Z bin/signed/<file>.xpi`.
+A tag with a hyphen (`v0.10.0-rc1`) makes a pre-release; its `.deb` has the
+version `0.10.0~rc1`, which sorts below the final `0.10.0`.
 
 ### Importing from NetworkManager
 

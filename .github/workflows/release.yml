@@ -8,7 +8,8 @@
 #
 #   gh release upload vX.Y.Z bin/signed/<file>.xpi
 #
-# A tag with a hyphen (v0.10.0-rc1) makes a pre-release.
+# A tag with a hyphen (v0.10.0-rc1) makes a pre-release; its .deb is
+# 0.10.0~rc1, which sorts below the final 0.10.0.
 name: Release
 
 on:
@@ -35,16 +36,28 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      # VERSION is the tag without "v" (release title, .xpi name). The .deb
+      # gets DEB_VERSION, with "~" for "-": in dpkg the text after a hyphen is
+      # the Debian revision, so 0.10.0-rc1 would sort above 0.10.0 and the
+      # final release would look like a downgrade; 0.10.0~rc1 sorts below it.
       - name: Version from the tag
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+        run: |
+          set -eu
+          v=${GITHUB_REF_NAME#v}
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "tag $GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-suffix" >&2
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "DEB_VERSION=${v//-/\~}" >> "$GITHUB_ENV"
       - run: make build
       - run: make test
       - name: Build the .deb and the unsigned .xpi
         run: |
           set -eu
-          packaging/build-deb.sh "$VERSION"
+          packaging/build-deb.sh "$DEB_VERSION"
           mkdir -p dist
-          cp "bin/vpncell_${VERSION}_amd64.deb" dist/
+          cp "bin/vpncell_${DEB_VERSION}_amd64.deb" dist/
           cp bin/vpncell.xpi "dist/vpncell-${VERSION}-unsigned.xpi"
           (cd dist && sha256sum * > SHA256SUMS)
           ls -l dist
