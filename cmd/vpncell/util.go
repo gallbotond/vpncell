@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,11 +19,12 @@ func runGetent(uid string) (string, error) {
 	return string(out), err
 }
 
-// ovpnFileDirectives take a file path as their first argument.
+// ovpnFileDirectives take a file path as their first argument. askpass,
+// secret and dh also do, but the daemon rejects them, so their files are not
+// read.
 var ovpnFileDirectives = map[string]bool{
 	"ca": true, "cert": true, "key": true, "tls-auth": true, "tls-crypt": true, "tls-crypt-v2": true,
-	"pkcs12": true, "crl-verify": true, "auth-user-pass": true, "askpass": true, "extra-certs": true,
-	"secret": true, "dh": true,
+	"pkcs12": true, "crl-verify": true, "auth-user-pass": true, "extra-certs": true,
 }
 
 const maxImportFile = 1 << 20
@@ -33,6 +35,10 @@ func readLimited(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return readOpened(f, path)
+}
+
+func readOpened(f *os.File, path string) (string, error) {
 	st, err := f.Stat()
 	if err != nil {
 		return "", err
@@ -43,8 +49,70 @@ func readLimited(path string) (string, error) {
 	if st.Size() > maxImportFile {
 		return "", fmt.Errorf("%s is too large", path)
 	}
-	b, err := os.ReadFile(path)
-	return string(b), err
+	b, err := io.ReadAll(io.LimitReader(f, maxImportFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxImportFile {
+		return "", fmt.Errorf("%s is too large", path)
+	}
+	return string(b), nil
+}
+
+// readRef reads a file that a config refers to. Only files inside the
+// config's own folder are read, also through symbolic links (issue #134):
+// import runs as root, and a config from someone else could otherwise name
+// another profile's secrets or any root-only file as its auth-user-pass, and
+// the VPN client would send its first two lines to the config's server. An
+// absolute name is accepted when it points into that folder.
+func readRef(base, ref string) (string, error) {
+	rel, err := refInside(base, ref)
+	if err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w (only files in the config's folder %s are read; copy the file there or put it inline)", ref, err, base)
+	}
+	defer f.Close()
+	return readOpened(f, ref)
+}
+
+// refInside returns ref relative to base, or an error if ref names a path
+// outside base. Symbolic links are checked when the file is opened.
+func refInside(base, ref string) (string, error) {
+	rel := filepath.Clean(ref)
+	if filepath.IsAbs(rel) {
+		rel = ""
+		for _, b := range baseNames(base) {
+			if r, err := filepath.Rel(b, ref); err == nil && filepath.IsLocal(r) {
+				rel = r
+				break
+			}
+		}
+	}
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%s is outside the config's folder %s; copy the file there or put it inline", ref, base)
+	}
+	return rel, nil
+}
+
+// baseNames are the names of folder base that an absolute reference may
+// start with: as given, absolute, and with symbolic links resolved.
+func baseNames(base string) []string {
+	out := []string{base}
+	if a, err := filepath.Abs(base); err == nil {
+		out = append(out, a)
+	}
+	if r, err := filepath.EvalSymlinks(base); err == nil {
+		out = append(out, r)
+	}
+	return out
 }
 
 // buildImport reads a config and, for OpenVPN, the files it references. The
@@ -57,8 +125,8 @@ func buildImport(name, path, authFile string, tlsAuth bool) (*control.ImportRequ
 	return buildImportText(name, detectKind(path, text), text, filepath.Dir(path), authFile, tlsAuth)
 }
 
-// buildImportText builds an import from config text of the given kind;
-// relative file references are read from base.
+// buildImportText builds an import from config text of the given kind; the
+// files it refers to must be in folder base (readRef).
 func buildImportText(name, kind, text, base, authFile string, tlsAuth bool) (*control.ImportRequest, error) {
 	var err error
 	if tlsAuth {
@@ -93,11 +161,7 @@ func buildImportText(name, kind, text, base, authFile string, tlsAuth bool) (*co
 		if ref == "[inline]" || (dir == "auth-user-pass" && ref == "") || ref == "stdin" {
 			continue
 		}
-		p := ref
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(base, p)
-		}
-		content, err := readLimited(p)
+		content, err := readRef(base, ref)
 		if err != nil {
 			return nil, fmt.Errorf("%s references %s: %w", dir, ref, err)
 		}
@@ -107,7 +171,7 @@ func buildImportText(name, kind, text, base, authFile string, tlsAuth bool) (*co
 }
 
 // buildImportIKEv2 reads an IKEv2 import file (DESIGN.md §10.2) and the files
-// it refers to; relative names are read from the import file's folder.
+// it refers to, which must be in the import file's folder (readRef).
 func buildImportIKEv2(name, path string) (*control.ImportRequest, error) {
 	text, err := readLimited(path)
 	if err != nil {
@@ -115,11 +179,7 @@ func buildImportIKEv2(name, path string) (*control.ImportRequest, error) {
 	}
 	req := &control.ImportRequest{Name: name, Kind: "ikev2", Config: text, Files: map[string]string{}}
 	for _, ref := range importer.IKEv2FileRefs(text) {
-		p := ref
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(filepath.Dir(path), p)
-		}
-		content, err := readLimited(p)
+		content, err := readRef(filepath.Dir(path), ref)
 		if err != nil {
 			return nil, fmt.Errorf("%s refers to %s: %w", path, ref, err)
 		}
