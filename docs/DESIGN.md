@@ -909,7 +909,7 @@ after validation. What the protocols change, and how each case is handled:
   decodes the bytes; the pinned scripts are not edited. README states all of
   this.
 
-### 4.6 IPsec IKEv2 (design for #60 and #91; IK2 built)
+### 4.6 IPsec IKEv2 (design for #60 and #91; IK2 and IK3 built)
 
 Status: **approved** by the user on 2026-11-29 (IK0, #91), including
 the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
@@ -1041,10 +1041,12 @@ charon-systemd {
 }
 charon {
   load_modular = no
-  load = random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown
-  # IK3 adds: eap-identity eap-mschapv2 eap-tls eap-gtc
+  load = random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls
   port = 0                  # random IKE ports (verified)
   port_nat_t = 0
+  receive_delay = 50        # ms, IKE_AUTH responses only (IK3, 4.6.7)
+  receive_delay_type = 35
+  receive_delay_request = no
   install_routes = no       # no routes in the host namespace
   install_virtual_ip = no   # no virtual IPs in the host namespace
   routing_table = 0         # no "ip rule … lookup 220" (needed, verified)
@@ -1212,8 +1214,24 @@ Options:
   `INSTALLED` and the hook configured the interface; `connecting` while
   the IKE_SA is `CONNECTING` or after `down-client` with
   `dpd_action = restart`; `failed: <reason>` from charon's log lines for
-  the connection (IK3 classifies authentication failures, unreachable,
-  proposal mismatch, as #14 did for OpenVPN). Bytes from `list-sas`.
+  the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
+  `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
+  `no-selectors`, `no-address`, `identity-conflict`, `hook`, `charon`,
+  `failed`. A wrong PSK, a refused certificate and an unknown gateway
+  identity look the same to the client (AUTHENTICATION_FAILED), so the hint
+  names all of them. Bytes from `list-sas`.
+- **IPv6 and split tunnels (IK3):** with `ipv6 = true` vpncell asks for both
+  address families. charon calls the hook once per selector pair
+  (`up-client`, `up-client-v6`), each time with every address and DNS
+  server, so every call configures the same. The gateway's narrowed
+  selectors are the profile's reach in `status`. Selectors of a family for
+  which the gateway assigned no address are left out: a gateway may agree to
+  `::/0` and give no IPv6 address.
+- **Search domains (IK3):** charon 6.0.4 receives `INTERNAL_DNS_DOMAIN` but
+  drops it ("handling INTERNAL_DNS_DOMAIN attribute failed") and exports
+  nothing to the hook. The `unity` plugin stays off (4.6.3). So the
+  gateway's search domains cannot be used; the import file has
+  `dns_search`, which fills `[dns] search`.
 - **Up:** start `vpncell-charon.service` if needed, delete stale entries
   with the profile's `if_id`, create and move `vpnik<N>`, load
   credentials and the connection, `initiate`, wait (bounded) for `up`.
@@ -1244,8 +1262,49 @@ Options:
 
 #### 4.6.7 Logins
 
-Certificates, PSK, EAP-MSCHAPv2 with a password file and EAP-TLS are
-non-interactive (IK2, IK3): the daemon loads the secrets over vici.
+Certificates (IK2), PSK, EAP-MSCHAPv2 with a password file and EAP-TLS
+(IK3) are non-interactive: the daemon loads the secrets over vici. As
+built in IK3, with charon 6.0.4 (`test/ikspike`, `TestLogins`):
+
+- **The gateway proves itself with its certificate** against the pinned CA
+  for every login but PSK. EAP-TLS needs no global CA either: decision 5
+  of 4.6.10 holds.
+- **Plugins:** `eap-identity` and `eap-tls` are in Ubuntu's
+  `libcharon-extra-plugins`, `eap-mschapv2` in `libcharon-extauth-plugins`.
+  The package suggests both. Up refuses an EAP login with the `apt install`
+  line when a plugin file is missing, and restarts a charon that was
+  started before they were installed (only if no other profile uses it).
+- **The password is loaded late.** A gateway may leave its certificate out
+  and start EAP at once (EAP-only, RFC 5998). charon goes along, and only
+  checks after the exchange whether the method was mutual; MSCHAPv2 is not,
+  so the connection fails, but the gateway has an MSCHAPv2 response, which
+  can be attacked offline. So the daemon follows charon's log of the
+  attempt and loads the password only after the line that says that the
+  gateway's certificate login succeeded, for the profile's `remote_id`
+  (`gatewayProved`; the whole line must match, because the gateway chooses
+  parts of other lines). It unloads it when the attempt ends. Without it
+  charon answers nothing. `receive_delay` holds IKE_AUTH responses back for
+  50 ms to leave time; if the password still comes too late, the attempt
+  fails, nothing was sent, and the daemon tries again.
+- **Because the password is not in charon while the profile is up**, such a
+  connection uses `dpd_action = clear`: charon drops a dead IKE_SA and the
+  daemon logs in again. A gateway that asks for reauthentication
+  (RFC 4478) also causes a short reconnect. The other logins keep
+  `restart`.
+- **A refused password is final** until the next `vpncell up`, as for
+  OpenConnect (§4.5.3), so that no account is locked. Every other failure
+  is retried with backoff.
+- **charon chooses credentials by identity, not by connection.** It takes a
+  secret when *either* its own or the gateway's identity matches (best match
+  first), and for EAP-TLS any loaded certificate with the identity's name,
+  not the connection's `certs`. Therefore: every secret has both identities
+  as owners; password logins that share an identity run one after the
+  other; up refuses a profile whose credentials charon could confuse with
+  those of another profile that is up (`identity-conflict`).
+- **PSK:** the client proves itself first, so whoever answers in the
+  gateway's place can test guesses offline. This is how IKEv2 PSK works.
+  The import warns about a PSK under 20 bytes.
+
 Interactive EAP (password or OTP typed by the user) reuses the `login`
 request and the `login-needed` state designed for OpenConnect (§4.5.8,
 §11): the CLI asks for the secret, sends it in
@@ -1260,7 +1319,7 @@ in charon's and the daemon's memory only (IK6, after OC5).
 | `internal/importer` | `ikev2.go`: the TOML import file (4.6.10), proposals, identities, files (pure functions, fuzzed) | portable |
 | `internal/backend/ikev2` (new) | XFRM interface, vici client (`github.com/strongswan/govici`), `ik-hook`, status, stale-entry cleanup | Linux only |
 | `internal/daemon` | wiring, charon unit start/stop, vici events | Linux only |
-| `packaging/` | `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf`, `Suggests: charon-systemd`, the AppArmor include and its dpkg file trigger, the NetworkManager drop-in gets `interface-name:vpnik*` | Linux only |
+| `packaging/` | `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf`, `Suggests: charon-systemd` and the two EAP plugin packages, the AppArmor include and its dpkg file trigger, the NetworkManager drop-in gets `interface-name:vpnik*` | Linux only |
 | `internal/brand` | `IkIfPrefix = "vpnik"`, `CharonUnit`, `CharonVici`, the `if_id` base | portable |
 
 `govici` is pure Go; only the Linux-only backend imports it.
@@ -1272,7 +1331,7 @@ in charon's and the daemon's memory only (IK6, after OC5).
 | IK0 #91 | this design; `test/ikspike` | the spike (4.6.1), repeatable with `make spike-ikev2` |
 | IK1 #92 | strongSwan responder in `test/lab` (certificates, virtual IP pools, DNS through the configuration payload), from the spike's responder | harness self-test: a lab-namespace client connects |
 | IK2 #93 | `backend = "ikev2"`, certificate login (CA pinned per connection), IPv4, full tunnel; `vpncell-charon.service`, strongswan.conf, `ik-hook`, status from vici, stale-entry cleanup; `Suggests: charon-systemd` and the README's mask step; the AppArmor include (postinst, dpkg file trigger) and the daemon's checks for it and for an active system strongSwan (4.6.4) | isolation; fail closed; leak capture: only UDP 500/4500 (or ESP) to the gateway; host routes, rules, nftables and `xfrm_acq_expires` unchanged; host SPD policies only with vpncell `if_id`s (plus charon's socket policies); a gateway certificate from another profile's CA is refused; up refused while `strongswan.service` is active or the include is missing |
-| IK3 #94 | PSK, EAP-MSCHAPv2 (password file), EAP-TLS; IPv6 inside and outside; split routes from narrowed selectors; search domains (`INTERNAL_DNS_DOMAIN` through `PLUTO_*` if charon exports it, else the Unity attribute; to verify); failure reasons | one lab variant each |
+| IK3 #94 | PSK, EAP-MSCHAPv2 (password file), EAP-TLS; IPv6 inside and outside; split routes from narrowed selectors; search domains from the import file (charon does not pass on the gateway's, 4.6.6); failure reasons | one lab variant each |
 | IK4 #95 | rekey, DPD, NAT-T through a lab NAT, MOBIKE and host network changes, `Adopt`, charon restart; strongSwan on `free-vm`; coexistence with a system strongSwan in a test namespace (4.6.5) | overlap, real IPv6 path, leak capture on `ens18`, restarts during traffic |
 | IK5 #96 | libreswan responder; Windows RRAS (manual) | libreswan in `make itest`; Windows checklist |
 | IK6 #97 | interactive EAP through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
@@ -1645,16 +1704,20 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # dtls          = true
 # reconnect_timeout = 300
 
-# [ikev2]                       # §4.6 (IK2: pubkey only), backend = "ikev2"
+# [ikev2]                       # §4.6, backend = "ikev2"
 # server     = "vpn.example.com"
 # remote_id  = "vpn.example.com"
-# auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-tls" (IK3)
-# ca         = "/etc/vpncell/secrets/corp/ca.pem"
-# cert       = "/etc/vpncell/secrets/corp/client.pem"
-# key        = "/etc/vpncell/secrets/corp/client.key"
+# auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-tls"
+# ca         = "/etc/vpncell/secrets/corp/ca.pem"    # not for psk
+# cert       = "/etc/vpncell/secrets/corp/cert.pem"  # pubkey, eap-tls
+# key        = "/etc/vpncell/secrets/corp/key.pem"
+# psk_file      = "/etc/vpncell/secrets/corp/psk"      # psk
+# eap_identity  = "alice"                              # eap-mschapv2
+# password_file = "/etc/vpncell/secrets/corp/password" # eap-mschapv2
 # local_id   = ""               # default: the certificate's subject
 # remote_ts  = ["0.0.0.0/0", "::/0"]
-# ipv6       = true             # also ask for an IPv6 virtual IP
+# ipv6       = true             # also ask for an IPv6 virtual IP. The import
+#                               # writes it; a profile without the key: false
 
 [dns]
 servers    = ["10.99.0.53"]    # from wg DNS= or set by hand
@@ -1820,7 +1883,7 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5
   `--dump-http-traffic` (they can print the cookie), `--external-browser`
   (vpncell chooses it).
 
-**IKEv2** (§4.6; IK2 built: pubkey, IPv4, full tunnel) — vendors have no common client file
+**IKEv2** (§4.6) — vendors have no common client file
 (Windows uses PowerShell or phonebook entries, macOS `.mobileconfig`,
 strongSwan `swanctl.conf` with scripts), so vpncell takes its own small
 TOML file, with an allowlist like the others:
@@ -1830,15 +1893,17 @@ TOML file, with an allowlist like the others:
 server    = "vpn.example.com"      # host name or address; port 500 (4500 with NAT-T)
 remote_id = "vpn.example.com"      # default: server
 local_id  = ""                     # default: the certificate's subject / the EAP identity
-auth      = "pubkey"               # IK2: pubkey; IK3: psk, eap-mschapv2, eap-tls
+auth      = "pubkey"               # or psk, eap-mschapv2, eap-tls
 ca        = "ca.pem"               # CA for the gateway's certificate (pubkey, eap-*)
 cert      = "client.pem"           # pubkey, eap-tls
 key       = "client.key"           # unencrypted PEM; encrypted keys are rejected
-psk_file  = "psk.txt"              # psk (IK3)
-eap_identity  = "alice"            # eap-mschapv2 (IK3)
-password_file = "password.txt"     # eap-mschapv2 (IK3)
+psk_file  = "psk.txt"              # psk: the first line
+eap_identity  = "alice"            # eap-mschapv2: the user name, or DOMAIN\\user
+password_file = "password.txt"     # eap-mschapv2: the first line
 remote_ts = ["0.0.0.0/0", "::/0"]  # what to send into the tunnel; narrower = split tunnel
-ipv6      = true                   # ask for an IPv6 virtual IP too
+ipv6      = true                   # ask for an IPv6 virtual IP too (default, unless
+                                   # remote_ts lists IPv4 networks only)
+dns_search = []                    # search domains (the gateway's do not arrive)
 ike_proposals = []                 # optional strongSwan proposal strings; default: charon's
 esp_proposals = []
 mobike    = true
@@ -1848,7 +1913,8 @@ mobike    = true
   folder (issue #134), and stored under
   `secrets/<name>/` (0600 root); the profile's `[ikev2]` section points at
   them. The daemon gives them to charon over vici; charon never reads them.
-- Rejected: unknown keys; anything that runs a program (`updown`);
+- Rejected: unknown keys; a credential key that the chosen `auth` does not
+  use; anything that runs a program (`updown`);
   anything vpncell sets itself (`if_id_*`, `mark_*`, `vips`,
   `local_addrs`, `local_port`, `start_action`, `install_policy`,
   `policies`); IKEv1 (`version = 1`, aggressive mode, XAuth); encrypted
