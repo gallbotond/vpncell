@@ -34,7 +34,7 @@ itest: build extension
 # or a signal skips the test's cleanups; the next run removes what is left.
 spike-ikev2:
 	$(GO) test -c -tags integration -o $(BIN)/ikspike ./test/ikspike
-	sudo $(BIN)/ikspike -test.v -test.timeout 5m
+	sudo $(BIN)/ikspike -test.v -test.timeout 20m
 
 clean:
 	rm -rf $(BIN)

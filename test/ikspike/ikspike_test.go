@@ -187,7 +187,7 @@ func delNS(ns string) {
 // cleanupNamespaces removes every namespace of this spike, also those of
 // an earlier run that a timeout or a signal stopped before its cleanups.
 func cleanupNamespaces() {
-	for _, n := range append([]string{nsResp, nsHost, nsProf1, nsProf2}, tableNS...) {
+	for _, n := range append([]string{nsResp, nsHost, nsProf1, nsProf2, nsNAT}, tableNS...) {
 		delNS(n)
 	}
 }
