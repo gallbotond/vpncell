@@ -47,6 +47,11 @@ The #69 design (DESIGN.md §17) was merged to `main` on 2026-11-29
   `.github/workflows/ci.yml`, and `GitGuardian Security Checks`. Wait until
   all three pass before you merge, even though an admin merge could skip
   them.
+- A docs-only pull request (only `*.md` files under `docs/` or in the root,
+  none deleted) passes `linux` and `cross-compile` in seconds and skips the
+  other CI jobs: `.github/scripts/docs-only.sh`. A new job in `ci.yml` that
+  needs `changes` must have `if: ${{ !cancelled() … }}`: GitHub counts a
+  skipped required check as passing (#135).
 - `cross-compile` builds and vets an explicit list of packages for Windows
   and macOS. When a package becomes portable, add it to the list in
   `ci.yml`. Never remove one to make the check pass.

@@ -1,5 +1,16 @@
 # CI for pull requests and main (issue #67). No secrets: `make itest` needs
 # root, the test VM and .env, so it stays on the developer's host.
+#
+# Docs-only pull requests (issue #126): the workflow always starts, so the
+# required checks `linux` and `cross-compile` always report. The `changes`
+# job decides (rules: .github/scripts/docs-only.sh). When the change is
+# docs-only, those two jobs skip their steps one by one and stay green; the
+# other jobs, which are not required, are skipped whole.
+#
+# GitHub counts a skipped required check as passing (issue #135), and a job
+# is skipped when a job it needs fails. So every job that needs `changes`
+# has `if: !cancelled()`, and only a successful `changes` job can say
+# docs-only: when it fails, everything runs.
 name: CI
 
 on:
@@ -15,30 +26,76 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    name: linux
+  changes:
+    name: changes
     runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Docs-only change?
+        id: docs
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          # Anything but a pull request (a push to main) runs everything.
+          if [ "$EVENT" != pull_request ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "$EVENT: full run"
+            exit 0
+          fi
+          # --no-renames lists both paths of a rename, so a move out of
+          # code into docs/ still counts as a code change.
+          git diff --no-renames --name-only "origin/$BASE_REF...HEAD" > changed.txt
+          cat changed.txt
+          docs_only=$(.github/scripts/docs-only.sh < changed.txt)
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  linux:
+    name: linux
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      DOCS_ONLY: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
+    steps:
+      - name: Docs-only change, tests skipped
+        if: env.DOCS_ONLY == 'true'
+        run: echo "Only docs changed; nothing to build or test."
+      - uses: actions/checkout@v5
+        if: env.DOCS_ONLY != 'true'
       - uses: actions/setup-go@v6
+        if: env.DOCS_ONLY != 'true'
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v5
+        if: env.DOCS_ONLY != 'true'
         with:
           node-version: 22
       - name: Cache extension/node_modules
+        if: env.DOCS_ONLY != 'true'
         uses: actions/cache@v4
         with:
           path: extension/node_modules
           key: node-modules-${{ runner.os }}-node22-${{ hashFiles('extension/package-lock.json') }}
-      - run: make build
-      - run: make test
+      - if: env.DOCS_ONLY != 'true'
+        run: make build
+      - if: env.DOCS_ONLY != 'true'
+        run: make test
 
   cross-compile:
     name: cross-compile
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
+      DOCS_ONLY: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
       CGO_ENABLED: "0"
       # Packages that must build on Windows and macOS. Each one is built
       # and vetted for every target; vet compiles the tests too, so a
@@ -64,12 +121,18 @@ jobs:
         ./internal/wslrelay
         ./test/winbrowser
     steps:
+      - name: Docs-only change, build skipped
+        if: env.DOCS_ONLY == 'true'
+        run: echo "Only docs changed; nothing to build or vet."
       - uses: actions/checkout@v5
+        if: env.DOCS_ONLY != 'true'
       - uses: actions/setup-go@v6
+        if: env.DOCS_ONLY != 'true'
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: go build and go vet for windows and darwin
+        if: env.DOCS_ONLY != 'true'
         run: |
           set -eu
           for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64; do
@@ -84,6 +147,8 @@ jobs:
   # they need no WSL distribution; the real wsl.exe runs on lab-win11.
   windows-relay:
     name: windows-relay
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -97,6 +162,8 @@ jobs:
   # #119). Built once on Linux, as `make itest` and build-deb.sh do.
   deb:
     name: deb
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -140,6 +207,9 @@ jobs:
     name: wsl-nat
     runs-on: windows-latest
     needs: deb
+    # Not the default success(): that is also false when `changes`, which
+    # `deb` needs, has failed.
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
     timeout-minutes: 120
     steps:
       - uses: actions/download-artifact@v4
