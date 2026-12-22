@@ -126,12 +126,39 @@ func (c *Conn) Recv() (json.RawMessage, []*os.File, error) {
 		closeAll(files)
 		return nil, nil, fmt.Errorf("frame too large (%d bytes)", n)
 	}
-	body := make([]byte, n)
-	if err := c.readFull(body, &files); err != nil {
+	body, err := c.readBody(int(n), &files)
+	if err != nil {
 		closeAll(files)
 		return nil, nil, err
 	}
 	return body, files, nil
+}
+
+// firstRead is how much of a frame body is allocated before any of it has
+// arrived. Most frames are smaller.
+const firstRead = 4096
+
+// readBody reads n bytes. The buffer grows with what has arrived, so a
+// header alone does not make the reader allocate the length it declares
+// (issue #136).
+func (c *Conn) readBody(n int, files *[]*os.File) ([]byte, error) {
+	body := make([]byte, min(n, firstRead))
+	off := 0
+	for {
+		if err := c.readFull(body[off:], files); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF // inside a frame
+			}
+			return nil, err
+		}
+		off = len(body)
+		if off == n {
+			return body, nil
+		}
+		grown := make([]byte, min(n, 2*off))
+		copy(grown, body)
+		body = grown
+	}
 }
 
 func (c *Conn) readFull(p []byte, files *[]*os.File) error {

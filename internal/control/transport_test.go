@@ -1,9 +1,12 @@
 package control
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -178,5 +181,55 @@ func TestFakeTransportFrameTooLarge(t *testing.T) {
 	ta.Write([]byte{0xff, 0xff, 0xff, 0xff})
 	if _, _, err := NewConnTransport(tb).Recv(); err == nil || !strings.Contains(err.Error(), "frame too large") {
 		t.Fatalf("Recv = %v, want frame too large", err)
+	}
+}
+
+// A header that declares 1 MiB with almost no body behind it must not make
+// the reader allocate 1 MiB (issue #136, item 3).
+func TestRecvAllocatesWhatArrives(t *testing.T) {
+	const frames = 50
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := 0; i < frames; i++ {
+		ta, tb := fakePair()
+		hdr := binary.BigEndian.AppendUint32(nil, MaxFrame)
+		ta.Write(append(hdr, '{'))
+		ta.Close()
+		if _, _, err := NewConnTransport(tb).Recv(); err != io.ErrUnexpectedEOF {
+			t.Fatalf("Recv = %v, want unexpected EOF", err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if per := (after.TotalAlloc - before.TotalAlloc) / frames; per > 64<<10 {
+		t.Errorf("%d bytes allocated per frame that never came", per)
+	}
+}
+
+func TestRecvFrameSizes(t *testing.T) {
+	for _, n := range []int{0, 1, firstRead - 1, firstRead, firstRead + 1, 2 * firstRead, 100000, MaxFrame} {
+		ta, tb := fakePair()
+		tb.maxRead = 1500
+		body := bytes.Repeat([]byte{'x'}, n)
+		if n > 0 {
+			body[0], body[n-1] = 'a', 'z'
+		}
+		stream := append(binary.BigEndian.AppendUint32(nil, uint32(n)), body...)
+		ta.Write(append(stream, 0, 0, 0, 1, '1'))
+		c := NewConnTransport(tb)
+		got, _, err := c.Recv()
+		if err != nil || !bytes.Equal(got, body) {
+			t.Fatalf("size %d: got %d bytes, err %v", n, len(got), err)
+		}
+		if next, _, err := c.Recv(); err != nil || string(next) != "1" {
+			t.Fatalf("after size %d: the next frame is %q, err %v", n, next, err)
+		}
+	}
+	// The end of the stream where the buffer grows is still inside a frame.
+	ta, tb := fakePair()
+	ta.Write(binary.BigEndian.AppendUint32(nil, 3*firstRead))
+	ta.Write(make([]byte, firstRead))
+	ta.Close()
+	if _, _, err := NewConnTransport(tb).Recv(); err != io.ErrUnexpectedEOF {
+		t.Fatalf("Recv = %v, want unexpected EOF", err)
 	}
 }

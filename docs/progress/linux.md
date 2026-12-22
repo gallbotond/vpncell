@@ -935,6 +935,7 @@ passed before each run. Tests run against the installed package
 | #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
 | #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
 | #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
+| #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | open |
 
 ### #145 (package 0.9.46)
 
@@ -1037,6 +1038,33 @@ lifecycle), 1 fail. The failure is `TestSessionIdentity`: the profile was
 still "connecting" at the check. It passed when run again on its own; the
 same intermittent failure is in the OC7 notes (#88), and this change does
 not touch the daemon. Its cause is not known yet.
+
+### #136 (package 0.9.65, 2026-12-22)
+
+Five ways for one local user to crash or block the root daemon for
+everybody, found in the post-merge review of #1, #2 and #3. The behaviour
+now is in DESIGN.md §12 item 49. Choices that differ from the issue's
+suggestions:
+
+- **SOCKS:** no per-source limit, since every local client comes from
+  127.0.0.1. Connections that have not logged in have their own budget
+  (2048, 5 s) and the oldest makes room, so they no longer use up the 4096
+  places of logged-in ones. They are reset, not closed: a client that keeps
+  its end open would otherwise use up the local ports towards the listener.
+- **Recover:** also in the SOCKS connections and in the per-profile
+  goroutines of `status`. Three places held a lock without `defer` across
+  code that can panic (status refresh, taking down a removed profile,
+  IKEv2 `Up`); after a recover they would have blocked the profile.
+- **CLI:** a refused connection is closed before the CLI's hello arrives;
+  the CLI now shows the daemon's reason instead of "broken pipe".
+
+Tests: `internal/daemon/hardening_test.go`, `internal/socks/preauth_test.go`,
+additions in `internal/control` and `internal/client`. Each fails when its
+fix is taken out. Integration: `TestControlConnectionsPerUser` and
+`TestSocksFloodWithoutLogin` fail against 0.9.64 (300 of 300 connections
+accepted; 146 of 148 requests failed during the flood) and pass against
+0.9.65 (at most 256; 90 of 90 requests, slowest 0.1 s, with 24 000 flood
+connections per second).
 
 ## Issue run (2026-11-28)
 

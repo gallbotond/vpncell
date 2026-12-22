@@ -131,6 +131,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(rawReqEnv) != "" {
 		os.Exit(rawRequestMain())
 	}
+	if os.Getenv(holdConnsEnv) != "" {
+		os.Exit(holdConnsMain())
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "integration tests must run as root (make itest)")
 		os.Exit(2)

@@ -24,9 +24,12 @@ type caller struct {
 	admin bool
 }
 
-func (c *caller) may(p *profile.Profile) bool {
-	return p != nil && p.Allowed(c.UID, c.GID, c.Groups)
-}
+// may reports whether the caller may use p. It can block on a user or group
+// lookup (LDAP, sssd): do not call it with a lock held.
+func (c *caller) may(p *profile.Profile) bool { return p != nil && mayUse(c, p) }
+
+// mayUse is a variable for tests.
+var mayUse = func(c *caller, p *profile.Profile) bool { return p.Allowed(c.UID, c.GID, c.Groups) }
 
 func (d *Daemon) serveControl(ln *net.UnixListener) {
 	for {
@@ -59,6 +62,18 @@ func (d *Daemon) serveConn(uc *net.UnixConn) {
 	if err != nil {
 		return
 	}
+	defer func() { logPanic(d.log, recover(), "uid", cred.UID, "pid", cred.PID) }()
+	if !d.conns.acquire(cred.UID, maxConnsPerUID) {
+		if d.connsLog.pass(time.Now(), time.Minute) {
+			d.log.Warn("too many control connections of one user; refusing more", "uid", cred.UID, "limit", maxConnsPerUID)
+		}
+		// Answered without reading the hello: waiting for it would keep
+		// the connection open.
+		uc.SetWriteDeadline(time.Now().Add(time.Second))
+		conn.Send(control.Response{Type: "error", Error: control.Errorf(control.ErrDenied, "too many open connections to the daemon (at most %d per user)", maxConnsPerUID)})
+		return
+	}
+	defer d.conns.release(cred.UID)
 	c := &caller{PeerCred: cred, admin: cred.UID == 0}
 	// hello first, within a short time.
 	uc.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -135,7 +150,7 @@ func (d *Daemon) handle(c *caller, conn *control.Conn, req *control.Request, fil
 			return nil, control.Errorf(control.ErrInternal, "bring up %s: %v", p.Name, err)
 		}
 		return &control.Response{Type: "ok", Message: "profile " + p.Name + " is " + rt.getState(),
-			Status: []control.ProfileStatus{d.profileStatus(c, p)}}, nil
+			Status: []control.ProfileStatus{d.profileStatus(c, p, rt)}}, nil
 	case "down":
 		p, rt, err := d.allowedProfile(c, req.Profile)
 		if err != nil {
@@ -203,13 +218,34 @@ func (d *Daemon) allowedProfile(c *caller, name string) (*profile.Profile, *rtPr
 	return p, rt, nil
 }
 
-func (d *Daemon) visibleProfiles(c *caller) []*profile.Profile {
+// profileRef is a profile with its runtime state, looked up together: the
+// profile may be removed at any time after that, and a second lookup would
+// then find nothing (issue #136).
+type profileRef struct {
+	p  *profile.Profile
+	rt *rtProfile
+}
+
+// visibleProfiles returns the profiles the caller may use, sorted by name.
+// Whether the caller may use one can need a user or group lookup, which can
+// block (LDAP, sssd), so that is decided without holding d.mu.
+func (d *Daemon) visibleProfiles(c *caller) []profileRef {
+	var out []profileRef
+	for _, r := range d.allProfiles() {
+		if c.may(r.p) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (d *Daemon) allProfiles() []profileRef {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var out []*profile.Profile
+	out := make([]profileRef, 0, len(d.profiles))
 	for _, n := range profile.Names(d.profiles) {
-		if p := d.profiles[n]; c.may(p) {
-			out = append(out, p)
+		if rt := d.rt[n]; rt != nil {
+			out = append(out, profileRef{d.profiles[n], rt})
 		}
 	}
 	return out
@@ -217,9 +253,8 @@ func (d *Daemon) visibleProfiles(c *caller) []*profile.Profile {
 
 func (d *Daemon) handleList(c *caller) *control.Response {
 	resp := &control.Response{Type: "ok", Profiles: []control.ProfileInfo{}}
-	for _, p := range d.visibleProfiles(c) {
-		_, rt := d.getProfile(p.Name)
-		resp.Profiles = append(resp.Profiles, control.ProfileInfo{Name: p.Name, Backend: p.Backend, State: rt.getState()})
+	for _, r := range d.visibleProfiles(c) {
+		resp.Profiles = append(resp.Profiles, control.ProfileInfo{Name: r.p.Name, Backend: r.p.Backend, State: r.rt.getState()})
 	}
 	return resp
 }
@@ -245,25 +280,32 @@ func (d *Daemon) redactSessions(c *caller, in []control.SessionInfo) []control.S
 }
 
 func (d *Daemon) handleStatus(c *caller, only string) (*control.Response, error) {
-	var ps []*profile.Profile
+	var ps []profileRef
 	if only != "" {
-		p, _, err := d.allowedProfile(c, only)
+		p, rt, err := d.allowedProfile(c, only)
 		if err != nil {
 			return nil, err
 		}
-		ps = []*profile.Profile{p}
+		ps = []profileRef{{p, rt}}
 	} else {
 		ps = d.visibleProfiles(c)
 	}
 	resp := &control.Response{Type: "ok", Status: []control.ProfileStatus{}}
 	var wg sync.WaitGroup
 	out := make([]control.ProfileStatus, len(ps))
-	for i, p := range ps {
+	for i, r := range ps {
 		wg.Add(1)
-		go func(i int, p *profile.Profile) {
+		go func() {
 			defer wg.Done()
-			out[i] = d.profileStatus(c, p)
-		}(i, p)
+			// The recover in serveConn does not cover this goroutine.
+			defer func() {
+				if logPanic(d.log, recover(), "profile", r.p.Name, "uid", c.UID) {
+					out[i] = control.ProfileStatus{Name: r.p.Name, Backend: r.p.Backend, Autostart: r.p.Autostart,
+						State: "failed: internal error, see the daemon's log", Sessions: []control.SessionInfo{}}
+				}
+			}()
+			out[i] = d.profileStatus(c, r.p, r.rt)
+		}()
 	}
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -271,11 +313,9 @@ func (d *Daemon) handleStatus(c *caller, only string) (*control.Response, error)
 	return resp, nil
 }
 
-func (d *Daemon) profileStatus(c *caller, p *profile.Profile) control.ProfileStatus {
-	_, rt := d.getProfile(p.Name)
-	if isDesired(p.Name) && rt.op.TryLock() {
-		d.refreshStatus(p, rt)
-		rt.op.Unlock()
+func (d *Daemon) profileStatus(c *caller, p *profile.Profile, rt *rtProfile) control.ProfileStatus {
+	if isDesired(p.Name) {
+		d.tryRefreshStatus(p, rt)
 	}
 	rt.mu.Lock()
 	st := rt.status
@@ -348,6 +388,15 @@ func (d *Daemon) profileStatus(c *caller, p *profile.Profile) control.ProfileSta
 	return ps
 }
 
+// tryRefreshStatus refreshes the status unless an operation on the profile
+// is running.
+func (d *Daemon) tryRefreshStatus(p *profile.Profile, rt *rtProfile) {
+	if rt.op.TryLock() {
+		defer rt.op.Unlock()
+		d.refreshStatus(p, rt)
+	}
+}
+
 func (d *Daemon) handleSubscribe(c *caller, conn *control.Conn) {
 	ch := d.events.subscribe()
 	defer d.events.unsubscribe(ch)
@@ -357,11 +406,12 @@ func (d *Daemon) handleSubscribe(c *caller, conn *control.Conn) {
 	// Detect the client closing the connection.
 	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
+		defer func() { logPanic(d.log, recover(), "uid", c.UID) }()
 		for {
 			_, files, err := conn.Recv()
 			control.CloseFiles(files)
 			if err != nil {
-				close(closed)
 				return
 			}
 		}

@@ -163,6 +163,30 @@ func msg(kv ...any) *vici.Message {
 	return m
 }
 
+// claimAndStart claims the profile's login and starts charon if needed. On
+// an error it also returns the failure reason.
+func (b *Backend) claimAndStart(ctx context.Context, p *profile.Profile, creds *Credentials) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.claim(p.Name, loginOf(p, creds)); err != nil {
+		return ReasonConflict, err
+	}
+	started, err := b.ensureCharonWith(ctx, p)
+	if err != nil {
+		delete(b.logins, p.Name)
+		return ReasonCharon, err
+	}
+	b.active[p.Name] = true
+	if started {
+		// A charon that was not running knows no SAs: whatever vpncell's
+		// range still has in the kernel is left from one that died. Under
+		// the lock, so that no other profile's Up installs SAs before this
+		// wipe is done.
+		CleanupXFRM(b.Log, 0)
+	}
+	return "", nil
+}
+
 // Up implements backend.Backend (DESIGN.md §4.6.6): start charon if
 // needed, delete stale XFRM entries with the profile's if_id, create and
 // move the XFRM interface, load the credentials and the connection,
@@ -183,28 +207,8 @@ func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) err
 		return ErrMissingPlugins(p.IKEv2.Auth, pkgs)
 	}
 	b.clearFailure(p.Name)
-	b.mu.Lock()
-	if err := b.claim(p.Name, loginOf(p, creds)); err != nil {
-		b.mu.Unlock()
-		b.setFailure(p.Name, ReasonConflict, err.Error())
-		return err
-	}
-	started, err := b.ensureCharonWith(ctx, p)
-	if err != nil {
-		delete(b.logins, p.Name)
-	} else {
-		b.active[p.Name] = true
-		if started {
-			// A charon that was not running knows no SAs: whatever
-			// vpncell's range still has in the kernel is left from one
-			// that died. Under the lock, so that no other profile's Up
-			// installs SAs before this wipe is done.
-			CleanupXFRM(b.Log, 0)
-		}
-	}
-	b.mu.Unlock()
-	if err != nil {
-		b.setFailure(p.Name, ReasonCharon, err.Error())
+	if reason, err := b.claimAndStart(ctx, p, creds); err != nil {
+		b.setFailure(p.Name, reason, err.Error())
 		return err
 	}
 	sess, err := viciSession()
