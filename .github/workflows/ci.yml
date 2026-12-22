@@ -42,6 +42,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -eu
+          exit 1 # temporary test, never merge
           # Anything but a pull request (a push to main) runs everything.
           if [ "$EVENT" != pull_request ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
