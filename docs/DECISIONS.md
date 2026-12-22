@@ -232,6 +232,12 @@ Decided by the build session (the issue left the choice open; DESIGN.md
 - **Order:** OpenConnect first, starting with Cisco AnyConnect / Secure
   Client (#58), with interactive logins (SSO, password + OTP, #59). Then
   IPsec IKEv2 with strongSwan and XFRM interfaces (#60).
+- **IKEv2 logins (IK3):** a refused password is not retried until the next
+  `vpncell up`, as for OpenConnect. The password goes to charon only after
+  the gateway's certificate was verified. Two profiles that charon could
+  confuse (same identities, other credentials) cannot be up together
+  (DESIGN.md §4.6.7). The gateway's search domains are not available with
+  strongSwan 6.0.4; `dns_search` in the import file replaces them.
 - **Deferred:** legacy Cisco IPsec (IKEv1 + XAuth, `vpnc`, `.pcf` files).
   Fortinet SSL VPN gets no special effort: Fortinet removed SSL VPN tunnel
   mode in FortiOS 7.6.3, and its users move to IKEv2.

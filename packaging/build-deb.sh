@@ -46,7 +46,7 @@ Maintainer: vpncell <noreply@users.noreply.github.com>
 Installed-Size: $size
 Depends: systemd (>= 255), dbus, openvpn (>= 2.6)
 Recommends: firefox, openconnect
-Suggests: charon-systemd
+Suggests: charon-systemd, libcharon-extauth-plugins, libcharon-extra-plugins
 Section: net
 Priority: optional
 Homepage: https://github.com/gallbotond/vpncell

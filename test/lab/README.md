@@ -265,6 +265,17 @@ the IKEv2 lab off; it is also off when `charon-systemd` or vpncell's
 (`TestIKEv2Prerequisites` fails when the installed package should have
 worked).
 
+**Login variants (IK3).** `AddIKELogins` adds connections to a responder,
+one per variant (`IKEVariant`: PSK, EAP-MSCHAPv2, EAP-TLS; no IPv6 pool or
+no pool, narrowed selectors, other proposals, a gateway that leaves its
+certificate out). charon chooses by the gateway identity
+(`<variant>.<server>.lab.test`). Each variant has its own CA and a secret
+made at runtime. It also adds the pool `fd97:<index>::/112` and IPv6
+between the two lab namespaces. `RelayIKE6` relays `[::1]:500/4500`, for
+IPv6 outside the tunnel; there is one IPv6 loopback address, so only one
+responder at a time can use it. The tests create the responder `ikgw3` (47)
+and the profiles `t-ik3` and `t-ik3b`, and remove them.
+
 The IKEv2 tests never touch the user's own profiles: each test records
 their states and the daemon's journal and fails if one of them changed
 (`guardUserProfiles`), and compares `lab.HostState` (XFRM entries aside

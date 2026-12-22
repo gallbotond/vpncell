@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"strings"
@@ -46,7 +47,7 @@ func TestParseIKEv2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Server != "vpn.example.com" || c.Auth != "pubkey" || !c.MOBIKE || len(c.RemoteTS) != 1 || c.RemoteTS[0] != "0.0.0.0/0" {
+	if c.Server != "vpn.example.com" || c.Auth != "pubkey" || !c.MOBIKE || !c.IPv6 || strings.Join(c.RemoteTS, " ") != "0.0.0.0/0 ::/0" {
 		t.Errorf("defaults: %+v", c)
 	}
 	if !strings.Contains(string(c.CA), "BEGIN CERTIFICATE") || !strings.Contains(string(c.Key), "PRIVATE KEY") || c.Subject != "CN=alice" {
@@ -98,15 +99,19 @@ func TestParseIKEv2Rejects(t *testing.T) {
 		{`aggressive = true`, "aggressive"},
 		{`xauth = "client"`, "XAuth"},
 		{`frobnicate = 1`, "unknown keys: frobnicate"},
-		{`auth = "psk"`, "not supported by this version"},
-		{`auth = "eap-mschapv2"`, "not supported by this version"},
+		// ikBase has ca, cert and key: too much for these, and too little.
+		{`auth = "psk"`, "cert: not used with"},
+		{`auth = "psk"`, "psk_file: missing"},
+		{`auth = "eap-mschapv2"`, "key: not used with"},
+		{`auth = "eap-mschapv2"`, "password_file: missing"},
+		{`auth = "eap-mschapv2"`, "eap_identity: missing"},
 		{`auth = "x"`, "not supported"},
-		{`psk_file = "psk.txt"`, "not supported by this version"},
-		{`password_file = "p.txt"`, "not supported by this version"},
-		{`eap_identity = "a"`, "not supported by this version"},
-		{`ipv6 = true`, "IPv6 virtual IP"},
-		{`remote_ts = ["::/0"]`, "IPv4 prefix"},
-		{`remote_ts = ["x"]`, "IPv4 prefix"},
+		{`psk_file = "psk.txt"`, "not used with"},
+		{`password_file = "p.txt"`, "not used with"},
+		{`eap_identity = "a"`, "not used with"},
+		{"ipv6 = false\nremote_ts = [\"::/0\"]", "needs ipv6 = true"},
+		{`remote_ts = ["x"]`, "not an address prefix"},
+		{`dns_search = ["a b"]`, "not a domain"},
 		{`remote_id = "fqdn:gw"`, "remote_id"},
 		{`local_id = "C=CH, CN=a"`, "local_id"},
 		{`ike_proposals = ["aes256-sha256-modp1024"]`, "weak"},
@@ -151,6 +156,96 @@ x = 1`, "unknown keys: nested"},
 	}
 }
 
+// randomSecret returns a test secret made at runtime.
+func randomSecret(t testing.TB, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)[:n]
+}
+
+func TestParseIKEv2Logins(t *testing.T) {
+	ca, cert, key := ikFiles(t)
+	long, short := randomSecret(t, 40), randomSecret(t, 12)
+	files := map[string]string{"ca.pem": ca, "client.pem": cert, "client.key": key,
+		"long": long + "\r\nignored\n", "short": short, "empty": "\nx", "hex": "0x" + long, "utf": long + "é"}
+	warned := func(rep *Report, s string) bool {
+		return strings.Contains(strings.Join(rep.Warnings, "\n"), s)
+	}
+	noSecret := func(rep *Report) {
+		t.Helper()
+		if all := strings.Join(append(append([]string{}, rep.Kept...), rep.Warnings...), "\n"); strings.Contains(all, long) || strings.Contains(all, short) {
+			t.Errorf("the report has the secret:\n%s", all)
+		}
+	}
+	const srv = "server = \"vpn.example.com\"\n"
+
+	c, rep, err := ParseIKEv2(srv+"auth = \"psk\"\nlocal_id = \"alice\"\npsk_file = \"long\"\n", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PSK != long || len(c.CA)+len(c.Cert)+len(c.Key) != 0 || warned(rep, "shorter") || warned(rep, "local_id") {
+		t.Errorf("psk: %+v %v", c, rep.Warnings)
+	}
+	noSecret(rep)
+	if c, rep, err = ParseIKEv2(srv+"auth = \"psk\"\npsk_file = \"short\"\n", files); err != nil || c.PSK != short || !warned(rep, "shorter than 20 bytes") || !warned(rep, "no local_id") {
+		t.Errorf("short psk: %v %v", err, rep.Warnings)
+	}
+	noSecret(rep)
+	if _, rep, err = ParseIKEv2(srv+"auth = \"psk\"\npsk_file = \"hex\"\n", files); err != nil || !warned(rep, "does not decode") {
+		t.Errorf("0x psk: %v %v", err, rep.Warnings)
+	}
+	if _, _, err = ParseIKEv2(srv+"auth = \"psk\"\npsk_file = \"empty\"\n", files); err == nil || !strings.Contains(err.Error(), "psk_file: the first line is empty") {
+		t.Errorf("empty psk: %v", err)
+	}
+
+	eap := srv + "auth = \"eap-mschapv2\"\nca = \"ca.pem\"\npassword_file = \"long\"\n"
+	c, rep, err = ParseIKEv2(eap+"eap_identity = \"CORP\\\\bob\"\ndns_search = [\"corp.example.com\"]\n", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Password != long || c.EAPIdentity != `CORP\bob` || len(c.CA) == 0 || len(c.Cert) != 0 || strings.Join(c.DNSSearch, " ") != "corp.example.com" {
+		t.Errorf("eap-mschapv2: %+v", c)
+	}
+	noSecret(rep)
+	if _, _, err = ParseIKEv2(eap+"eap_identity = \"%any\"\n", files); err == nil || !strings.Contains(err.Error(), "eap_identity") {
+		t.Errorf("bad user name: %v", err)
+	}
+	if _, rep, err = ParseIKEv2(strings.Replace(eap, `"long"`, `"utf"`, 1)+"eap_identity = \"bob\"\n", files); err != nil || !warned(rep, "outside ASCII") {
+		t.Errorf("non-ASCII password: %v %v", err, rep.Warnings)
+	}
+
+	// EAP-TLS: the identity must be a name of the certificate, or absent.
+	tls := ikBase + "auth = \"eap-tls\"\n"
+	if c, _, err = ParseIKEv2(tls, files); err != nil || len(c.Cert) == 0 || len(c.Key) == 0 {
+		t.Errorf("eap-tls: %v", err)
+	}
+	if _, _, err = ParseIKEv2(tls+"local_id = \"somebody-else\"\n", files); err == nil || !strings.Contains(err.Error(), "not issued for somebody-else") {
+		t.Errorf("eap-tls with another identity: %v", err)
+	}
+}
+
+// ipv6 follows the selectors unless the file says.
+func TestIKEv2ImportIPv6(t *testing.T) {
+	for _, tc := range []struct {
+		extra, ts string
+		ipv6      bool
+	}{
+		{"", "0.0.0.0/0 ::/0", true},
+		{"ipv6 = false", "0.0.0.0/0", false},
+		{`remote_ts = ["10.0.0.0/8"]`, "10.0.0.0/8", false},
+		{"ipv6 = true\n" + `remote_ts = ["10.0.0.0/8"]`, "10.0.0.0/8", true},
+		{`remote_ts = ["10.0.0.0/8", "fd99::/64"]`, "10.0.0.0/8 fd99::/64", true},
+	} {
+		c, _, err := ikImport(t, tc.extra)
+		if err != nil || c.IPv6 != tc.ipv6 || strings.Join(c.RemoteTS, " ") != tc.ts {
+			t.Errorf("%q: %+v %v", tc.extra, c, err)
+		}
+	}
+}
+
 func TestIKEv2KeyInCertFile(t *testing.T) {
 	ca, cert, key := ikFiles(t)
 	c, _, err := ParseIKEv2("server = \"vpn.example.com\"\nca = \"ca.pem\"\ncert = \"both.pem\"\n", map[string]string{"ca.pem": ca, "both.pem": cert + key})
@@ -189,6 +284,8 @@ func FuzzParseIKEv2(f *testing.F) {
 	f.Add(ikBase, ca, cert, key)
 	f.Add(ikBase+"remote_ts = [\"10.0.0.0/8\"]\nike_proposals = [\"aes256-sha256-modp2048\"]\n", ca, cert, key)
 	f.Add("updown = \"x\"\n", "", "", "")
+	f.Add("server = \"a.b\"\nauth = \"psk\"\npsk_file = \"client.key\"\n", "", "", "x")
+	f.Add("server = \"a.b\"\nauth = \"eap-mschapv2\"\nca = \"ca.pem\"\neap_identity = \"bob\"\npassword_file = \"client.key\"\nipv6 = true\n", ca, "", "x")
 	f.Fuzz(func(t *testing.T, cfg, caf, certf, keyf string) {
 		files := map[string]string{"ca.pem": caf, "client.pem": certf, "client.key": keyf}
 		c, rep, err := ParseIKEv2(cfg, files)
@@ -197,8 +294,19 @@ func FuzzParseIKEv2(f *testing.F) {
 			return
 		}
 		// An accepted import is complete and safe to turn into a profile.
-		if c.Server == "" || len(c.CA) == 0 || len(c.Cert) == 0 || len(c.Key) == 0 || len(c.RemoteTS) == 0 {
+		if c.Server == "" || len(c.RemoteTS) == 0 {
 			t.Fatalf("incomplete: %+v", c)
+		}
+		keys, ok := profile.IKEAuthKeys(c.Auth)
+		have := map[string]bool{"ca": len(c.CA) > 0, "cert": len(c.Cert) > 0, "key": len(c.Key) > 0,
+			"psk_file": c.PSK != "", "eap_identity": c.EAPIdentity != "", "password_file": c.Password != ""}
+		for _, k := range keys {
+			if !have[k] {
+				t.Fatalf("auth %q without %s", c.Auth, k)
+			}
+		}
+		if !ok {
+			t.Fatalf("auth %q", c.Auth)
 		}
 		if err := profile.CheckIKEServer(c.Server); err != nil {
 			t.Fatal(err)

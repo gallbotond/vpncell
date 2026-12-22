@@ -17,39 +17,49 @@ type Credentials struct {
 	CAs   []string // PEM, one certificate each: pinned per connection
 	Certs []string // the client certificate first, then its chain
 	Key   string   // PEM, unencrypted
+	// PSK (auth = psk) or Password (auth = eap-mschapv2).
+	PSK      string
+	Password string
 }
 
-// ReadCredentials reads the profile's CA, certificate and key files.
+// ReadCredentials reads the files the profile's login uses.
 func ReadCredentials(p *profile.Profile) (*Credentials, error) {
 	o := &p.IKEv2
-	read := func(what, path string) ([]byte, error) {
+	c := &Credentials{}
+	keys, _ := profile.IKEAuthKeys(o.Auth)
+	for _, k := range keys {
+		path := map[string]string{"ca": o.CA, "cert": o.Cert, "key": o.Key, "psk_file": o.PSKFile, "password_file": o.PasswordFile}[k]
+		if path == "" {
+			continue // eap_identity: not a file
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", what, err)
+			return nil, fmt.Errorf("%s: %w", k, err)
 		}
-		return b, nil
-	}
-	ca, err := read("ca", o.CA)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := read("cert", o.Cert)
-	if err != nil {
-		return nil, err
-	}
-	key, err := read("key", o.Key)
-	if err != nil {
-		return nil, err
-	}
-	c := &Credentials{CAs: splitCerts(ca), Certs: splitCerts(cert), Key: string(key)}
-	if len(c.CAs) == 0 {
-		return nil, fmt.Errorf("ca: no certificate in %s", o.CA)
-	}
-	if len(c.Certs) == 0 {
-		return nil, fmt.Errorf("cert: no certificate in %s", o.Cert)
-	}
-	if !strings.Contains(c.Key, "PRIVATE KEY") {
-		return nil, fmt.Errorf("key: no private key in %s", o.Key)
+		switch k {
+		case "ca":
+			if c.CAs = splitCerts(b); len(c.CAs) == 0 {
+				return nil, fmt.Errorf("ca: no certificate in %s", path)
+			}
+		case "cert":
+			if c.Certs = splitCerts(b); len(c.Certs) == 0 {
+				return nil, fmt.Errorf("cert: no certificate in %s", path)
+			}
+		case "key":
+			if c.Key = string(b); !strings.Contains(c.Key, "PRIVATE KEY") {
+				return nil, fmt.Errorf("key: no private key in %s", path)
+			}
+		case "psk_file", "password_file":
+			line, _, _ := strings.Cut(string(b), "\n")
+			if line = strings.TrimSuffix(line, "\r"); line == "" {
+				return nil, fmt.Errorf("%s: the first line of %s is empty", k, path)
+			}
+			if k == "psk_file" {
+				c.PSK = line
+			} else {
+				c.Password = line
+			}
+		}
 	}
 	return c, nil
 }
@@ -77,11 +87,11 @@ func updownCommand(hook, profileName string) string {
 }
 
 // BuildConn builds the vici load-conn message of a profile's connection
-// (DESIGN.md §4.6.2): IKEv2, a virtual IPv4 address from the configuration
-// payload, the profile's CA pinned in remote.cacerts, the client
-// certificate inline, one child with the profile's if_id and the hook.
-// charon never starts it by itself (start_action = none): the daemon
-// initiates.
+// (DESIGN.md §4.6.2, §4.6.7): IKEv2, virtual addresses from the
+// configuration payload, the login, the profile's CA pinned in
+// remote.cacerts, the client certificate inline, one child with the
+// profile's if_id and the hook. charon never starts it by itself
+// (start_action = none): the daemon initiates. No secret is in it.
 func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*vici.Message, error) {
 	o := &p.IKEv2
 	local := vici.NewMessage()
@@ -93,17 +103,49 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 		}
 		return nil
 	}
-	if err := set(local, "auth", "pubkey", "certs", c.Certs); err != nil {
+	// How the gateway proves itself: its certificate, against the pinned
+	// CA, for every login but psk.
+	remote := vici.NewMessage()
+	if err := set(remote, "id", o.RemoteIdentity()); err != nil {
 		return nil, err
 	}
-	if o.LocalID != "" {
-		if err := set(local, "id", o.LocalID); err != nil {
+	var err error
+	if o.Auth == profile.IKEAuthPSK {
+		err = set(remote, "auth", "psk")
+	} else {
+		err = set(remote, "auth", "pubkey", "cacerts", c.CAs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := set(local, "auth", o.Auth); err != nil {
+		return nil, err
+	}
+	if len(c.Certs) > 0 {
+		if err := set(local, "certs", c.Certs); err != nil {
 			return nil, err
 		}
 	}
-	remote := vici.NewMessage()
-	if err := set(remote, "auth", "pubkey", "id", o.RemoteIdentity(), "cacerts", c.CAs); err != nil {
-		return nil, err
+	if o.EAPIdentity != "" {
+		if err := set(local, "eap_id", o.EAPIdentity); err != nil {
+			return nil, err
+		}
+	}
+	if id := o.LocalIdentity(); id != "" {
+		if err := set(local, "id", id); err != nil {
+			return nil, err
+		}
+	}
+	vips := []string{"0.0.0.0"}
+	if o.WantIPv6() {
+		vips = append(vips, "::")
+	}
+	// Detect a dead gateway. charon connects again by itself, except with
+	// a password: that is not in charon then (secrets.go), so charon drops the
+	// IKE_SA and the daemon brings the profile up again.
+	dpd := "restart"
+	if o.Auth == profile.IKEAuthEAPMSCHAPv2 {
+		dpd = "clear"
 	}
 	var ts []string
 	for _, pf := range o.Selectors() {
@@ -116,7 +158,7 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 		"if_id_out", fmt.Sprint(ifID),
 		"updown", updownCommand(hook, p.Name),
 		"start_action", "none",
-		"dpd_action", "restart",
+		"dpd_action", dpd,
 		"close_action", "none",
 	); err != nil {
 		return nil, err
@@ -134,9 +176,8 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 	if err := set(conn,
 		"version", "2",
 		"remote_addrs", []string{o.Server},
-		"vips", []string{"0.0.0.0"},
+		"vips", vips,
 		"mobike", o.MOBIKEEnabled(),
-		// Detect a dead gateway (dpd_action = restart acts on it).
 		"dpd_delay", "30s",
 		"local", local,
 		"remote", remote,

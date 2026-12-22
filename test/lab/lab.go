@@ -87,6 +87,7 @@ type Server struct {
 	// responder's charon (vici).
 	HostSideNS string
 	Pool4      netip.Prefix
+	Pool6      netip.Prefix // set by AddIKELogins
 	ServerID   string
 	ClientID   string
 	ClientDir  string

@@ -377,6 +377,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"
 # ca            = "/etc/vpncell/secrets/corp/ca.pem"
 # cert          = "/etc/vpncell/secrets/corp/cert.pem"
 # key           = "/etc/vpncell/secrets/corp/key.pem"
+# ipv6          = true
 
 [dns]
 servers    = ["10.99.0.53"]
@@ -1093,11 +1094,20 @@ browser (SSO) come in later versions.
 
 ## IKEv2 profiles
 
-IPsec IKEv2 with strongSwan. This version logs in with a **client
-certificate** (`auth = "pubkey"`), asks for a virtual **IPv4** address and
-DNS servers, and sends everything into the tunnel (full tunnel). PSK, EAP,
-IPv6 inside the tunnel and split routes come in later versions. Needs
-Linux with XFRM interfaces (not WSL2's current x64 kernel).
+IPsec IKEv2 with strongSwan. vpncell asks the gateway for virtual IPv4 and
+IPv6 addresses and DNS servers. It sends everything into the tunnel, or
+only what the gateway carries (split tunnel; `vpncell status` shows it).
+Needs Linux with XFRM interfaces (not WSL2's current x64 kernel).
+
+| `auth` | You log in with | Also needs |
+|---|---|---|
+| `pubkey` | client certificate | |
+| `psk` | pre-shared key | |
+| `eap-mschapv2` | user name and password | `libcharon-extra-plugins`, `libcharon-extauth-plugins` |
+| `eap-tls` | client certificate, over EAP | `libcharon-extra-plugins` |
+
+Logins that need you to type something (one-time codes) come in a later
+version.
 
 **One-time setup.** vpncell only suggests `charon-systemd`, because its
 package starts a system strongSwan that would conflict with vpncell's own
@@ -1107,6 +1117,12 @@ host's DNS). Mask the system service first:
 ```bash
 sudo systemctl mask strongswan.service
 sudo apt install charon-systemd
+```
+
+For the two EAP logins also install their plugins:
+
+```bash
+sudo apt install libcharon-extra-plugins libcharon-extauth-plugins
 ```
 
 vpncell refuses to bring an IKEv2 profile up while `strongswan.service`,
@@ -1123,11 +1139,14 @@ TOML file of its own:
 server    = "vpn.example.com"      # host name or IP address
 remote_id = "vpn.example.com"      # the gateway's identity (default: server)
 local_id  = "alice@example.com"    # your identity (default: the certificate's subject)
-auth      = "pubkey"
+auth      = "pubkey"               # or "psk", "eap-mschapv2", "eap-tls"
 ca        = "ca.pem"               # the CA of the gateway's certificate (PEM)
 cert      = "client.pem"           # your certificate (PEM, or PKCS#12 without a passphrase)
 key       = "client.key"           # unencrypted PEM; may be in the cert file
-remote_ts = ["0.0.0.0/0"]          # optional: what to send into the tunnel
+remote_ts = ["0.0.0.0/0", "::/0"]  # optional: what to send into the tunnel
+ipv6      = true                   # ask for an IPv6 address too (default, unless
+                                   # remote_ts lists IPv4 networks only)
+dns_search = ["corp.example.com"]  # optional: search domains for short names
 ike_proposals = []                 # optional strongSwan proposals, e.g. "aes256-sha256-modp2048"
 esp_proposals = []
 mobike    = true
@@ -1137,15 +1156,59 @@ mobike    = true
 sudo vpncell import corp --ikev2 corp-ikev2.toml
 ```
 
-The CA, certificate and key must be in the import file's own folder (or
-below it; other paths are refused, as for OpenVPN). They are copied to
-`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its control socket; charon never
-reads them from disk. The CA is pinned **per profile**: a gateway whose
-certificate does not chain to *that* profile's CA is refused, and the system CAs are
-never trusted. Weak algorithms in the proposals (`md5`, `des`, `3des`,
+With a pre-shared key, instead of `ca`, `cert` and `key`:
+
+```toml
+auth      = "psk"
+local_id  = "alice@example.com"    # default: this computer's address
+psk_file  = "psk.txt"              # the key is the first line
+```
+
+With a user name and password, instead of `cert` and `key` (`ca` stays):
+
+```toml
+auth          = "eap-mschapv2"
+eap_identity  = "alice"            # the user name, or "CORP\\alice" for a domain
+password_file = "password.txt"     # the password is the first line
+```
+
+Keys that the chosen `auth` does not use are refused.
+
+The files must be in the import file's own folder (or below it; other paths
+are refused, as for OpenVPN). They are copied to
+`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its
+control socket; charon never reads them from disk. The CA is pinned **per
+profile**: a gateway whose certificate does not chain to *that* profile's
+CA is refused, and the system CAs are never trusted. With a pre-shared key there is no certificate: the key
+proves both sides, and whoever answers in the gateway's place can test
+guesses offline, so use a long random one (the import warns below 20
+bytes). Weak algorithms in the proposals (`md5`, `des`, `3des`,
 `modp768`, `modp1024`) are rejected. Keys that run programs or that vpncell
 sets itself (`updown`, `if_id_in`, `vips`, `start_action`, `version = 1`,
 …) are rejected with the reason.
+
+**Passwords.** vpncell gives the password to charon only after the gateway
+has proved its identity with its certificate, and takes it back when the
+login is done. A gateway that asks for the password without showing a
+certificate gets nothing. A refused password is not sent again until you
+run `vpncell up`, so your account is not locked.
+
+**If it does not connect,** `vpncell status NAME` gives the reason:
+
+| Reason | Check |
+|---|---|
+| `unreachable`, `name-not-found` | the network, `server` |
+| `server-cert` | `ca`, `remote_id`; or something else answers in the gateway's place |
+| `auth-failure` | your credentials, `local_id`, `remote_id` (a gateway does not say which) |
+| `no-proposal` | `ike_proposals`, `esp_proposals` |
+| `no-selectors` | `remote_ts` |
+| `no-address` | the gateway has no virtual address for you |
+| `password-withheld` | the gateway sends its certificate and the password challenge in one message, so vpncell cannot check the certificate first. It needs an EAP identity request from the gateway (strongSwan: `eap_id = %any`) |
+| `identity-conflict` | another profile that is up has the same identities with another secret or certificate. strongSwan picks credentials by identity, so the two cannot be up together |
+
+**Profiles imported by older versions** ask for no IPv6 address. To get
+one, set `ipv6 = true` and `remote_ts = ["0.0.0.0/0", "::/0"]` in the
+profile, or import again.
 
 How it runs: vpncell starts **one** charon for all IKEv2 profiles
 (`vpncell-charon.service`, `journalctl -u vpncell-charon`) when the first
@@ -1190,7 +1253,8 @@ Imported configs are untrusted. Nothing from a config is ever executed.
   `vips`, `local_addrs`, `start_action`, …), IKEv1 (`version = 1`, XAuth),
   encrypted keys and weak algorithms are rejected; unknown keys are
   rejected. The CA and the client certificate are checked, and the key
-  must belong to the certificate.
+  must belong to the certificate. Pre-shared keys and passwords are read
+  from files, never from the import file, and appear in no output.
 
 ## Tests
 
@@ -1373,11 +1437,13 @@ See also DESIGN.md §12 (every change made during the build) and §16.
   (`firefox <url>`, `code`, `xdg-open`) escape the profile.
 - IPv6 works in a profile only when its tunnel has an IPv6 address;
   otherwise IPv6 connections fail at once (no fallback).
-- IKEv2 (this version): certificate login, IPv4 only, full tunnel; PSK, EAP,
-  IPv6 inside the tunnel and narrowed selectors come later. The host's
-  XFRM tables hold the profile's SAs (see "IKEv2 profiles"); a system
-  strongSwan service must stay masked; WSL2's x64 kernel has no XFRM
-  interfaces.
+- IKEv2: the gateway's search domains are not used (strongSwan does not
+  pass them on; set `dns_search`). `eap-mschapv2` works only with gateways
+  that send an EAP identity request (see "IKEv2 profiles"). Logins with a one-time code are not
+  supported yet. Two profiles with the same identities but different
+  credentials cannot be up together. The host's XFRM tables hold the
+  profile's SAs (see "IKEv2 profiles"); a system strongSwan service must
+  stay masked; WSL2's x64 kernel has no XFRM interfaces.
 - OpenVPN: `dev tap`, static-key mode, interactive logins (OTP, password
   prompts) and encrypted private keys are not supported. DCO is turned
   off.

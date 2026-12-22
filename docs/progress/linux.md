@@ -5,6 +5,14 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK3 (#94, IKEv2 logins and full configuration) done (2026-12-22), package
+0.9.64** (PR #164; see "#94 IK3" in "New backends: IKEv2"). Pre-shared key,
+EAP-MSCHAPv2 and EAP-TLS logins, IPv6 inside and outside the tunnel, split
+routes, `dns_search`, failure reasons. The password goes to charon only
+after the gateway's certificate was verified; a gateway that does not allow
+that is not supported (open item 26). Next: the other IKEv2 layers and OC9
+(#90).
+
 **OC7 (#88, popup state and import from NetworkManager) done (2026-12-15),
 package 0.9.54** (PR #142; see "#88 OC7" in "New backends, layer 2 and up").
 The Firefox popup and badge show `login-needed` with the exact command
@@ -792,6 +800,7 @@ passed before each run. Tests run against the installed package
 | Issue / PR | Branch | PR | State |
 |---|---|---|---|
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
+| #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -877,6 +886,47 @@ passed before each run. Tests run against the installed package
   `TestLabStrongSwan` pass; full suite on 0.9.53 (99 tests and 196 subtests passed, the rest WSL/package skips); two failures, neither a product defect: `TestIKEv2Skeleton` assumed no other IKEv2 profile was up (a test left `t-ik2` up, so charon correctly stayed; the test now takes both down first, and passes), and `TestBrowserDaemonRestart/snap`, the known flake of #145 (fix in PR #146, not mine; it passed on rerun together with `TestSocksDaemonRestart`). The first full run, on 0.9.50 before the review fixes, had the same IKEv2 test failure (a different assertion of the same assumption) and nothing else. Not tested: raw ESP
   (no NAT), MOBIKE, rekey overlap, DPD timing, NAT through a lab NAT (IK4),
   PSK/EAP, IPv6, split routes (IK3).
+
+### #94 IK3 (package 0.9.64)
+
+- **Logins:** `auth = "psk"`, `"eap-mschapv2"` (password file) and
+  `"eap-tls"` next to `"pubkey"`. Each takes exactly its own keys; others
+  are refused. Secrets go to root-only files and to charon over vici.
+- **IPv6** inside (`ipv6 = true`, the default for new imports) and outside
+  the tunnel. **Split tunnels:** the gateway's narrowed selectors are the
+  reach in `status`. A profile without the `ipv6` key keeps its meaning (no).
+- **Search domains:** `dns_search` in the import file. charon 6.0.4 drops
+  what the gateway sends (`INTERNAL_DNS_DOMAIN`), so DESIGN.md's plan to
+  take them from `PLUTO_*` is not possible.
+- **Reasons:** new `name-not-found`, `server-cert`, `no-selectors`,
+  `no-address`, `password-withheld`, `identity-conflict`. A gateway
+  certificate from another CA is now `server-cert` (was `auth-failure`), and
+  `TestIKEv2WrongCA` expects that.
+- **Found with the spike (`TestLogins`), and why the code looks as it does**
+  (DESIGN.md 4.6.7):
+  - charon answers an MSCHAPv2 challenge before it checks that the gateway
+    proved itself, so a gateway that shows no certificate would get a
+    response it can attack offline. vpncell loads the password only after
+    charon verified the certificate.
+  - charon picks secrets and EAP-TLS certificates by identity among all
+    that are loaded. vpncell refuses combinations it could confuse, and
+    runs password logins with a common identity one after the other.
+  - The password cannot be there in time for a gateway that sends no EAP
+    identity request. vpncell does not connect there (open item 26).
+- A refused password is not retried until the next `vpncell up`, as for
+  OpenConnect.
+- Lab: `AddIKELogins` (variants), `RelayIKE6`. Tests: `TestIKEv2Logins` (8
+  variants: traffic over IPv4 and IPv6, DNS, routes, host state, leaks,
+  secrets not in the journal), `TestIKEv2Reasons` (6),
+  `TestIKEv2PasswordSafety`; unit and fuzz tests.
+- **Results (2026-12-22):** full suite on 0.9.63 (with #158): 109 tests
+  pass, 6 skip (WSL and package tests), none fail. After it, two small
+  fixes: a restarted daemon unloads a password that a daemon left in charon
+  when it died during a login, and a clearer error when charon does not
+  load a plugin. 0.9.64 has both; on it only the IKEv2 and strongSwan lab
+  tests were run again, all pass.
+- Not tested: gateways other than strongSwan (IK5), the real internet path
+  (IK4).
 
 ## Fixes (2026-12-06)
 
@@ -1556,6 +1606,13 @@ have the ping fix; new ones do.
     the extension would have to ask the daemon to start it. DESIGN.md does
     not say so, so I only show and copy the command. A button that runs
     `vpncell login` through the native host is a design question for you.
+26. **EAP-MSCHAPv2 gateways that send no EAP identity request (IK3).**
+    vpncell cannot check their certificate before charon needs the
+    password, so it does not connect (`password-withheld`). A profile key
+    that loads the password early would make them work, but then something
+    that answers in the gateway's place gets an MSCHAPv2 response to attack
+    offline. Other strongSwan clients have that weakness. Your decision;
+    not built.
 
 ## Final report
 

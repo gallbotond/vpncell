@@ -43,15 +43,33 @@ func TestParseHookEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Verb != "up-client" || e.Conn != "vpncell-corp" || len(e.VIP4) != 1 || e.VIP4[0].String() != "10.203.1.1" ||
+	if e.Verb != "up-client" || e.Conn != "vpncell-corp" || len(e.VIPs) != 1 || e.VIPs[0].String() != "10.203.1.1" ||
 		len(e.DNS) != 1 || e.DNS[0].String() != "10.99.0.53" || e.Peer.String() != "198.51.100.1" || e.PeerClient.String() != "0.0.0.0/0" {
 		t.Errorf("%+v", e)
 	}
 	g := goodEnv()
 	g["PLUTO_DNS6_1"], g["PLUTO_DNS4_2"], g["PLUTO_MY_SOURCEIP4_2"] = "fd99::53", "10.99.0.53", "10.203.1.2"
 	e, err = ParseHookEnv(env(g))
-	if err != nil || len(e.DNS) != 2 || len(e.VIP4) != 2 {
-		t.Errorf("dns %v vips %v err %v", e.DNS, e.VIP4, err)
+	if err != nil || len(e.DNS) != 2 || len(e.VIPs) != 2 {
+		t.Errorf("dns %v vips %v err %v", e.DNS, e.VIPs, err)
+	}
+	// Dual stack: both families in the call for either selector.
+	g = goodEnv()
+	g["PLUTO_VERB"], g["PLUTO_PEER_CLIENT"], g["PLUTO_MY_SOURCEIP6_1"] = "up-client-v6", "::/0", "fd97::1"
+	e, err = ParseHookEnv(env(g))
+	if err != nil || !e.up() || len(e.VIPs) != 2 || e.VIPs[1].String() != "fd97::1" {
+		t.Errorf("up-client-v6: %+v %v", e, err)
+	}
+	// IPv6 only.
+	delete(g, "PLUTO_MY_SOURCEIP4_1")
+	if e, err = ParseHookEnv(env(g)); err != nil || len(e.VIPs) != 1 {
+		t.Errorf("IPv6 only: %+v %v", e, err)
+	}
+	for _, bad := range []string{"10.0.0.1", "::", "::1", "ff02::1", "fe80::1", "fd97::1%eth0", "::ffff:10.0.0.1", "x"} {
+		g["PLUTO_MY_SOURCEIP6_1"] = bad
+		if _, err := ParseHookEnv(env(g)); err == nil {
+			t.Errorf("accepted PLUTO_MY_SOURCEIP6_1=%q", bad)
+		}
 	}
 	g = goodEnv()
 	g["PLUTO_VERB"] = "down-client"
@@ -95,7 +113,7 @@ func FuzzParseHookEnv(f *testing.F) {
 		if e.IfIDIn == 0 || e.IfIDOut == 0 || hasCtl(e.Conn) {
 			t.Fatalf("accepted: %+v", e)
 		}
-		for _, a := range e.VIP4 {
+		for _, a := range e.VIPs {
 			if !a.Is4() || a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() {
 				t.Fatalf("bad VIP %v", a)
 			}
@@ -320,11 +338,25 @@ func TestClassify(t *testing.T) {
 	}{
 		{"establishing CHILD_SA 'x' not finished after 30000 ms", nil, ReasonUnreachable},
 		{"initiate failed", []string{"giving up after 5 retransmits"}, ReasonUnreachable},
-		{"x", []string{"no trusted ECDSA public key found for 'gw'"}, ReasonAuthFailure},
+		{"x", []string{"no trusted ECDSA public key found for 'gw'"}, ReasonServerCert},
 		{"x", []string{"received AUTH_FAILED notify error"}, ReasonAuthFailure},
-		{"x", []string{"constraint check failed: peer not authenticated by CA"}, ReasonAuthFailure},
+		{"x", []string{"constraint check failed: peer not authenticated by CA"}, ReasonServerCert},
 		{"x", []string{"received NO_PROPOSAL_CHOSEN notify error"}, ReasonProposal},
 		{"something else", []string{"hello"}, ReasonFailed},
+		// The lines charon 6.0.4 wrote for each case (test/ikspike).
+		{"establishing CHILD_SA 'x' failed", []string{"parsed IKE_AUTH response 1 [ N(AUTH_FAILED) ]", "received AUTHENTICATION_FAILED notify error"}, ReasonAuthFailure},
+		{"establishing CHILD_SA 'x' failed", []string{"EAP-MS-CHAPv2 failed with error ERROR_AUTHENTICATION_FAILURE: '(null)'", "EAP_MSCHAPV2 method failed"}, ReasonAuthFailure},
+		{"establishing CHILD_SA 'x' failed", []string{"received NO_PROPOSAL_CHOSEN notify, no CHILD_SA built", "failed to establish CHILD_SA, keeping IKE_SA"}, ReasonProposal},
+		{"establishing CHILD_SA 'x' failed", []string{"received TS_UNACCEPTABLE notify, no CHILD_SA built", "failed to establish CHILD_SA, keeping IKE_SA"}, ReasonSelectors},
+		{"establishing CHILD_SA 'x' failed", []string{"received INTERNAL_ADDRESS_FAILURE notify, no CHILD_SA built"}, ReasonNoAddress},
+		{"establishing CHILD_SA 'x' failed", []string{"unable to resolve gw.example.com, initiate aborted"}, ReasonResolve},
+		{"CHILD_SA 'x' not established after 30000ms", []string{"retransmit 1 of request with message ID 0"}, ReasonUnreachable},
+		// The gateway asked for the password without a certificate.
+		{"establishing CHILD_SA 'x' failed", []string{"allow mutual EAP-only authentication", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonServerCert},
+		// Certificate and challenge in one message.
+		{"establishing CHILD_SA 'x' failed", []string{"parsed IKE_AUTH response 1 [ IDr CERT AUTH EAP/REQ/MSCHAPV2 ]", "authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonWithheld},
+		// The password came too late: that is not a refused login.
+		{"establishing CHILD_SA 'x' failed", []string{"authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonFailed},
 	} {
 		r, text := classify(tc.err, tc.lines)
 		if r != tc.want || text == "" {
@@ -372,12 +404,14 @@ func TestCheckAppArmor(t *testing.T) {
 }
 
 func TestTunnelMTU(t *testing.T) {
-	if got := TunnelMTU(netip.Addr{}); got != fallbackMTU {
+	if got := TunnelMTU(netip.Addr{}, true); got != fallbackMTU {
 		t.Errorf("no peer: %d", got)
 	}
-	got := TunnelMTU(netip.MustParseAddr("127.0.0.1"))
-	if got < minMTU || got > maxMTU {
+	if got := TunnelMTU(netip.MustParseAddr("127.0.0.1"), false); got != 1500-espOverhead {
 		t.Errorf("loopback: %d", got)
+	}
+	if got := TunnelMTU(netip.MustParseAddr("::1"), true); got != 1500-espOverhead6 && got != fallbackMTU {
+		t.Errorf("IPv6 loopback: %d", got)
 	}
 }
 
