@@ -808,7 +808,7 @@ passed before each run. Tests run against the installed package
 |---|---|---|---|
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
 | #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
-| #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | PRLINK | merged |
+| #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | [#167](https://github.com/gallbotond/vpncell/pull/167) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -964,7 +964,14 @@ passed before each run. Tests run against the installed package
   exit addresses, DNS, rekeys, restarts, leaks, fail closed). New on the VM:
   a strongSwan container and a GCP firewall rule (README "Test VM changes"
   8 and 9).
-- **Results (2026-12-22):** RESULTS
+- **Results (2026-12-22):** full suite on 0.9.67: 111 tests pass, 6 skip
+  (WSL and package tests), 1 fails: `TestIKEv2Robust/reauthentication`
+  expected that no request at all fails; it now measures the gap (50 ms).
+  0.9.68 differs only in the tunnel MTU. On it the IKEv2, strongSwan lab
+  and VM tests and part of the shared scenarios ran again (43 tests): all
+  pass, the VM tests also without a learned path MTU. In that run
+  `TestVMFailClosedAndDNS` first counted the last TCP packets of the
+  OpenConnect test before it as a leak; alone it passes.
 - Not tested: a real suspend and a real Wi-Fi change on this host (the check
   that runs then is tested; the host's addresses never change for a test),
   gateways other than strongSwan (IK5).
