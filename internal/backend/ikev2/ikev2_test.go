@@ -202,6 +202,9 @@ mobike = false
 	}
 	want := map[string]string{
 		"version": "2", "mobike": "no", "dpd_delay": "30s",
+		// charon would log in without a pause if this were longer than the
+		// lifetime the gateway gives.
+		"over_time": "90s",
 	}
 	for k, v := range want {
 		if conn.Get(k) != v {
@@ -231,7 +234,7 @@ mobike = false
 	}
 	child := conn.Get("children").(*vici.Message).Get("vpncell-corp").(*vici.Message)
 	for k, v := range map[string]string{"if_id_in": "1986199559", "if_id_out": "1986199559", "start_action": "none",
-		"dpd_action": "restart", "close_action": "none", "updown": "/usr/sbin/vpncelld ik-hook corp"} {
+		"dpd_action": "clear", "close_action": "none", "updown": "/usr/sbin/vpncelld ik-hook corp"} {
 		if child.Get(k) != v {
 			t.Errorf("child %s = %v, want %s", k, child.Get(k), v)
 		}
@@ -302,6 +305,9 @@ func TestParseSAs(t *testing.T) {
 	sa.Set("state", "ESTABLISHED")
 	sa.Set("remote-host", "198.51.100.1")
 	sa.Set("remote-port", "4500")
+	sa.Set("uniqueid", "9")
+	sa.Set("initiator-spi", "0123456789abcdef")
+	sa.Set("tasks-active", []string{"IKE_REKEY"})
 	sa.Set("established", "42")
 	sa.Set("local-vips", []string{"10.203.1.1"})
 	sa.Set("child-sas", chs)
@@ -315,6 +321,9 @@ func TestParseSAs(t *testing.T) {
 	s := got[0]
 	if s.Name != "vpncell-corp" || !s.IsEstablished() || s.RemotePort != 4500 || s.Established != 42 ||
 		len(s.LocalVIPs) != 1 || s.LocalVIPs[0] != netip.MustParseAddr("10.203.1.1") {
+		t.Errorf("%+v", s)
+	}
+	if s.UniqueID != "9" || s.SPI != "0123456789abcdef" || len(s.Active) != 1 {
 		t.Errorf("%+v", s)
 	}
 	c, ok := s.Installed()
@@ -407,10 +416,10 @@ func TestTunnelMTU(t *testing.T) {
 	if got := TunnelMTU(netip.Addr{}, true); got != fallbackMTU {
 		t.Errorf("no peer: %d", got)
 	}
-	if got := TunnelMTU(netip.MustParseAddr("127.0.0.1"), false); got != 1500-espOverhead {
+	if got := TunnelMTU(netip.MustParseAddr("127.0.0.1"), false); got != pathMTU-espOverhead {
 		t.Errorf("loopback: %d", got)
 	}
-	if got := TunnelMTU(netip.MustParseAddr("::1"), true); got != 1500-espOverhead6 && got != fallbackMTU {
+	if got := TunnelMTU(netip.MustParseAddr("::1"), true); got != max(pathMTU-espOverhead6, minMTU6) && got != fallbackMTU {
 		t.Errorf("IPv6 loopback: %d", got)
 	}
 }

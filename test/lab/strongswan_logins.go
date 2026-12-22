@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The IK3 variants of the IKEv2 responder (#94, DESIGN.md §4.6.7): one
@@ -44,6 +46,9 @@ type IKEVariant struct {
 	// NoEAPIdentity: the gateway sends no EAP identity request, so its
 	// certificate and the MSCHAPv2 challenge come in one message.
 	NoEAPIdentity bool
+	// ReauthTime: the gateway limits how long a login is good for
+	// (AUTH_LIFETIME) and ends the tunnel 10 s after that. "" for no limit.
+	ReauthTime string
 }
 
 // IKELogin is what a client needs for a variant. The files are in Dir:
@@ -159,6 +164,11 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 		default:
 			conn.Set("pools", []string{pool4, pool6})
 		}
+		if v.ReauthTime != "" {
+			for _, kv := range [][2]string{{"reauth_time", v.ReauthTime}, {"over_time", "10s"}, {"rand_time", "0s"}} {
+				conn.Set(kv[0], kv[1])
+			}
+		}
 		if err := c.call("load-conn", v.Name, conn); err != nil {
 			return nil, err
 		}
@@ -179,4 +189,35 @@ func (s *Server) RelayIKE6() error {
 		s.relay = append(s.relay, f)
 	}
 	return nil
+}
+
+// DropIKE ends a variant's tunnels at the responder without a word to the
+// client, if the relay is stopped: a gateway that was restarted.
+func (s *Server) DropIKE(variant string) error {
+	c := s.Responder
+	// "failed" only means that the client did not answer the DELETE in time.
+	c.call("terminate", "ike", variant, "force", "yes", "timeout", "500")
+	m, err := Msg("ike", variant)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		n := 0
+		for _, e := range c.sess.CallStreaming(ctx, "list-sas", "list-sa", m) {
+			if err = e; e != nil {
+				break
+			}
+			n++
+		}
+		cancel()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("%s: the tunnel of %s is still there", s.Name, variant)
 }

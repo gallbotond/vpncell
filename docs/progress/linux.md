@@ -5,6 +5,13 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK4 (#95, IKEv2 robustness and the real internet path) done (2026-12-22),
+package 0.9.68** (see "#95 IK4" in "New backends: IKEv2"). IKEv2 profiles
+survive network changes, resumes, dead gateways, NATs that lose their
+mapping, restarts of the daemon and of charon, and a flush of the kernel's
+IPsec entries. Tested over the internet with plain ESP against strongSwan on
+`free-vm`. Next: IK5 (#96), IK6 (#97) and OC9 (#90).
+
 **IK3 (#94, IKEv2 logins and full configuration) done (2026-12-22), package
 0.9.64** (PR #164; see "#94 IK3" in "New backends: IKEv2"). Pre-shared key,
 EAP-MSCHAPv2 and EAP-TLS logins, IPv6 inside and outside the tunnel, split
@@ -801,6 +808,7 @@ passed before each run. Tests run against the installed package
 |---|---|---|---|
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
 | #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
+| #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | [#167](https://github.com/gallbotond/vpncell/pull/167) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -927,6 +935,46 @@ passed before each run. Tests run against the installed package
   tests were run again, all pass.
 - Not tested: gateways other than strongSwan (IK5), the real internet path
   (IK4).
+
+### #95 IK4 (package 0.9.68)
+
+- **Only the daemon reconnects** (`dpd_action = clear` for every login), so
+  status has a reason and the backoff applies.
+- **After a network change or a resume** the daemon checks each connected
+  IKEv2 profile (`internal/backend/ikev2/path.go`) and drops a tunnel whose
+  gateway does not answer or whose ESP SAs use an address that is gone. The
+  second case is new knowledge: with a password login and a gateway without
+  MOBIKE, charon keeps an IKE_SA that works and a tunnel that carries
+  nothing, for good.
+- **A waiting retry starts at once** after a network change (all backends).
+- **Dead gateway:** given up after at most 80 s (`retransmit_tries = 3`);
+  strongSwan's default takes about 3 min.
+- **Flushed kernel entries** are noticed (charon does not); back in 4 s.
+- **`over_time = 90s`:** with charon's default and a gateway that limits
+  logins to less than 24 min, charon logged in again without a pause.
+- **Tunnel MTU:** at most 1420 is assumed for the path. With the host's 1500
+  the first connections to `free-vm` (path 1460) hung.
+- **A system strongSwan** works next to vpncell's charon, but adds `ip rule
+  220` for the whole host. The refusal stays.
+- Reauthentication loses about 50 ms of the gateway's packets (the
+  `receive_delay` of IK3).
+- **Tests:** `TestRobustness` (`test/ikspike`, 14 cases in namespaces,
+  where the host's address can change), `TestIKEv2Robust` (11 cases during
+  traffic), `TestVMIKEv2` and `TestVMIKEv2Overlap` (plain ESP over IPv6,
+  exit addresses, DNS, rekeys, restarts, leaks, fail closed). New on the VM:
+  a strongSwan container and a GCP firewall rule (README "Test VM changes"
+  8 and 9).
+- **Results (2026-12-22):** full suite on 0.9.67: 111 tests pass, 6 skip
+  (WSL and package tests), 1 fails: `TestIKEv2Robust/reauthentication`
+  expected that no request at all fails; it now measures the gap (50 ms).
+  0.9.68 differs only in the tunnel MTU. On it the IKEv2, strongSwan lab
+  and VM tests and part of the shared scenarios ran again (43 tests): all
+  pass, the VM tests also without a learned path MTU. In that run
+  `TestVMFailClosedAndDNS` first counted the last TCP packets of the
+  OpenConnect test before it as a leak; alone it passes.
+- Not tested: a real suspend and a real Wi-Fi change on this host (the check
+  that runs then is tested; the host's addresses never change for a test),
+  gateways other than strongSwan (IK5).
 
 ## Fixes (2026-12-06)
 

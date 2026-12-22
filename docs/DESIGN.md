@@ -909,7 +909,7 @@ after validation. What the protocols change, and how each case is handled:
   decodes the bytes; the pinned scripts are not edited. README states all of
   this.
 
-### 4.6 IPsec IKEv2 (design for #60 and #91; IK2 and IK3 built)
+### 4.6 IPsec IKEv2 (design for #60 and #91; IK2, IK3 and IK4 built)
 
 Status: **approved** by the user on 2026-11-29 (IK0, #91), including
 the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
@@ -957,10 +957,10 @@ after: unchanged). Two profile namespaces connect at the same time.
 | CA pin | the client loads no global CA: each connection carries its CA in `remote.cacerts` and its certificate in `local.certs`, inline over vici. A third connection that pins another CA is refused by the same charon (`constraint check failed: peer not authenticated by CA 'CN=vcspike other CA'`), although the gateway's CA is in charon's memory from the other two; the responder drops its half again. |
 | `xfrm_acq_expires` | the real host's value is part of the compared host state: unchanged. |
 
-Not covered by the spike: NAT-T through a NAT, MOBIKE and host network
-changes, DPD timeouts (IK4); PSK and EAP (IK3); libreswan and Windows
-(IK5); a vpncell charon next to a system strongSwan in the **same**
-namespace (4.6.5).
+Added later: PSK and EAP (IK3, `TestLogins`, 4.6.7); NAT-T through a NAT,
+MOBIKE and host network changes, a dead gateway, and a vpncell charon next
+to a system strongSwan in the **same** namespace (IK4, `TestRobustness`,
+4.6.5 and 4.6.6). Not covered: libreswan and Windows (IK5).
 
 #### 4.6.2 Shape
 
@@ -989,8 +989,8 @@ vpncelld ── vici (/run/vpncell/charon.vici) ──▶ vpncell-charon.service
   `vips = 0.0.0.0[, ::]`, `local`/`remote` auth from the profile,
   `children.vpncell-<profile>`: `remote_ts` (default `0.0.0.0/0, ::/0`),
   `if_id_in`/`if_id_out`, `updown = "/usr/sbin/vpncelld ik-hook
-  <profile>"`, `start_action = none`, `dpd_action = restart`,
-  `close_action = none`. Then `initiate`.
+  <profile>"`, `start_action = none`, `dpd_action = clear`,
+  `close_action = none`, `over_time = 90s` (IK4, 4.6.6). Then `initiate`.
 - **Credentials** go to charon over vici, read by the daemon from the
   root-only files under `secrets/<name>/`. charon never reads key files
   itself, and nothing is written for it.
@@ -1014,7 +1014,7 @@ vpncelld ── vici (/run/vpncell/charon.vici) ──▶ vpncell-charon.service
   `PLUTO_IF_ID_OUT` against the profile.
   - `up-client`/`up-client-v6`: addresses `PLUTO_MY_SOURCEIP4_n/32` and
     `PLUTO_MY_SOURCEIP6_n/128` on `vpnik<N>` inside the namespace, MTU (the
-    path MTU minus ESP overhead; IK2 measures it, 1400 in the spike), link
+    path MTU, taken as 1420 at most, minus ESP overhead, 4.6.6), link
     up, the profile's `routing.routes`. Then `pushed.json` (DNS from
     `PLUTO_DNS4_n`/`PLUTO_DNS6_n`; the remote selectors as reported
     routes, #15) and the DNS files.
@@ -1047,6 +1047,7 @@ charon {
   receive_delay = 50        # ms, IKE_AUTH responses only (IK3, 4.6.7)
   receive_delay_type = 35
   receive_delay_request = no
+  retransmit_tries = 3      # a dead gateway is given up after 47 s (IK4, 4.6.6)
   install_routes = no       # no routes in the host namespace
   install_virtual_ip = no   # no virtual IPs in the host namespace
   routing_table = 0         # no "ip rule … lookup 220" (needed, verified)
@@ -1120,8 +1121,9 @@ UMask=0077
 - **No system strongSwan:** the daemon refuses to bring up an IKEv2
   profile while `strongswan.service`, `strongswan-starter.service` or
   `ipsec.service` is active, with an error that names the unit and says
-  to stop and mask it. Coexistence with a system strongSwan is IK4's
-  question (4.6.5).
+  to stop and mask it. IK4 showed that both can work side by side, but
+  not without a system-wide `ip rule` from the other one (4.6.5), so the
+  refusal stays.
 - **AppArmor:** the `charon-systemd` profile attaches by path, so it
   confines vpncell's charon too. Today it is in complain mode. So that an
   enforcing profile does not break vpncell later, vpncell adds rules for
@@ -1180,13 +1182,20 @@ But they are host state:
   `if_id` is in vpncell's range (netlink, filtered by `if_id`; never a
   flush), then initiates again.
 - They share the kernel's tables with any other IPsec software on the
-  host. A system strongSwan or libreswan in the same namespace was **not**
-  tested. Risks to test: anything that flushes all XFRM state (`ip xfrm
-  state flush`, another IPsec daemon's start-up) ends vpncell's tunnels
-  (vpncell then sees the CHILD_SA go down and initiates again); two
-  charons allocate `reqid`s independently. IK4 tests coexistence with a
-  system strongSwan in a test namespace. Until then the daemon refuses
-  IKEv2 while a system strongSwan unit is active (4.6.4).
+  host. **Tested in IK4** (`TestRobustness`, in a test namespace) with a
+  strongSwan that has Ubuntu's defaults (routes, ports 500/4500): both
+  tunnels work side by side, and starting and stopping the other charon
+  leaves vpncell's entries alone. Two limits: it adds `ip rule … lookup
+  220` for the whole host while it runs, and with the *same* identity at
+  the same gateway the second login replaces the first
+  (`INITIAL_CONTACT`). The daemon therefore still refuses IKEv2 while a
+  system strongSwan unit is active (4.6.4). libreswan was not tested.
+- If something flushes all XFRM state (`ip xfrm state flush`), charon does
+  **not** notice: IKE goes on, and the CHILD_SA counts as `INSTALLED`. (The
+  first version of this section expected the CHILD_SA to go down.) So the
+  daemon compares charon's view with the kernel's: a tunnel whose entries
+  (SAs or policies with the profile's `if_id`) are gone is brought up
+  again. The profile stays fail closed meanwhile.
 - One more host write, not XFRM state: charon's `kernel-netlink` plugin
   writes `/proc/sys/net/core/xfrm_acq_expires` (per network namespace;
   165 by default, the kernel's is 30) when it starts; the AppArmor
@@ -1212,8 +1221,7 @@ Options:
 - **State** from vici: `list-sas` on demand and the `ike-updown` /
   `child-updown` events over a vici subscription: `up` when the CHILD_SA is
   `INSTALLED` and the hook configured the interface; `connecting` while
-  the IKE_SA is `CONNECTING` or after `down-client` with
-  `dpd_action = restart`; `failed: <reason>` from charon's log lines for
+  the IKE_SA is `CONNECTING`; `failed: <reason>` from charon's log lines for
   the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
   `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
   `no-selectors`, `no-address`, `password-withheld`, `identity-conflict`,
@@ -1253,9 +1261,45 @@ Options:
   start. The watcher now ignores IPv6 link-local addresses and `fe80::/64`
   routes, which say nothing about how the host reaches a gateway
   (`isLinkLocal6`).
-- **Host network change or resume:** MOBIKE (on by default) moves the
-  IKE_SA to the new address; without MOBIKE support at the gateway, the
-  daemon initiates again. IK4 verifies both.
+- **Host network change or resume** (IK4, measured with `TestRobustness`):
+  - MOBIKE (on by default) moves the tunnel to the new address in under a
+    second, also after some time without any address, and needs no login.
+  - Without MOBIKE at the gateway, charon logs in again (about 1 s). With
+    a password it cannot (4.6.7), and then it gets stuck: the IKE_SA
+    works from the new address, so DPD is content, but the ESP SAs keep
+    the old address and no traffic flows, for good.
+  - So after a network change or a resume the daemon checks each
+    connected profile (`checkPath`): it makes charon send a request (an
+    IKE_SA rekey, the only one vici offers; it needs no login) and waits
+    up to 13 s for any answer. No answer, or ESP SAs with an address that
+    the host no longer has after 5 s: it terminates that IKE_SA and the
+    supervisor brings the profile up. Without a route to the gateway it
+    does nothing: charon keeps the tunnel until the network is back.
+  - A profile that waits for its next attempt (backoff up to 2 min) tries
+    at once after a network change. This holds for every backend.
+- **Dead gateway** (IK4): DPD asks after 30 s without traffic from the
+  gateway, and `retransmit_tries = 3` gives up after 47 s (strongSwan's
+  default: 165 s), so a dead gateway is noticed within 80 s.
+  `dpd_action = clear` for every login: charon drops the IKE_SA and the
+  daemon connects again, with a reason and its backoff. `restart` would
+  try exactly once more, silently.
+- **MTU** (IK4): the host knows only its own link's MTU (1500) until a router
+  on the way complains, and full-size packets *from* the gateway may be lost
+  without anyone telling the client. On the path to `free-vm` (1460) the
+  first connections hung. So the hook assumes 1420 at most for the path, or
+  less if the host already learned less.
+- **NAT** (IK4): ESP in UDP. When the NAT forgets its mapping and gives
+  new ports, traffic is back in about 4 s with the same IKE_SA.
+- **Reauthentication** (RFC 4478, the gateway limits the lifetime of a
+  login): charon logs in again before the end, make-before-break, maybe
+  with another virtual IP (the hook replaces the address). The gateway's
+  packets of about 50 ms are lost: it switches to the new SAs when it
+  answers, and charon takes that answer only after `receive_delay`
+  (measured: 5 of 1250 pings, one every 10 ms). With a password
+  it cannot; the tunnel lives until the gateway ends it, then the daemon
+  logs in. `over_time = 90s` is how long before the end charon starts.
+  With the default (10% of `rekey_time`, 24 min) and a lifetime below that,
+  charon logs in again without a pause (27 logins in 2 s in the spike).
 - **First start after boot / uninstall** (§13): delete `vpnik*` links in
   the host namespace and XFRM entries in vpncell's `if_id` range; stop
   `vpncell-charon.service`.
@@ -1291,11 +1335,10 @@ built in IK3, with charon 6.0.4 (`test/ikspike`, `TestLogins`):
   both in one go and offers no hook in between, so the password can never
   be there in time. vpncell does not connect to such a gateway and says why
   (`password-withheld`).
-- **Because the password is not in charon while the profile is up**, such a
-  connection uses `dpd_action = clear`: charon drops a dead IKE_SA and the
-  daemon logs in again. A gateway that asks for reauthentication
-  (RFC 4478) also causes a short reconnect. The other logins keep
-  `restart`.
+- **Because the password is not in charon while the profile is up**, charon
+  cannot log in again by itself: only the daemon does (dead gateway,
+  network change without MOBIKE, reauthentication; 4.6.6). Since IK4
+  `dpd_action = clear` holds for every login.
 - **A refused password is final** until the next `vpncell up`, as for
   OpenConnect (§4.5.3), so that no account is locked. Every other failure
   is retried with backoff.
@@ -1363,7 +1406,8 @@ in charon's and the daemon's memory only (IK6, after OC5).
    loopback to the strongSwan lab responder, like ocserv's forwarder in
    OC1. The relay changes the source address, so charon detects NAT and
    uses ESP in UDP; the IK2 test asserts `encap espinudp` on the SAs.
-   Raw ESP is covered later by the `free-vm` tests in IK4. As built
+   Raw ESP is covered by the `free-vm` tests (IK4): the strongSwan there
+   has a public IPv6 address of its own, without NAT. As built
    (IK2): the relay listens on UDP 500 and 4500 of `127.0.99.<index>` (one
    address per responder, like the ocserv gateways) and sends from the
    responder's "host side" namespace.

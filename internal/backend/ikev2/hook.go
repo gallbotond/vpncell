@@ -30,7 +30,7 @@ const (
 	espOverhead6 = espOverhead + 20
 	// fallbackMTU is used when the path to the gateway cannot be measured
 	// (the spike used 1400).
-	fallbackMTU = 1400
+	fallbackMTU = pathMTU - espOverhead6
 	minMTU      = 576
 	// minMTU6 is the least an interface needs to carry IPv6.
 	minMTU6 = 1280
@@ -277,8 +277,15 @@ func hookFail(name string, err error) int {
 	return 1
 }
 
+// pathMTU is the most that TunnelMTU assumes for the path to a gateway. The
+// host only knows its own link (1500) until a router complains, and the
+// gateway's side has the same problem with what it sends back: on a path with
+// 1460 (Google Cloud), full-size replies were lost and connections hung (IK4,
+// TestVMIKEv2). 1420 fits PPPoE, DS-Lite, cloud networks and most mobile ones.
+const pathMTU = 1420
+
 // TunnelMTU is the inner MTU for a tunnel to peer: the MTU of the host's
-// route to it minus the ESP overhead, within [minMTU, 1500 - overhead] (at
+// route to it minus the ESP overhead, within [minMTU, pathMTU - overhead] (at
 // least minMTU6 when the tunnel carries IPv6); fallbackMTU if the route
 // cannot be found. (Loopback gets the largest.)
 func TunnelMTU(peer netip.Addr, ipv6 bool) int {
@@ -306,7 +313,7 @@ func TunnelMTU(peer netip.Addr, ipv6 bool) int {
 	if ipv6 {
 		least = minMTU6
 	}
-	return min(max(mtu-overhead, least), 1500-overhead)
+	return min(max(mtu-overhead, least), pathMTU-overhead)
 }
 
 func configure(name, ifn string, e *HookEnv, deps HookDeps) error {

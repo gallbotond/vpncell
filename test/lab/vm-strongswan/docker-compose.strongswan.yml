@@ -1,0 +1,37 @@
+# Added next to /opt/vpn-lab/docker-compose.yml for vpncell's IK4 tests
+# (used as `docker compose -f docker-compose.yml -f docker-compose.strongswan.yml`;
+# the existing file is not edited). The setup script fills in @SUBNET@ and
+# @ADDR@: a part of the /96 that GCP routes to the VM.
+#
+# The container has a public IPv6 address of its own, without NAT: only
+# then does IKEv2 use plain ESP (IP protocol 50), which a published port
+# cannot carry. "nat-unprotected" without masquerading: Docker filters
+# nothing on this network; the GCP firewall decides what gets in.
+services:
+  strongswan:
+    image: vpncell-lab-strongswan:1 # built on the test host by the setup script
+    pull_policy: never
+    container_name: strongswan
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: 1
+      net.ipv6.conf.all.disable_ipv6: 0
+      net.ipv6.conf.all.forwarding: 1
+    networks:
+      ik6: { ipv6_address: "@ADDR@" }
+      ik4: {}
+    volumes:
+      - ./strongswan/swanctl:/etc/swanctl:ro
+    mem_limit: 64m
+    restart: unless-stopped
+networks:
+  ik6:
+    enable_ipv4: false
+    enable_ipv6: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv6: nat-unprotected
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.driver.mtu: "1460"
+    ipam: { config: [{ subnet: "@SUBNET@" }] }
+  ik4:
+    ipam: { config: [{ subnet: 172.30.5.0/24 }] }
