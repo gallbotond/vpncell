@@ -6,7 +6,7 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 ## Current step
 
 **IK3 (#94, IKEv2 logins and full configuration) done (2026-12-22), package
-0.9.63** (PR #164; see "#94 IK3" in "New backends: IKEv2"). Pre-shared key,
+0.9.64** (PR #164; see "#94 IK3" in "New backends: IKEv2"). Pre-shared key,
 EAP-MSCHAPv2 and EAP-TLS logins, IPv6 inside and outside the tunnel, split
 routes, `dns_search`, failure reasons. The password goes to charon only
 after the gateway's certificate was verified; a gateway that does not allow
@@ -799,7 +799,7 @@ passed before each run. Tests run against the installed package
 | Issue / PR | Branch | PR | State |
 |---|---|---|---|
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
-| #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.63 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | open |
+| #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -886,7 +886,7 @@ passed before each run. Tests run against the installed package
   (no NAT), MOBIKE, rekey overlap, DPD timing, NAT through a lab NAT (IK4),
   PSK/EAP, IPv6, split routes (IK3).
 
-### #94 IK3 (package 0.9.63)
+### #94 IK3 (package 0.9.64)
 
 - **Logins:** `auth = "psk"`, `"eap-mschapv2"` (password file) and
   `"eap-tls"` next to `"pubkey"`. Each takes exactly its own keys; others
@@ -918,7 +918,14 @@ passed before each run. Tests run against the installed package
   variants: traffic over IPv4 and IPv6, DNS, routes, host state, leaks,
   secrets not in the journal), `TestIKEv2Reasons` (6),
   `TestIKEv2PasswordSafety`; unit and fuzz tests.
-- @RESULT@
+- **Results (2026-12-22):** full suite on 0.9.63 (with #158): 109 tests
+  pass, 6 skip (WSL and package tests), none fail. After it, two small
+  fixes: a restarted daemon unloads a password that a daemon left in charon
+  when it died during a login, and a clearer error when charon does not
+  load a plugin. 0.9.64 has both; on it only the IKEv2 and strongSwan lab
+  tests were run again, all pass.
+- Not tested: gateways other than strongSwan (IK5), the real internet path
+  (IK4).
 
 ## Fixes (2026-12-06)
 
