@@ -22,6 +22,10 @@ import {
   onDaemonUp,
   onDaemonDown,
   markUp,
+  LoginView,
+  loginFromStatus,
+  loginReasonFromEvent,
+  loginCommandFor,
 } from "./decide.js";
 import { badgeFor, blockedReason } from "./view.js";
 
@@ -106,7 +110,15 @@ function onNative(msg: any): void {
       firstContact();
       break;
     case "profile_changed":
-      if (ev.profile && st.profiles[ev.profile] && ev.state) st.profiles[ev.profile].state = ev.state;
+      if (ev.profile && st.profiles[ev.profile] && ev.state) {
+        const p = st.profiles[ev.profile];
+        p.state = ev.state;
+        // login-needed: keep the event's reason (status has none) until the
+        // refresh below brings the command.
+        const reason = loginReasonFromEvent(ev);
+        const command = p.login?.command ?? loginCommandFor(ev.profile);
+        p.login = ev.state === "login-needed" && command ? { command, reason } : undefined;
+      }
       scheduleRefresh(200);
       break;
     case "credentials_changed":
@@ -176,7 +188,10 @@ function problems(): Map<string, string> {
   return out;
 }
 
-const describe = blockedReason;
+// Why a mapped profile is blocked; a login-needed one names its command.
+function describe(reason: string, profile?: string): string {
+  return blockedReason(reason, profile ? st.profiles[profile]?.login?.command : undefined);
+}
 
 // The toolbar badge is per tab (issue #37): it shows the tunnel state of
 // the tab's own container (badgeFor). The default title lists blocked
@@ -214,7 +229,7 @@ browser.tabs.onCreated.addListener((tab) => setTabBadge(tab));
 
 function updateBadge(): void {
   const p = problems();
-  const lines = [...p].map(([prof, why]) => `${prof}: ${describe(why)}`);
+  const lines = [...p].map(([prof, why]) => `${prof}: ${describe(why, prof)}`);
   defaultTitle = lines.length ? `${PRODUCT}: blocked\n${lines.join("\n")}` : PRODUCT;
   browser.browserAction.setTitle({ title: defaultTitle }).catch(() => {});
   scheduleTabBadges();
@@ -225,7 +240,7 @@ function updateBadge(): void {
       .create(`vpncell-${prof}`, {
         type: "basic",
         title: `${PRODUCT}: ${prof} blocked`,
-        message: `Tabs in containers mapped to "${prof}" cannot connect: ${describe(why)}. They never fall back to a direct connection.`,
+        message: `Tabs in containers mapped to "${prof}" cannot connect: ${describe(why, prof)}. They never fall back to a direct connection.`,
       })
       .catch(() => {});
   }
@@ -347,10 +362,12 @@ browser.runtime.onMessage.addListener(async (msg: any, sender) => {
       try {
         containers = await browser.contextualIdentities.query({});
       } catch {}
-      const profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView }> = {};
-      for (const [n, p] of Object.entries(st.profiles)) profiles[n] = { state: p.state, autostart: p.autostart, exitIP: p.exitIP, problem: p.problem, reach: p.reach };
+      const profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView; login?: LoginView }> = {};
+      for (const [n, p] of Object.entries(st.profiles)) profiles[n] = { state: p.state, autostart: p.autostart, exitIP: p.exitIP, problem: p.problem, reach: p.reach, login: p.login };
       const prob: Record<string, string> = {};
-      for (const [k, v] of problems()) prob[k] = describe(v);
+      // login-needed is shown by the profile's login box, not as a block; any
+      // other reason the container is blocked for still shows.
+      for (const [k, v] of problems()) if (v !== "login-needed") prob[k] = describe(v, k);
       return {
         containers: containers.map((c) => ({ id: c.cookieStoreId, name: c.name, color: c.colorCode, icon: c.icon, iconUrl: c.iconUrl })),
         mapping: st.mapping,

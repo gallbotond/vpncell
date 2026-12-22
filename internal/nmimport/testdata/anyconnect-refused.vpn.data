@@ -1,0 +1,1 @@
+vpn.data:                               authtype = password, csd_wrapper = /opt/example/csd-wrapper.sh, enable_csd_trojan = yes, gateway = vpn.example.com, proxy = proxy.example.com:3128, stoken_source = totp, stoken_string = AAAA, mcacert = /home/user/machine.pem, mcakey = /home/user/machine.key, frobnicate = 1

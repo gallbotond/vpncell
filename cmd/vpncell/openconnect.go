@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/importer"
+	"github.com/gallbotond/vpncell/internal/nmimport"
 	"github.com/gallbotond/vpncell/internal/profile"
 	"golang.org/x/term"
 )
@@ -34,6 +36,12 @@ type ocFlags struct {
 	login        string
 	noDTLS       bool
 	reconnect    int
+
+	// import --from-nm: cert and key are paths from the NetworkManager
+	// connection, not from the command line, so they are read as nmReaders
+	// (readNMFile, issue #134).
+	nmCert, nmKey bool
+	nmReaders     []string
 }
 
 func addOCFlags(fs *flag.FlagSet) *ocFlags {
@@ -58,11 +66,43 @@ func (o *ocFlags) used() bool {
 		o.loginUser != "" || o.passwordFile != "" || o.login != "" || o.noDTLS || o.reconnect != 0 || o.cert != "" || o.key != ""
 }
 
+// withNM fills the options from a NetworkManager-openconnect connection
+// (`import --from-nm`, DESIGN.md §10.2). What the user gave on the command
+// line wins, so a different login method, user, group or pin can be chosen.
+// The certificate and key are paths NetworkManager keeps them at.
+func (o ocFlags) withNM(nm *nmimport.OpenConnect) ocFlags {
+	o.url = nm.URL
+	if o.protocol == "" {
+		o.protocol = nm.Protocol
+	}
+	if o.usergroup == "" {
+		o.usergroup = nm.Usergroup
+	}
+	if o.loginUser == "" {
+		o.loginUser = nm.User
+	}
+	// A password file with the NetworkManager certificate means both
+	// (login chosen by the importer); otherwise NetworkManager's choice.
+	if o.login == "" && o.passwordFile == "" {
+		o.login = nm.Login
+	}
+	// interactive and sso store no certificate: NetworkManager's is not
+	// taken (and a --cert given with them is the importer's to refuse).
+	if o.login != "interactive" && o.login != "sso" && o.cert == "" {
+		o.cert, o.nmCert = nm.Cert, true
+		if o.key == "" {
+			o.key, o.nmKey = nm.Key, true
+		}
+	}
+	o.noDTLS = o.noDTLS || nm.NoDTLS
+	return o
+}
+
 func (o *ocFlags) build(name string) (*control.ImportRequest, error) {
 	in := &control.OpenConnectImport{URL: o.url, Protocol: o.protocol, ServerCert: o.servercert, AllowHosts: o.allowHosts,
 		Usergroup: o.usergroup, User: o.loginUser, Login: o.login, NoDTLS: o.noDTLS, ReconnectTimeout: o.reconnect}
 	if err := profile.CheckGatewayURL(o.url); err != nil {
-		return nil, fmt.Errorf("--openconnect: %w", err)
+		return nil, fmt.Errorf("gateway URL: %w", err)
 	}
 	if o.passwordFile != "" {
 		pw, err := readLimited(o.passwordFile)
@@ -72,19 +112,33 @@ func (o *ocFlags) build(name string) (*control.ImportRequest, error) {
 		in.Password, in.HasPassword = pw, true
 	}
 	for _, f := range []struct {
-		path string
-		dst  *[]byte
-	}{{o.cert, &in.Cert}, {o.key, &in.Key}} {
+		path   string
+		fromNM bool
+		dst    *[]byte
+	}{{o.cert, o.nmCert, &in.Cert}, {o.key, o.nmKey, &in.Key}} {
 		if f.path == "" {
 			continue
 		}
-		b, err := readLimited(f.path)
+		read := readLimited // the administrator typed the path
+		if f.fromNM {
+			read = func(p string) (string, error) { return readNMFile(p, o.nmReaders) }
+		}
+		b, err := read(f.path)
 		if err != nil {
 			return nil, err
 		}
 		*f.dst = []byte(b)
 	}
 	if len(in.ServerCert) == 0 {
+		// Check everything else first, so a refusal (an unsupported protocol,
+		// a bad option) comes before the connection and the question. The
+		// pin here is a placeholder of the right form.
+		dry := importer.OCInput{URL: in.URL, Protocol: in.Protocol, ServerCert: []string{"pin-sha256:" + strings.Repeat("A", 43) + "="},
+			AllowHosts: in.AllowHosts, Usergroup: in.Usergroup, User: in.User, Login: in.Login, Password: in.Password,
+			HasPasswordFile: in.HasPassword, Cert: in.Cert, Key: in.Key, NoDTLS: in.NoDTLS, ReconnectTimeout: in.ReconnectTimeout}
+		if _, _, err := importer.ParseOpenConnect(dry); err != nil {
+			return nil, err
+		}
 		pin, err := trustOnFirstUse(o.url)
 		if err != nil {
 			return nil, err

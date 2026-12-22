@@ -467,11 +467,19 @@ func TestWindowsRemoveAlsoRemovesKeepAlive(t *testing.T) {
 	if err := s.Setup(false, KeepAliveAdd); err != nil {
 		t.Fatal(err)
 	}
+	// The running keep-alive writes its log next to the relay (found on
+	// lab-win11 in W10: the directory was left and Remove failed).
+	if err := os.WriteFile(filepath.Join(profileDir(f), "keep-alive.log"), []byte("keep-alive: holding\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Remove(); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.reg) != 0 || f.running != 0 {
 		t.Errorf("left behind: %v, %d running", f.reg, f.running)
+	}
+	if _, err := os.Stat(profileDir(f)); err == nil {
+		t.Errorf("%s left behind", profileDir(f))
 	}
 }
 

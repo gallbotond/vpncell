@@ -260,7 +260,11 @@ import reads a file only with the rights of whoever chose its path:
   without a password (polkit rule for `settings.modify.system`), so it
   may not be the administrator's. Its files are read as the user who
   runs `sudo vpncell import` (`SUDO_USER`): the administrator vouches
-  only for files they can read. From a root shell (no `SUDO_USER`) they
-  are read as root.
+  only for files they can read. Without `SUDO_USER` (`sudo env -u
+  SUDO_USER vpncell import …`, or a root login; `sudo -i` keeps the
+  variable) they are read as root.
+- Both rules hold for OpenVPN files and for the OpenConnect client
+  certificate and key. A path inside `/etc/vpncell` is refused for
+  OpenConnect in every case.
 - **`--auth-file`, `--password-file` and the other paths on the command
   line** are read as root: the administrator typed them.
