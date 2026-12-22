@@ -88,7 +88,7 @@ var profiles = []struct {
 // systemd-resolved over D-Bus, even from a test namespace), no bypass-lan,
 // connmark, farp, dhcp. The responder's pools come over vici, so it needs
 // no attr plugin either.
-const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown"
+const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
 
 // Go's main thread never runs inNS: package lab's init locks it to the
 // main goroutine.

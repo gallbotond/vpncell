@@ -494,8 +494,8 @@ func TestIKEv2Skeleton(t *testing.T) {
 		inProfile(t, userAllowed, p, "curl", "-sS", "-m", "5", "http://web.lab.test/"+mk)
 	})
 	t.Run("ipv4 only", func(t *testing.T) {
-		// This responder has no IPv6 pool and IK2 asks for no IPv6
-		// address: no IPv6 route, IPv6 fails at once (DECISIONS.md).
+		// This responder has no IPv6 pool, although the profile asks for
+		// an IPv6 address: no IPv6 route, IPv6 fails at once (DECISIONS.md).
 		if out, _ := netnsExec(p, "ip", "-6", "route", "show", "default"); strings.TrimSpace(out) != "" {
 			t.Errorf("IPv6 default route in an IPv4-only profile: %q", out)
 		}
@@ -812,8 +812,8 @@ func TestIKEv2WrongCA(t *testing.T) {
 		t.Fatalf("up with the wrong CA succeeded: %v", r)
 	}
 	st := statusOf(t, bad)
-	if st.Reason != "auth-failure" {
-		t.Errorf("reason %q, want auth-failure (%+v)", st.Reason, st)
+	if st.Reason != "server-cert" {
+		t.Errorf("reason %q, want server-cert (%+v)", st.Reason, st)
 	}
 	if st.State == "up" || len(st.Addresses) > 0 {
 		t.Errorf("state %q, addresses %v", st.State, st.Addresses)

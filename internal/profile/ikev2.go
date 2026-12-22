@@ -19,18 +19,23 @@ type IKEv2 struct {
 	CA       string `toml:"ca"`
 	Cert     string `toml:"cert"`
 	Key      string `toml:"key"`
+	// PSKFile holds the pre-shared key (auth = psk), PasswordFile the
+	// password of EAPIdentity (auth = eap-mschapv2): the first line.
+	PSKFile      string `toml:"psk_file"`
+	EAPIdentity  string `toml:"eap_identity"`
+	PasswordFile string `toml:"password_file"`
 	// RemoteTS are the traffic selectors vpncell asks for (what goes into
-	// the tunnel); default 0.0.0.0/0.
+	// the tunnel); default 0.0.0.0/0, and ::/0 with ipv6.
 	RemoteTS []string `toml:"remote_ts"`
-	// IPv6 asks for an IPv6 virtual IP too (IK3; true is refused now).
+	// IPv6 asks for an IPv6 virtual IP too (default: no, so that profiles
+	// written before it existed keep their meaning; the import writes it).
 	IPv6         *bool    `toml:"ipv6"`
 	IKEProposals []string `toml:"ike_proposals"`
 	ESPProposals []string `toml:"esp_proposals"`
 	MOBIKE       *bool    `toml:"mobike"`
 }
 
-// IKEv2 authentication methods. IK2 implements pubkey; the others come with
-// IK3 (DESIGN.md §4.6.9).
+// IKEv2 authentication methods (DESIGN.md §4.6.7).
 const (
 	IKEAuthPubkey      = "pubkey"
 	IKEAuthPSK         = "psk"
@@ -43,10 +48,41 @@ const (
 	MaxIKETS        = 16
 )
 
-var supportedIKEAuth = map[string]bool{IKEAuthPubkey: true}
+// IKEAuths lists the supported methods, for messages.
+const IKEAuths = IKEAuthPubkey + ", " + IKEAuthPSK + ", " + IKEAuthEAPMSCHAPv2 + ", " + IKEAuthEAPTLS
 
-// DefaultRemoteTS is the selector of a full tunnel.
-var DefaultRemoteTS = []string{"0.0.0.0/0"}
+// IKEAuthKeys returns the credential keys a method uses (ok: it is
+// supported). Any other credential key is refused, so that a file never
+// says one thing and does another.
+func IKEAuthKeys(auth string) (keys []string, ok bool) {
+	keys, ok = map[string][]string{
+		IKEAuthPubkey:      {"ca", "cert", "key"},
+		IKEAuthPSK:         {"psk_file"},
+		IKEAuthEAPMSCHAPv2: {"ca", "eap_identity", "password_file"},
+		IKEAuthEAPTLS:      {"ca", "cert", "key"},
+	}[auth]
+	return keys, ok
+}
+
+// DefaultRemoteTS is the selector of a full tunnel, DefaultRemoteTS6 its
+// IPv6 half (with ipv6 = true).
+var (
+	DefaultRemoteTS  = []string{"0.0.0.0/0"}
+	DefaultRemoteTS6 = []string{"::/0"}
+)
+
+// WantIPv6 reports whether the profile asks for an IPv6 virtual IP.
+func (o *IKEv2) WantIPv6() bool { return o.IPv6 != nil && *o.IPv6 }
+
+// LocalIdentity is the identity vpncell sends: local_id, or for
+// eap-mschapv2 the user name. Empty: charon uses the certificate's subject
+// (pubkey, eap-tls) or the host's address (psk).
+func (o *IKEv2) LocalIdentity() string {
+	if o.LocalID == "" && o.Auth == IKEAuthEAPMSCHAPv2 {
+		return o.EAPIdentity
+	}
+	return o.LocalID
+}
 
 // MOBIKEEnabled reports whether MOBIKE is on (default true).
 func (o *IKEv2) MOBIKEEnabled() bool { return o.MOBIKE == nil || *o.MOBIKE }
@@ -59,11 +95,14 @@ func (o *IKEv2) RemoteIdentity() string {
 	return o.Server
 }
 
-// Selectors returns remote_ts (default 0.0.0.0/0), masked.
+// Selectors returns remote_ts (default: everything), masked.
 func (o *IKEv2) Selectors() []netip.Prefix {
 	ts := o.RemoteTS
 	if len(ts) == 0 {
 		ts = DefaultRemoteTS
+		if o.WantIPv6() {
+			ts = append(append([]string{}, ts...), DefaultRemoteTS6...)
+		}
 	}
 	out := make([]netip.Prefix, 0, len(ts))
 	for _, s := range ts {
@@ -91,28 +130,38 @@ func (o *IKEv2) validate() error {
 	if o.Auth == "" {
 		o.Auth = IKEAuthPubkey
 	}
-	if !supportedIKEAuth[o.Auth] {
-		switch o.Auth {
-		case IKEAuthPSK, IKEAuthEAPMSCHAPv2, IKEAuthEAPTLS:
-			return fmt.Errorf("auth: %q is not supported by this version (supported: %s)", o.Auth, IKEAuthPubkey)
-		}
-		return fmt.Errorf("auth: %q is not supported (supported: %s)", o.Auth, IKEAuthPubkey)
+	keys, ok := IKEAuthKeys(o.Auth)
+	if !ok {
+		return fmt.Errorf("auth: %q is not supported (supported: %s)", o.Auth, IKEAuths)
 	}
-	for _, f := range []struct{ name, path string }{{"ca", o.CA}, {"cert", o.Cert}, {"key", o.Key}} {
-		if err := checkAbsPath(f.path); err != nil {
+	need := map[string]bool{}
+	for _, k := range keys {
+		need[k] = true
+	}
+	for _, f := range []struct{ name, val string }{{"ca", o.CA}, {"cert", o.Cert}, {"key", o.Key}, {"psk_file", o.PSKFile}, {"password_file", o.PasswordFile}} {
+		if !need[f.name] {
+			if f.val != "" {
+				return fmt.Errorf("%s: not used with auth = %q", f.name, o.Auth)
+			}
+			continue
+		}
+		if err := checkAbsPath(f.val); err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
 	}
-	if o.IPv6 != nil && *o.IPv6 {
-		return fmt.Errorf("ipv6: an IPv6 virtual IP is not supported by this version")
+	if need["eap_identity"] {
+		if err := CheckEAPIdentity(o.EAPIdentity); err != nil {
+			return fmt.Errorf("eap_identity: %w", err)
+		}
+	} else if o.EAPIdentity != "" {
+		return fmt.Errorf("eap_identity: not used with auth = %q", o.Auth)
 	}
 	if len(o.RemoteTS) > MaxIKETS {
 		return fmt.Errorf("remote_ts: at most %d selectors", MaxIKETS)
 	}
 	for _, s := range o.RemoteTS {
-		pf, err := netip.ParsePrefix(s)
-		if err != nil || !pf.Addr().Is4() || pf.Addr().Zone() != "" {
-			return fmt.Errorf("remote_ts: %q is not an IPv4 prefix (IPv6 selectors are not supported by this version)", s)
+		if _, err := CheckIKESelector(s, o.WantIPv6()); err != nil {
+			return fmt.Errorf("remote_ts: %w", err)
 		}
 	}
 	for _, l := range []struct {
@@ -157,6 +206,34 @@ func CheckIKEIdentity(s string) error {
 	}
 	if !ikeIDRE.MatchString(s) || strings.Count(s, "@") > 1 {
 		return fmt.Errorf("%q: want a host name, an IP address or an e-mail address (no prefixes, no distinguished names)", s)
+	}
+	return nil
+}
+
+// CheckIKESelector checks one remote_ts entry and returns it masked. IPv6
+// ones need ipv6 = true: without an IPv6 virtual IP nothing could use them.
+func CheckIKESelector(s string, ipv6 bool) (netip.Prefix, error) {
+	pf, err := netip.ParsePrefix(s)
+	if err != nil || pf.Addr().Zone() != "" || pf.Addr().Is4In6() {
+		return netip.Prefix{}, fmt.Errorf("%q is not an address prefix (e.g. 10.0.0.0/8)", s)
+	}
+	if pf.Addr().Is6() && !ipv6 {
+		return netip.Prefix{}, fmt.Errorf("%q is IPv6: it needs ipv6 = true", s)
+	}
+	return pf.Masked(), nil
+}
+
+var eapIDRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@+\\-]{0,252}$`)
+
+// CheckEAPIdentity checks an EAP user name: like an identity, and also
+// DOMAIN\user. strongSwan would read '=', ':', '%', '#' and a leading '@'
+// as something else, so they are refused.
+func CheckEAPIdentity(s string) error {
+	if s == "" {
+		return fmt.Errorf("missing (the user name)")
+	}
+	if !eapIDRE.MatchString(s) || strings.Count(s, "@") > 1 || strings.Count(s, `\`) > 1 || strings.HasSuffix(s, `\`) {
+		return fmt.Errorf("%q: want a user name: letters, digits and . _ @ + - , or DOMAIN\\user", s)
 	}
 	return nil
 }

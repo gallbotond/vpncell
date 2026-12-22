@@ -41,6 +41,7 @@ type ikeFile struct {
 	IKEProposals []string `toml:"ike_proposals"`
 	ESPProposals []string `toml:"esp_proposals"`
 	MOBIKE       *bool    `toml:"mobike"`
+	DNSSearch    []string `toml:"dns_search"`
 }
 
 // ikeRejected are keys that are refused with a reason of their own, not
@@ -85,8 +86,13 @@ func hasPrefixIn(t string, ps []string) bool {
 	return false
 }
 
-// IKEv2Config is a checked IKEv2 import. The certificate and key are
-// stored root-only; the rest becomes the profile's [ikev2] table.
+// minPSK is the length below which a pre-shared key gets a warning: whoever
+// answers in the gateway's place can test guesses offline.
+const minPSK = 20
+
+// IKEv2Config is a checked IKEv2 import. The certificate, key and secrets
+// are stored root-only (each empty when auth does not use it); the rest
+// becomes the profile's [ikev2] table.
 type IKEv2Config struct {
 	Server, RemoteID, LocalID, Auth string
 	CA                              []byte // the CAs to pin, PEM
@@ -95,7 +101,11 @@ type IKEv2Config struct {
 	RemoteTS                        []string
 	IKEProposals, ESPProposals      []string
 	MOBIKE                          bool
-	Subject, NotAfter               string // of the client certificate
+	IPv6                            bool
+	EAPIdentity                     string
+	PSK, Password                   string   // secrets: stored root-only, never reported
+	DNSSearch                       []string // charon does not pass on pushed search domains
+	Subject, NotAfter               string   // of the client certificate
 }
 
 // IKEv2FileRefs returns the file names an import file refers to, as
@@ -150,11 +160,6 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 	if len(unknown) > 0 {
 		rej = append(rej, "unknown keys: "+strings.Join(unknown, ", "))
 	}
-	for _, k := range []string{"psk_file", "eap_identity", "password_file"} {
-		if md.IsDefined(k) {
-			rej = append(rej, k+": not supported by this version (PSK and EAP logins come later)")
-		}
-	}
 	c := &IKEv2Config{Server: f.Server, RemoteID: f.RemoteID, LocalID: f.LocalID, Auth: f.Auth, MOBIKE: f.MOBIKE == nil || *f.MOBIKE}
 	if err := profile.CheckIKEServer(f.Server); err != nil {
 		rej = append(rej, "server: "+err.Error())
@@ -169,27 +174,44 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 			rej = append(rej, "local_id: "+err.Error())
 		}
 	}
-	switch f.Auth {
-	case "":
+	if c.Auth == "" {
 		c.Auth = profile.IKEAuthPubkey
-	case profile.IKEAuthPubkey:
-	case profile.IKEAuthPSK, profile.IKEAuthEAPMSCHAPv2, profile.IKEAuthEAPTLS:
-		rej = append(rej, fmt.Sprintf("auth = %q is not supported by this version (supported: %s)", f.Auth, profile.IKEAuthPubkey))
-	default:
-		rej = append(rej, fmt.Sprintf("auth = %q is not supported (supported: %s)", printable(f.Auth), profile.IKEAuthPubkey))
 	}
-	if f.IPv6 != nil && *f.IPv6 {
-		rej = append(rej, "ipv6 = true: an IPv6 virtual IP is not supported by this version (set ipv6 = false or leave it out)")
+	keys, okAuth := profile.IKEAuthKeys(c.Auth)
+	if !okAuth {
+		rej = append(rej, fmt.Sprintf("auth = %q is not supported (supported: %s)", printable(f.Auth), profile.IKEAuths))
 	}
-	if f.IPv6 == nil {
-		rep.Warnings = append(rep.Warnings, "no IPv6 virtual IP is requested (IPv6 inside the tunnel is not supported by this version); IPv6 fails closed in the profile")
+	need := map[string]bool{}
+	for _, k := range keys {
+		need[k] = true
+	}
+	for _, k := range []string{"ca", "cert", "key", "psk_file", "eap_identity", "password_file"} {
+		if okAuth && !need[k] && md.IsDefined(k) {
+			rej = append(rej, fmt.Sprintf("%s: not used with auth = %q (remove it, or choose another auth)", k, c.Auth))
+		}
+	}
+
+	// IPv6: asked for unless the file says no, or names only IPv4 selectors.
+	// A gateway without IPv6 just assigns no address.
+	if f.IPv6 != nil {
+		c.IPv6 = *f.IPv6
+	} else {
+		c.IPv6 = len(f.RemoteTS) == 0
+		for _, s := range f.RemoteTS {
+			if pf, err := netip.ParsePrefix(s); err == nil && pf.Addr().Is6() {
+				c.IPv6 = true
+			}
+		}
+	}
+	if !c.IPv6 {
+		rep.Warnings = append(rep.Warnings, "no IPv6 virtual IP is requested; IPv6 fails closed in the profile")
 	}
 
 	// Files. Each is read by the client; a name that is not in files was
 	// not given.
 	get := func(key, name string) ([]byte, bool) {
 		if name == "" {
-			rej = append(rej, key+": missing (the gateway's CA, the client certificate and its key are required for auth = pubkey)")
+			rej = append(rej, fmt.Sprintf("%s: missing (auth = %q needs %s)", key, c.Auth, strings.Join(keys, ", ")))
 			return nil, false
 		}
 		if len(name) > 4096 || hasCtlString(name) {
@@ -203,22 +225,26 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 		}
 		return []byte(b), true
 	}
-	if ca, ok := get("ca", f.CA); ok {
-		pemCA, warns, err := CheckCABundle(ca)
-		if err != nil {
-			rej = append(rej, "ca: "+err.Error())
-		} else {
-			c.CA = pemCA
-			rep.Warnings = append(rep.Warnings, warns...)
+	if need["ca"] {
+		if ca, ok := get("ca", f.CA); ok {
+			pemCA, warns, err := CheckCABundle(ca)
+			if err != nil {
+				rej = append(rej, "ca: "+err.Error())
+			} else {
+				c.CA = pemCA
+				rep.Warnings = append(rep.Warnings, warns...)
+			}
 		}
 	}
-	cert, okCert := get("cert", f.Cert)
-	var key []byte
-	okKey := false
-	if f.Key != "" {
-		key, okKey = get("key", f.Key)
-	} else if okCert {
-		okKey = true // the key may be in the certificate file; CheckClientCert says
+	var cert, key []byte
+	okCert, okKey := false, false
+	if need["cert"] {
+		cert, okCert = get("cert", f.Cert)
+		if f.Key != "" {
+			key, okKey = get("key", f.Key)
+		} else if okCert {
+			okKey = true // the key may be in the certificate file; CheckClientCert says
+		}
 	}
 	if okCert && okKey {
 		cc, err := CheckClientCert(cert, key)
@@ -229,10 +255,61 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 			if t, err := time.Parse("2006-01-02", cc.NotAfter); err == nil && t.Before(time.Now()) {
 				rep.Warnings = append(rep.Warnings, "the client certificate expired on "+cc.NotAfter)
 			}
+			if c.Auth == profile.IKEAuthEAPTLS && c.LocalID != "" && !certHasName(cc.CertPEM, c.LocalID) {
+				rej = append(rej, fmt.Sprintf("local_id: the client certificate is not issued for %s (auth = eap-tls finds the certificate by this name: use one of its alternative names, or leave local_id out)", c.LocalID))
+			}
 			if c.LocalID == "" {
 				rep.Warnings = append(rep.Warnings, "no local_id: charon identifies itself by the certificate's subject ("+cc.Subject+"); set local_id if the gateway expects another identity")
 			}
 		}
+	}
+
+	secret := func(key, name string) string {
+		b, ok := get(key, name)
+		if !ok {
+			return ""
+		}
+		line, err := firstLine(string(b))
+		if err != nil {
+			rej = append(rej, key+": "+err.Error())
+			return ""
+		}
+		return line
+	}
+	if need["psk_file"] {
+		if c.PSK = secret("psk_file", f.PSKFile); c.PSK != "" {
+			if len(c.PSK) < minPSK {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("the pre-shared key is shorter than %d bytes: whoever answers in the gateway's place can guess it offline; use a long random one", minPSK))
+			}
+			if strings.HasPrefix(c.PSK, "0x") || strings.HasPrefix(c.PSK, "0s") {
+				rep.Warnings = append(rep.Warnings, "the pre-shared key starts with 0x or 0s: vpncell uses it as written and does not decode it as strongSwan's files do")
+			}
+		}
+		if c.LocalID == "" {
+			rep.Warnings = append(rep.Warnings, "no local_id: charon identifies itself by this computer's address; set local_id if the gateway expects another identity")
+		}
+	}
+	if need["eap_identity"] {
+		c.EAPIdentity = f.EAPIdentity
+		if err := profile.CheckEAPIdentity(f.EAPIdentity); err != nil {
+			rej = append(rej, "eap_identity: "+printableErr(err))
+		}
+	}
+	if need["password_file"] {
+		c.Password = secret("password_file", f.PasswordFile)
+		for _, r := range c.Password {
+			if r > 0x7e {
+				rep.Warnings = append(rep.Warnings, "the password has characters outside ASCII: strongSwan does not convert them for MSCHAPv2, so the gateway may refuse it")
+				break
+			}
+		}
+	}
+	for _, d := range f.DNSSearch {
+		if d == "" || !profile.ValidDomain(d) {
+			rej = append(rej, fmt.Sprintf("dns_search: %q is not a domain", printable(d)))
+			continue
+		}
+		c.DNSSearch = append(c.DNSSearch, d)
 	}
 
 	// Selectors.
@@ -241,18 +318,21 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 		rej = append(rej, fmt.Sprintf("remote_ts: at most %d selectors", profile.MaxIKETS))
 	}
 	for _, s := range f.RemoteTS {
-		pf, err := netip.ParsePrefix(s)
-		if err != nil || !pf.Addr().Is4() || pf.Addr().Zone() != "" {
-			rej = append(rej, fmt.Sprintf("remote_ts: %q is not an IPv4 prefix (IPv6 selectors are not supported by this version)", printable(s)))
+		pf, err := profile.CheckIKESelector(s, c.IPv6)
+		if err != nil {
+			rej = append(rej, "remote_ts: "+printableErr(err))
 			continue
 		}
-		if m := pf.Masked().String(); !seen[m] {
+		if m := pf.String(); !seen[m] {
 			seen[m] = true
 			c.RemoteTS = append(c.RemoteTS, m)
 		}
 	}
 	if len(c.RemoteTS) == 0 {
 		c.RemoteTS = append([]string{}, profile.DefaultRemoteTS...)
+		if c.IPv6 {
+			c.RemoteTS = append(c.RemoteTS, profile.DefaultRemoteTS6...)
+		}
 	}
 
 	// Proposals.
@@ -284,7 +364,19 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 	if len(rej) > 0 {
 		return nil, rep, &ImportError{Reasons: rej}
 	}
-	rep.Kept = append(rep.Kept, "server "+c.Server, "auth "+c.Auth, "CA (pinned for this gateway only)", "client certificate and key (stored root-only)")
+	rep.Kept = append(rep.Kept, "server "+c.Server, "auth "+c.Auth)
+	if len(c.CA) > 0 {
+		rep.Kept = append(rep.Kept, "CA (pinned for this gateway only)")
+	}
+	if len(c.Cert) > 0 {
+		rep.Kept = append(rep.Kept, "client certificate and key (stored root-only)")
+	}
+	if c.PSK != "" {
+		rep.Kept = append(rep.Kept, "pre-shared key (stored root-only)")
+	}
+	if c.Password != "" {
+		rep.Kept = append(rep.Kept, "eap_identity "+c.EAPIdentity, "password (stored root-only)")
+	}
 	if c.RemoteID != "" {
 		rep.Kept = append(rep.Kept, "remote_id "+c.RemoteID)
 	}
@@ -292,6 +384,9 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 		rep.Kept = append(rep.Kept, "local_id "+c.LocalID)
 	}
 	rep.Kept = append(rep.Kept, "remote_ts "+strings.Join(c.RemoteTS, ", "))
+	if len(c.DNSSearch) > 0 {
+		rep.Kept = append(rep.Kept, "dns_search "+strings.Join(c.DNSSearch, ", "))
+	}
 	if len(c.IKEProposals)+len(c.ESPProposals) > 0 {
 		rep.Kept = append(rep.Kept, fmt.Sprintf("%d IKE and %d ESP proposals", len(c.IKEProposals), len(c.ESPProposals)))
 	}
@@ -364,6 +459,29 @@ func CheckCABundle(data []byte) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("unreadable PEM data")
 	}
 	return out.Bytes(), warns, nil
+}
+
+// certHasName reports whether the first certificate has the identity as an
+// alternative name.
+func certHasName(certPEM []byte, id string) bool {
+	b, _ := pem.Decode(certPEM)
+	if b == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return false
+	}
+	names := append(append([]string{}, cert.DNSNames...), cert.EmailAddresses...)
+	for _, ip := range cert.IPAddresses {
+		names = append(names, ip.String())
+	}
+	for _, n := range names {
+		if strings.EqualFold(n, id) {
+			return true
+		}
+	}
+	return false
 }
 
 func firstLineOf(s string) string {

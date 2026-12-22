@@ -25,13 +25,15 @@ const (
 	maxDNS  = 8
 	// espOverhead is subtracted from the path MTU: outer IPv4 header, UDP
 	// (NAT-T), ESP header, IV, padding and ICV, rounded up (WireGuard uses
-	// 80 as well).
-	espOverhead = 80
+	// 80 as well). The outer IPv6 header is 20 bytes longer.
+	espOverhead  = 80
+	espOverhead6 = espOverhead + 20
 	// fallbackMTU is used when the path to the gateway cannot be measured
 	// (the spike used 1400).
 	fallbackMTU = 1400
 	minMTU      = 576
-	maxMTU      = 1500 - espOverhead
+	// minMTU6 is the least an interface needs to carry IPv6.
+	minMTU6 = 1280
 )
 
 var ifnameRE = regexp.MustCompile(`^` + brand.IkIfPrefix + `([0-9]{1,4})$`)
@@ -57,7 +59,7 @@ type HookEnv struct {
 	Conn       string
 	IfIDIn     uint32
 	IfIDOut    uint32
-	VIP4       []netip.Addr
+	VIPs       []netip.Addr // virtual addresses, IPv4 first
 	DNS        []netip.Addr
 	Peer       netip.Addr // the gateway's address as charon sees it
 	PeerClient netip.Prefix
@@ -101,26 +103,27 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 		}
 		e.PeerClient = pf.Masked()
 	}
-	if e.Verb != "up-client" {
+	if !e.up() {
 		return e, nil
 	}
-	for n := 1; n <= maxVIPs; n++ {
-		k := fmt.Sprintf("PLUTO_MY_SOURCEIP4_%d", n)
-		v := get(k)
-		if hasCtl(v) {
-			return nil, fmt.Errorf("%s: invalid", k)
+	// Both families are in every call, whichever selector it is for.
+	for _, fam := range []string{"4", "6"} {
+		for n := 1; n <= maxVIPs; n++ {
+			k := fmt.Sprintf("PLUTO_MY_SOURCEIP%s_%d", fam, n)
+			v := get(k)
+			if v == "" {
+				continue
+			}
+			a, err := netip.ParseAddr(v)
+			if err != nil || a.Is4() != (fam == "4") || a.Is4In6() || a.Zone() != "" ||
+				a.IsUnspecified() || a.IsMulticast() || a.IsLoopback() || a.IsLinkLocalUnicast() {
+				return nil, fmt.Errorf("%s: invalid", k)
+			}
+			e.VIPs = append(e.VIPs, a)
 		}
-		if v == "" {
-			continue
-		}
-		a, err := netip.ParseAddr(v)
-		if err != nil || !a.Is4() || a.IsUnspecified() || a.IsMulticast() || a.IsLoopback() {
-			return nil, fmt.Errorf("%s: invalid", k)
-		}
-		e.VIP4 = append(e.VIP4, a)
 	}
-	if len(e.VIP4) == 0 {
-		return nil, fmt.Errorf("PLUTO_MY_SOURCEIP4_1: missing (the gateway sent no virtual IPv4 address)")
+	if len(e.VIPs) == 0 {
+		return nil, fmt.Errorf("PLUTO_MY_SOURCEIP4_1, PLUTO_MY_SOURCEIP6_1: missing (the gateway sent no virtual address)")
 	}
 	seen := map[netip.Addr]bool{}
 	for n := 1; n <= maxDNS+1; n++ {
@@ -149,6 +152,12 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	}
 	return e, nil
 }
+
+// up reports whether the call installs a CHILD_SA. charon calls the hook
+// once per pair of selectors (up-client for IPv4, up-client-v6 for IPv6),
+// each time with all addresses and DNS servers, so every call configures
+// the same.
+func (e *HookEnv) up() bool { return e.Verb == "up-client" || e.Verb == "up-client-v6" }
 
 func ifID(s string) (uint32, error) {
 	n, err := strconv.ParseUint(s, 10, 32)
@@ -248,19 +257,15 @@ func RunHook(args []string, deps HookDeps) int {
 	if e.IfIDIn != want || e.IfIDOut != want {
 		return hookFail(name, fmt.Errorf("PLUTO_IF_ID_IN/OUT: invalid (not this profile's %d)", want))
 	}
-	switch e.Verb {
-	case "up-client":
+	if e.up() {
 		if err := configure(name, ifn, e, deps); err != nil {
 			return hookFail(name, err)
 		}
-		writeHookState(name, HookState{Verb: e.Verb})
 		fmt.Fprintf(os.Stderr, "ik-hook: %s: %s configured in %s\n", e.Verb, ifn, brand.NetnsName(name))
-	default:
-		// down-client: the interface stays (no policy means the kernel
-		// drops its packets: fail closed until the next up-client).
-		// IPv6 variants are not requested yet.
-		writeHookState(name, HookState{Verb: e.Verb})
 	}
+	// down-client(-v6): the interface stays (no policy means the kernel
+	// drops its packets: fail closed until the next up-client).
+	writeHookState(name, HookState{Verb: e.Verb})
 	return 0
 }
 
@@ -273,9 +278,10 @@ func hookFail(name string, err error) int {
 }
 
 // TunnelMTU is the inner MTU for a tunnel to peer: the MTU of the host's
-// route to it minus the ESP overhead, within [minMTU, maxMTU]; fallbackMTU
-// if the route cannot be found. (Loopback gets maxMTU.)
-func TunnelMTU(peer netip.Addr) int {
+// route to it minus the ESP overhead, within [minMTU, 1500 - overhead] (at
+// least minMTU6 when the tunnel carries IPv6); fallbackMTU if the route
+// cannot be found. (Loopback gets the largest.)
+func TunnelMTU(peer netip.Addr, ipv6 bool) int {
 	if !peer.IsValid() {
 		return fallbackMTU
 	}
@@ -293,7 +299,14 @@ func TunnelMTU(peer netip.Addr) int {
 	if mtu == 0 {
 		return fallbackMTU
 	}
-	return min(max(mtu-espOverhead, minMTU), maxMTU)
+	overhead, least := espOverhead, minMTU
+	if peer.Is6() {
+		overhead = espOverhead6
+	}
+	if ipv6 {
+		least = minMTU6
+	}
+	return min(max(mtu-overhead, least), 1500-overhead)
 }
 
 func configure(name, ifn string, e *HookEnv, deps HookDeps) error {
@@ -324,10 +337,12 @@ func configure(name, ifn string, e *HookEnv, deps HookDeps) error {
 		return fmt.Errorf("%s is not in %s", ifn, brand.NetnsName(name))
 	}
 	var addrs []netip.Prefix
-	for _, a := range e.VIP4 {
-		addrs = append(addrs, netip.PrefixFrom(a, 32))
+	ipv6 := false
+	for _, a := range e.VIPs {
+		addrs = append(addrs, netip.PrefixFrom(a, a.BitLen()))
+		ipv6 = ipv6 || a.Is6()
 	}
-	if err := wireguard.ConfigureInside(p, ifn, addrs, TunnelMTU(e.Peer)); err != nil {
+	if err := wireguard.ConfigureInside(p, ifn, addrs, TunnelMTU(e.Peer, ipv6)); err != nil {
 		return fmt.Errorf("configure %s: %w", ifn, err)
 	}
 	pu := openvpn.Pushed{Time: time.Now().Unix()}

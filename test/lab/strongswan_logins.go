@@ -1,0 +1,179 @@
+package lab
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// The IK3 variants of the IKEv2 responder (#94, DESIGN.md §4.6.7): one
+// connection per login method and per kind of answer, all in one charon,
+// chosen by the gateway identity the client asks for.
+
+// Outer IPv6 addresses of the responder and of the host side.
+const (
+	IKEServerAddr6 = "2001:db8:99::1"
+	IKEHostAddr6   = "2001:db8:99::2"
+	// IKEHostGateway6 is the host side of the IPv6 relay: the only IPv6
+	// loopback address there is, so one responder at a time.
+	IKEHostGateway6 = "::1"
+)
+
+// IKEVariant describes one more connection of a strongSwan lab server.
+type IKEVariant struct {
+	Name string
+	// Auth is the client's login: "psk", "eap-mschapv2" or "eap-tls".
+	Auth string
+	// LocalTS is what the gateway carries (default: everything, both
+	// families); a client's wider request is narrowed to it.
+	LocalTS []string
+	// NoIPv6: no IPv6 pool. NoPool: no pool at all (the gateway answers
+	// INTERNAL_ADDRESS_FAILURE).
+	NoIPv6, NoPool bool
+	// Proposals and ESPProposals: the only ones the gateway accepts.
+	Proposals, ESPProposals []string
+	// EAPOnly: the gateway leaves its certificate out and starts EAP at
+	// once (RFC 5998), like someone in its place who has none.
+	EAPOnly bool
+}
+
+// IKELogin is what a client needs for a variant. The files are in Dir:
+// ca.pem, client.pem, client.key and secret (the PSK or the password).
+type IKELogin struct {
+	IKEVariant
+	ServerID string
+	ClientID string // the identity in client.pem
+	User     string // the PSK identity or the EAP user name
+	Secret   string
+	Dir      string
+}
+
+// AddIKELogins adds the variants to the responder, with an IPv6 pool
+// fd97:<index>::/112 next to the IPv4 one, and IPv6 between the two lab
+// namespaces.
+func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, error) {
+	if s.Kind != "strongswan" {
+		return nil, fmt.Errorf("%s is not a strongSwan lab server", s.Name)
+	}
+	srvNS := NetnsPrefix + s.Name
+	s.Pool6 = netip.MustParsePrefix(fmt.Sprintf("fd97:%d::/112", s.Index))
+	for _, c := range [][]string{
+		{"ip", "-n", srvNS, "addr", "add", IKEServerAddr6 + "/64", "dev", "ike0", "nodad"},
+		{"ip", "-n", s.HostSideNS, "addr", "add", IKEHostAddr6 + "/64", "dev", "ike0", "nodad"},
+		{"ip", "-n", srvNS, "route", "add", s.Pool6.String(), "via", IKEHostAddr6},
+	} {
+		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
+		}
+	}
+	c := s.Responder
+	pool4, pool6 := s.Name+"-pool4", s.Name+"-pool6"
+	pm, err := Msg("addrs", s.Pool6.String(), "dns", []string{"fd99::53"})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.call("load-pool", pool6, pm); err != nil {
+		return nil, err
+	}
+	out := map[string]*IKELogin{}
+	for _, v := range variants {
+		l := &IKELogin{IKEVariant: v, ServerID: v.Name + "." + s.Name + ".lab.test", ClientID: "client." + v.Name + ".lab.test",
+			User: "user-" + v.Name, Dir: filepath.Join(s.lab.Dir, "clients", s.Name+"-"+v.Name)}
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		l.Secret = hex.EncodeToString(b)
+		// A CA of its own per variant: a client must pin the right one.
+		p, err := NewIKEPKI(s.Name+"-"+v.Name, l.ServerID, l.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(l.Dir, 0o700); err != nil {
+			return nil, err
+		}
+		for f, b := range map[string][]byte{"ca.pem": p.CACert, "client.pem": p.ClientCert, "client.key": p.ClientKey, "secret": []byte(l.Secret + "\n")} {
+			if err := os.WriteFile(filepath.Join(l.Dir, f), b, 0o600); err != nil {
+				return nil, err
+			}
+		}
+		local, _ := Msg("auth", "pubkey", "id", l.ServerID, "certs", []string{string(p.ServerCert)})
+		remote, _ := Msg("auth", v.Auth, "eap_id", "%any")
+		secretType := "EAP"
+		switch v.Auth {
+		case "psk":
+			local, _ = Msg("auth", "psk", "id", l.ServerID)
+			remote, _ = Msg("auth", "psk", "id", l.User)
+			secretType = "IKE"
+		case "eap-tls":
+			// The responder's side of EAP-TLS trusts global CAs only.
+			if err := c.call("load-cert", "type", "X509", "flag", "CA", "data", string(p.CACert)); err != nil {
+				return nil, err
+			}
+		case "eap-mschapv2":
+		default:
+			return nil, fmt.Errorf("variant %s: auth %q", v.Name, v.Auth)
+		}
+		if v.EAPOnly {
+			local, _ = Msg("auth", v.Auth, "id", l.ServerID)
+		}
+		if v.Auth != "psk" {
+			if err := c.call("load-key", "type", "ecdsa", "data", string(p.ServerKey)); err != nil {
+				return nil, err
+			}
+		}
+		if v.Auth != "eap-tls" {
+			if err := c.call("load-shared", "id", s.Name+"-"+v.Name, "type", secretType, "data", l.Secret, "owners", []string{l.User, l.ServerID}); err != nil {
+				return nil, err
+			}
+		}
+		ts := v.LocalTS
+		if len(ts) == 0 {
+			ts = []string{"0.0.0.0/0", "::/0"}
+		}
+		child, _ := Msg("local_ts", ts)
+		if len(v.ESPProposals) > 0 {
+			child.Set("esp_proposals", v.ESPProposals)
+		}
+		children, _ := Msg(v.Name, child)
+		conn, err := Msg("version", "2", "local", local, "remote", remote, "children", children)
+		if err != nil {
+			return nil, err
+		}
+		if len(v.Proposals) > 0 {
+			conn.Set("proposals", v.Proposals)
+		}
+		switch {
+		case v.NoPool:
+		case v.NoIPv6:
+			conn.Set("pools", []string{pool4})
+		default:
+			conn.Set("pools", []string{pool4, pool6})
+		}
+		if err := c.call("load-conn", v.Name, conn); err != nil {
+			return nil, err
+		}
+		out[v.Name] = l
+	}
+	return out, nil
+}
+
+// RelayIKE6 is RelayIKE over IPv6: UDP 500 and 4500 of the host's ::1,
+// forwarded to the responder's IPv6 address. StopIKERelay stops it too.
+func (s *Server) RelayIKE6() error {
+	for _, port := range IKEPorts {
+		f, err := newForwarder(s.Name+"-h", net.JoinHostPort(IKEHostGateway6, fmt.Sprint(port)), net.JoinHostPort(IKEServerAddr6, fmt.Sprint(port)), false, true)
+		if err != nil {
+			s.StopIKERelay()
+			return fmt.Errorf("strongSwan lab server %s: UDP relay on [%s]:%d in the host namespace: %w (another service on that port?)", s.Name, IKEHostGateway6, port, err)
+		}
+		s.relay = append(s.relay, f)
+	}
+	return nil
+}

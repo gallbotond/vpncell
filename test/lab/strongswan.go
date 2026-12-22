@@ -37,12 +37,12 @@ const CharonBin = "/usr/sbin/charon-systemd"
 // calls resolvconf, which is resolvectl on Ubuntu 26.04, i.e. the host's
 // systemd-resolved over D-Bus, even from a lab namespace), no bypass-lan,
 // connmark, farp, dhcp. The responder's pools come over vici, so no attr.
-const CharonPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown"
+const CharonPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
 
 // IKE side of a strongSwan lab server: the responder's namespace and a
 // second lab namespace, the "host side", where a client's charon runs (the
 // stand-in for the host namespace, as in the IK0 spike), joined by a veth
-// pair. IPv4 only for now (IK3 adds IPv6).
+// pair. IPv4 here; AddIKELogins adds IPv6.
 const (
 	IKEServerAddr = "198.51.100.1"
 	IKEHostAddr   = "198.51.100.2"

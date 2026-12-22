@@ -9,7 +9,7 @@ import (
 
 // DESIGN.md §4.6.3: vpncell's strongswan.conf loads exactly these plugins,
 // and the lab's charons (test/lab) load the same list.
-const wantPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown"
+const wantPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
 
 // Never loaded: each can change host state (DNS, firewall marks, routes,
 // virtual IPs) or fetch from the network.
@@ -38,7 +38,9 @@ func TestStrongswanConf(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"load_modular = no", "port = 0 ", "port_nat_t = 0", "install_routes = no", "install_virtual_ip = no",
-		"routing_table = 0", "socket = unix:///run/vpncell/charon.vici", "dns_handler = yes"} {
+		"routing_table = 0", "socket = unix:///run/vpncell/charon.vici", "dns_handler = yes",
+		// time to load a password after the gateway proved itself (secrets.go)
+		"receive_delay = 50 ", "receive_delay_type = 35 ", "receive_delay_request = no"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("strongswan.conf lacks %q", want)
 		}
@@ -78,7 +80,7 @@ func TestPackagingFiles(t *testing.T) {
 		t.Errorf("AppArmor snippet:\n%s", s)
 	}
 	deb := readRepo(t, "packaging/build-deb.sh")
-	for _, want := range []string{"Suggests: charon-systemd", "interest-noawait /etc/apparmor.d/usr.sbin.charon-systemd"} {
+	for _, want := range []string{"Suggests: charon-systemd, libcharon-extauth-plugins, libcharon-extra-plugins", "interest-noawait /etc/apparmor.d/usr.sbin.charon-systemd"} {
 		if !strings.Contains(deb, want) {
 			t.Errorf("build-deb.sh lacks %q", want)
 		}
