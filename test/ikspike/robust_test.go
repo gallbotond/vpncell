@@ -205,10 +205,19 @@ func TestRobustness(t *testing.T) {
 			t.Error("the check broke a tunnel that works")
 		}
 	})
+	// Only IPv4 gone, the gateway has IPv6: the tunnel moves there.
+	t.Run("ipv4-lost", func(t *testing.T) {
+		run(t, up(t, "eap"), 10*time.Second, true, true, func() {
+			sh(t, "ip", "-n", nsHost, "addr", "del", addr+"/24", "dev", "host0")
+		})
+		sh(t, "ip", "-n", nsHost, "addr", "add", addr+"/24", "dev", "host0")
+	})
 	t.Run("offline-15s", func(t *testing.T) {
 		conn := up(t, "eap")
 		run(t, conn, 20*time.Second, true, true, func() {
 			sh(t, "ip", "-n", nsHost, "addr", "del", addr+"/24", "dev", "host0")
+			// The gateway has IPv6 too: charon would move the tunnel there.
+			sh(t, "ip", "-n", nsHost, "addr", "del", hostAddr6+"/64", "dev", "host0")
 			time.Sleep(5 * time.Second)
 			// Offline: vpncell's check leaves the tunnel to charon.
 			inNS(nsHost, func() error {
@@ -216,6 +225,7 @@ func TestRobustness(t *testing.T) {
 				return nil
 			})
 			time.Sleep(10 * time.Second)
+			sh(t, "ip", "-n", nsHost, "addr", "add", hostAddr6+"/64", "dev", "host0", "nodad")
 			sh(t, "ip", "-n", nsHost, "addr", "add", "198.51.100.7/24", "dev", "host0")
 			sh(t, "ip", "-n", nsResp, "route", "replace", "10.97.0.0/24", "via", "198.51.100.7")
 			addr = "198.51.100.7"
@@ -244,21 +254,6 @@ func TestRobustness(t *testing.T) {
 		start := time.Now()
 		waitFor(t, 70*time.Second, "charon gives up", func() bool { return ikeSPI(t, cli, conn) == "" })
 		t.Logf("given up after %s", time.Since(start).Round(time.Second))
-	})
-	t.Run("reauth-default-over-time", func(t *testing.T) {
-		// charon's default over_time (10% of 4 h) is longer than the
-		// lifetime: it logs in again and again without a pause.
-		conn := up(t, "reauth", "over_time", "24m")
-		n := func() int {
-			b, _ := os.ReadFile(cli.logPath())
-			return strings.Count(string(b), "reauthenticating IKE_SA "+conn)
-		}
-		a := n()
-		time.Sleep(2 * time.Second)
-		t.Logf("%d logins in 2 s", n()-a)
-		if n()-a < 5 {
-			t.Errorf("no loop: over_time is not needed any more?")
-		}
 	})
 	t.Run("nat", func(t *testing.T) {
 		// A second path to the responder through a NAT: 192.0.2.0/24 on the
@@ -327,5 +322,18 @@ func TestRobustness(t *testing.T) {
 		if works() || ikeSPI(t, cli, conn) == "" {
 			t.Errorf("after a flush: traffic %v, IKE_SA %q", works(), ikeSPI(t, cli, conn))
 		}
+	})
+	// Last: a login that is under way can outlive the cleanup, and would then
+	// carry the next test's traffic (same if_id).
+	t.Run("reauth-default-over-time", func(t *testing.T) {
+		// charon's default over_time (10% of 4 h) is longer than the
+		// lifetime: it logs in again and again without a pause.
+		conn := up(t, "reauth", "over_time", "24m")
+		n := func() int {
+			b, _ := os.ReadFile(cli.logPath())
+			return strings.Count(string(b), "reauthenticating IKE_SA "+conn)
+		}
+		// The log reaches the file with a delay.
+		waitFor(t, 15*time.Second, "5 logins in a row (if there is no loop, over_time is not needed any more)", func() bool { return n() >= 5 })
 	})
 }
