@@ -935,7 +935,7 @@ passed before each run. Tests run against the installed package
 | #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
 | #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
 | #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
-| #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | PRLINK | open |
+| #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | open |
 
 ### #145 (package 0.9.46)
 

@@ -264,19 +264,21 @@ func (s *Server) leavePreAuthLocked(st *connState) {
 	}
 }
 
-// forget removes st, and reports whether it ran out of time to log in.
-func (s *Server) forget(st *connState) (late bool) {
+// forget removes st, and reports whether it never logged in.
+func (s *Server) forget(st *connState) (stranger bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	late = st.elem != nil && time.Since(st.accepted) >= s.PreAuthTimeout
+	stranger = st.elem != nil
 	s.leavePreAuthLocked(st)
 	delete(s.active, st.c)
-	return late
+	return stranger
 }
 
 // reset closes c with a TCP reset. After a normal close, a client that does
 // not close its end keeps its local port in use towards this listener;
-// enough of those and nobody on the host can connect to it any more.
+// enough of those and nobody on the host can connect to it any more. A
+// reply sent before it (wrong password) still arrives: on the loopback
+// interface it is in the client's buffer already.
 func reset(c net.Conn) {
 	if tc, ok := c.(*net.TCPConn); ok {
 		tc.SetLinger(0)

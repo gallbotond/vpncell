@@ -2261,9 +2261,9 @@ daemon, and from the daemon only to its own unit).
       it is full, the oldest is reset to make room, but not in its first
       100 ms: until then the accept loop waits, so a burst of real clients
       is slowed down and not cut. There is no per-source limit: every local
-      client has the source 127.0.0.1. A reset rather than a close, because
-      a client that keeps its end open would otherwise keep a local port,
-      and those run out too.
+      client has the source 127.0.0.1. Every connection that ends without a
+      login is reset rather than closed, because a client that keeps its end
+      open would otherwise keep a local port, and those run out too.
 
 ## 13. Lifecycle
 

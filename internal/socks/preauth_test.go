@@ -167,3 +167,27 @@ func TestPanicEndsOnlyItsConnection(t *testing.T) {
 		t.Errorf("left behind: %d logged in, %d active, %d without a login", s.conns.Load(), len(s.active), s.preAuth.Len())
 	}
 }
+
+// Whatever a client without a login does wrong, it is reset (see reset),
+// and it still gets the reply that says why.
+func TestRefusedClientsAreReset(t *testing.T) {
+	addr := listen(t, newServer(&fakeBackend{d: &fakeDialer{}}))
+	for _, x := range []struct {
+		name     string
+		in, want []byte
+	}{
+		{"not SOCKS", []byte("GE"), nil},
+		{"no password method", []byte{5, 1, 0}, []byte{5, 0xff}},
+		{"wrong password", auth("user", "nope"), []byte{5, 2, 1, 1}},
+	} {
+		for i := 0; i < 100; i++ {
+			c := dialIdle(t, addr)
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			c.Write(x.in)
+			got, err := io.ReadAll(c)
+			if !bytes.Equal(got, x.want) || !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("%s: got %v, %v; want %v and a reset", x.name, got, err, x.want)
+			}
+		}
+	}
+}
