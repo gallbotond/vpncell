@@ -9,6 +9,7 @@
 package socks
 
 import (
+	"container/list"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -18,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -52,10 +54,22 @@ type Backend interface {
 
 // Server is one profile's SOCKS5 server.
 type Server struct {
-	Profile  string
-	Log      *slog.Logger
-	Backend  Backend
+	Profile string
+	Log     *slog.Logger
+	Backend Backend
+	// MaxConns bounds the logged-in connections (default DefaultMaxConns).
 	MaxConns int64
+	// MaxPreAuth bounds the connections that have not logged in yet
+	// (default DefaultMaxPreAuth). Any local user can open those, so they
+	// have their own budget: when it is full the oldest one is closed, and
+	// logged-in connections are never affected (issue #136).
+	MaxPreAuth int
+	// PreAuthTimeout is how long a connection may take to log in (default
+	// DefaultPreAuthTimeout).
+	PreAuthTimeout time.Duration
+	// PreAuthGrace: a connection younger than this is not closed to make
+	// room; the accept loop waits instead (default DefaultPreAuthGrace).
+	PreAuthGrace time.Duration
 	// DrainGrace: Shutdown also waits for connections that started
 	// relaying less than this long ago (default DefaultDrainGrace).
 	DrainGrace time.Duration
@@ -64,8 +78,14 @@ type Server struct {
 	user   []byte
 	pass   []byte
 	ln     net.Listener
-	conns  atomic.Int64
+	conns  atomic.Int64 // logged in
 	active map[net.Conn]*connState
+	// preAuth holds the *connState of the connections that have not
+	// logged in, oldest first.
+	preAuth *list.List
+	// preAuthFree gets a value when preAuth shrinks.
+	preAuthFree chan struct{}
+	lastWarn    atomic.Int64
 	// closed: Shutdown was called; Serve does not start.
 	closed bool
 	// serving is closed when the accept loop has returned.
@@ -77,11 +97,33 @@ type Server struct {
 // DefaultDrainGrace is the default Server.DrainGrace.
 const DefaultDrainGrace = 2 * time.Second
 
+const (
+	DefaultMaxConns   = 4096
+	DefaultMaxPreAuth = 2048
+	// The client is on this host (or its WSL2 host) and sends its login at
+	// once; the time is for a busy machine.
+	DefaultPreAuthTimeout = 5 * time.Second
+	// A login takes about a millisecond. The grace lets a burst of real
+	// clients finish theirs (the rest wait in the backlog). Under a flood
+	// the listener takes at most MaxPreAuth connections per grace; that must
+	// be more than a client can open, or real clients queue behind it.
+	DefaultPreAuthGrace = 50 * time.Millisecond
+
+	// requestTimeout bounds the request after the login, reply included.
+	requestTimeout = 15 * time.Second
+)
+
 // connState is what Shutdown needs to know about one connection.
 type connState struct {
 	// relaySince is when the request succeeded and relaying started (Unix
 	// nanoseconds); 0 while the handshake is in progress.
 	relaySince atomic.Int64
+
+	c        net.Conn
+	accepted time.Time
+	// elem is the entry in Server.preAuth; nil once the connection has
+	// logged in or was closed to make room. Guarded by Server.mu.
+	elem *list.Element
 }
 
 // SetCredentials replaces the username and password.
@@ -99,12 +141,7 @@ func (s *Server) Serve(ln net.Listener) {
 		return
 	}
 	s.ln = ln
-	if s.active == nil {
-		s.active = map[net.Conn]*connState{}
-	}
-	if s.MaxConns == 0 {
-		s.MaxConns = 4096
-	}
+	s.initLocked()
 	done := make(chan struct{})
 	s.serving = done
 	s.mu.Unlock()
@@ -123,32 +160,150 @@ func (s *Server) Serve(ln net.Listener) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		if s.conns.Add(1) > s.MaxConns {
-			s.conns.Add(-1)
-			c.Close()
-			continue
-		}
-		st := &connState{}
-		s.track(c, st)
+		st := s.admit(c)
 		go func() {
-			defer s.conns.Add(-1)
-			defer s.track(c, nil)
-			defer c.Close()
 			s.Accepted.Add(1)
-			s.handleConn(c, st)
+			s.serveOne(c, st)
 		}()
 	}
 }
 
-// track adds c (st != nil) or removes it (st == nil).
-func (s *Server) track(c net.Conn, st *connState) {
+func (s *Server) initLocked() {
+	if s.active == nil {
+		s.active = map[net.Conn]*connState{}
+		s.preAuth = list.New()
+		s.preAuthFree = make(chan struct{}, 1)
+	}
+	if s.MaxConns == 0 {
+		s.MaxConns = DefaultMaxConns
+	}
+	if s.MaxPreAuth == 0 {
+		s.MaxPreAuth = DefaultMaxPreAuth
+	}
+	if s.PreAuthTimeout == 0 {
+		s.PreAuthTimeout = DefaultPreAuthTimeout
+	}
+	if s.PreAuthGrace == 0 {
+		s.PreAuthGrace = DefaultPreAuthGrace
+	}
+}
+
+// admit registers a new connection. When the connections that have not
+// logged in use up their budget, it makes room by closing the oldest one,
+// as soon as that is older than PreAuthGrace. All clients come from
+// 127.0.0.1, so there is no source to limit by; but a real client logs in
+// at once and does not stay in the budget, whoever fills it.
+func (s *Server) admit(c net.Conn) *connState {
+	st := &connState{c: c}
+	for {
+		old, wait := s.tryAdmit(st)
+		if old != nil {
+			reset(old.c)
+			now := time.Now()
+			last := s.lastWarn.Load()
+			if (last == 0 || now.Sub(time.Unix(0, last)) >= time.Minute) && s.lastWarn.CompareAndSwap(last, now.UnixNano()) {
+				s.Log.Warn("too many SOCKS connections without a login; closing the oldest", "profile", s.Profile, "limit", s.MaxPreAuth)
+			}
+		}
+		if wait <= 0 {
+			return st
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-s.preAuthFree:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+}
+
+// tryAdmit registers st, or returns how long to wait before trying again.
+// old is a connection that lost its place; the caller closes it.
+func (s *Server) tryAdmit(st *connState) (old *connState, wait time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if st != nil {
-		s.active[c] = st
-	} else {
-		delete(s.active, c)
+	now := time.Now()
+	if s.preAuth.Len() >= s.MaxPreAuth {
+		old = s.preAuth.Front().Value.(*connState)
+		if wait := s.PreAuthGrace - now.Sub(old.accepted); wait > 0 {
+			return nil, wait
+		}
+		s.preAuth.Remove(old.elem)
+		old.elem = nil
 	}
+	st.accepted = now
+	st.elem = s.preAuth.PushBack(st)
+	s.active[st.c] = st
+	return old, 0
+}
+
+// loggedIn moves st out of the pre-login budget. It returns false when the
+// connection was closed to make room, or when there are MaxConns logged-in
+// connections already. After true, the caller owes a s.conns.Add(-1).
+func (s *Server) loggedIn(st *connState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st.elem == nil {
+		return false
+	}
+	s.leavePreAuthLocked(st)
+	if s.conns.Add(1) > s.MaxConns {
+		s.conns.Add(-1)
+		return false
+	}
+	return true
+}
+
+func (s *Server) leavePreAuthLocked(st *connState) {
+	if st.elem == nil {
+		return
+	}
+	s.preAuth.Remove(st.elem)
+	st.elem = nil
+	select {
+	case s.preAuthFree <- struct{}{}:
+	default:
+	}
+}
+
+// forget removes st, and reports whether it never logged in.
+func (s *Server) forget(st *connState) (stranger bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stranger = st.elem != nil
+	s.leavePreAuthLocked(st)
+	delete(s.active, st.c)
+	return stranger
+}
+
+// reset closes c with a TCP reset. After a normal close, a client that does
+// not close its end keeps its local port in use towards this listener;
+// enough of those and nobody on the host can connect to it any more. A
+// reply sent before it (wrong password) still arrives: on the loopback
+// interface it is in the client's buffer already.
+func reset(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		tc.SetLinger(0)
+	}
+	c.Close()
+}
+
+// serveOne handles one admitted connection and closes it. A panic ends only
+// this connection, not the daemon (issue #136).
+func (s *Server) serveOne(c net.Conn, st *connState) {
+	defer func() {
+		if s.forget(st) {
+			reset(c)
+		} else {
+			c.Close()
+		}
+	}()
+	defer func() {
+		if v := recover(); v != nil {
+			s.Log.Error("internal error (panic) in a SOCKS connection; the daemon continues", "profile", s.Profile, "panic", v, "stack", string(debug.Stack()))
+		}
+	}()
+	s.handleConn(c, st)
 }
 
 // Shutdown stops accepting and waits until the requests in progress are
@@ -246,10 +401,16 @@ func readN(r io.Reader, n int) ([]byte, error) {
 	return b, err
 }
 
-func (s *Server) handle(c net.Conn) { s.handleConn(c, &connState{}) }
+// handle serves one connection without a listener (tests).
+func (s *Server) handle(c net.Conn) {
+	s.mu.Lock()
+	s.initLocked()
+	s.mu.Unlock()
+	s.serveOne(c, s.admit(c))
+}
 
 func (s *Server) handleConn(c net.Conn, st *connState) {
-	c.SetDeadline(time.Now().Add(15 * time.Second))
+	c.SetDeadline(time.Now().Add(s.PreAuthTimeout))
 	// Greeting.
 	h, err := readN(c, 2)
 	if err != nil || h[0] != 5 || h[1] == 0 {
@@ -298,6 +459,11 @@ func (s *Server) handleConn(c net.Conn, st *connState) {
 		c.Write([]byte{1, 1})
 		return
 	}
+	if !s.loggedIn(st) {
+		return
+	}
+	defer s.conns.Add(-1)
+	c.SetDeadline(time.Now().Add(requestTimeout))
 	if _, err := c.Write([]byte{1, 0}); err != nil {
 		return
 	}

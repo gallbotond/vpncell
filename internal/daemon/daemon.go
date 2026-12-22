@@ -51,6 +51,9 @@ type Daemon struct {
 	stored map[string]*os.File
 
 	sessions *sessionTable
+	// conns: open control connections per uid.
+	conns    connLimiter
+	connsLog logGate
 	exts     []extension
 	socks    *socksManager
 	// logins: OpenConnect cookies of logins users ran (memory only).
@@ -299,12 +302,7 @@ func (d *Daemon) loadProfilesLocked() {
 		}
 		n := d.sessions.countLive(name)
 		d.log.Warn("profile file removed while the profile is in use; taking it down", "profile", name, "sessions", n)
-		rt.op.Lock()
-		if err := d.downLocked(p, rt, true, false); err != nil {
-			d.log.Error("take down removed profile", "profile", name, "err", err)
-		}
-		rt.removed = true
-		rt.op.Unlock()
+		d.takeDownRemoved(p, rt)
 	}
 	d.mu.Lock()
 	d.profiles = ps
@@ -335,6 +333,15 @@ func (d *Daemon) loadProfilesLocked() {
 	for _, e := range d.exts {
 		e.reload(ps)
 	}
+}
+
+func (d *Daemon) takeDownRemoved(p *profile.Profile, rt *rtProfile) {
+	rt.op.Lock()
+	defer rt.op.Unlock()
+	if err := d.downLocked(p, rt, true, false); err != nil {
+		d.log.Error("take down removed profile", "profile", p.Name, "err", err)
+	}
+	rt.removed = true
 }
 
 // inUse reports whether a profile is up, has a namespace or has sessions.

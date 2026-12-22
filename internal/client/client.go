@@ -108,7 +108,16 @@ func dial(path string) (*Client, error) {
 	}
 	c := control.NewConn(nc.(*net.UnixConn))
 	if err := c.Send(control.Request{Type: "hello", Version: control.Version}); err != nil {
-		c.Close()
+		defer c.Close()
+		// A daemon that refuses the connection (too many open ones) says
+		// why and closes it, maybe before our hello.
+		nc.SetReadDeadline(time.Now().Add(time.Second))
+		var r control.Response
+		files, rerr := c.RecvInto(&r)
+		control.CloseFiles(files)
+		if rerr == nil && r.Type == "error" && r.Error != nil {
+			return nil, r.Error
+		}
 		return nil, fmt.Errorf("%w: %v", ErrDaemonUnreachable, err)
 	}
 
