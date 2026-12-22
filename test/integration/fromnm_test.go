@@ -239,6 +239,17 @@ func TestImportFromNMSystemRootOnlyFile(t *testing.T) {
 	const conn, p = "t-nmsys", "t-fromnmsys"
 	dir := nmTestConnection(t, conn, theLab.Servers["ovpn1"].ClientConfig, "remote-cert-tls = server")
 	defer removeProfile(t, p)
+	// Everyone can read the certificates; only the key is root's.
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"ca.pem", "cert.pem"} {
+		if err := os.Chmod(filepath.Join(dir, f), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	key := filepath.Join(dir, "key.pem")
 	if err := os.Chown(key, 0, 0); err != nil {
 		t.Fatal(err)
