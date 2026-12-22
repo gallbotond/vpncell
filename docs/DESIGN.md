@@ -1216,8 +1216,8 @@ Options:
   `dpd_action = restart`; `failed: <reason>` from charon's log lines for
   the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
   `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
-  `no-selectors`, `no-address`, `password-withheld`, `identity-conflict`, `hook`, `charon`,
-  `failed`. A wrong PSK, a refused certificate and an unknown gateway
+  `no-selectors`, `no-address`, `password-withheld`, `identity-conflict`,
+  `hook`, `charon`, `failed`. A wrong PSK, a refused certificate and an unknown gateway
   identity look the same to the client (AUTHENTICATION_FAILED), so the hint
   names all of them. Bytes from `list-sas`.
 - **IPv6 and split tunnels (IK3):** with `ipv6 = true` vpncell asks for both

@@ -1174,12 +1174,12 @@ password_file = "password.txt"     # the password is the first line
 
 Keys that the chosen `auth` does not use are refused.
 
-The files must be in the import file's own folder (or
-below it; other paths are refused, as for OpenVPN). They are copied to
-`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its control socket; charon never
-reads them from disk. The CA is pinned **per profile**: a gateway whose
-certificate does not chain to *that* profile's CA is refused, and the system CAs are
-never trusted. With a pre-shared key there is no certificate: the key
+The files must be in the import file's own folder (or below it; other paths
+are refused, as for OpenVPN). They are copied to
+`/etc/vpncell/secrets/NAME/` (root-only) and given to charon over its
+control socket; charon never reads them from disk. The CA is pinned **per
+profile**: a gateway whose certificate does not chain to *that* profile's
+CA is refused, and the system CAs are never trusted. With a pre-shared key there is no certificate: the key
 proves both sides, and whoever answers in the gateway's place can test
 guesses offline, so use a long random one (the import warns below 20
 bytes). Weak algorithms in the proposals (`md5`, `des`, `3des`,
