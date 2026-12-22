@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -465,23 +466,53 @@ func isLinkLocal6(ip net.IP) bool {
 	return len(ip) > 0 && ip.To4() == nil && ip.IsLinkLocalUnicast()
 }
 
+// hostAddrs lists the host's addresses, without the IPv6 link-local ones
+// the watcher ignores.
+func hostAddrs() (addrSet, error) {
+	addrs, err := addrList()
+	if err != nil {
+		// Also netlink.ErrDumpInterrupted: the addresses changed while they
+		// were read, and the list may lack some.
+		return nil, fmt.Errorf("list addresses: %w", err)
+	}
+	s := addrSet{}
+	for _, a := range addrs {
+		if a.IPNet != nil && !isLinkLocal6(a.IP) {
+			s[addrKey(a.LinkIndex, a.IPNet)] = true
+		}
+	}
+	return s, nil
+}
+
 // watchAddrs returns a keepSubscribed function that calls notify when a host
-// address appears or goes away.
+// address appears or goes away. If the addresses cannot be listed it returns
+// an error, so that keepSubscribed tries again and then reports a change:
+// without the list, the loss of an address would go unnoticed (issue #137).
 func watchAddrs(log *slog.Logger, notify func()) func(done <-chan struct{}, resumed bool) error {
 	return func(done <-chan struct{}, resumed bool) error {
+		before, err := hostAddrs()
+		if err != nil {
+			return err
+		}
 		ch := make(chan netlink.AddrUpdate, 64)
 		if err := addrSubscribe(ch, done, watchError(log, "address", done)); err != nil {
 			return err
 		}
-		// Seed after subscribing so that no change falls between the two.
-		seen := addrSet{}
-		if addrs, err := addrList(); err == nil {
-			for _, a := range addrs {
-				seen[addrKey(a.LinkIndex, a.IPNet)] = true
-			}
+		// Seed after subscribing so that no change falls between the two. An
+		// address that came in between is in the seed, so its update looks
+		// like a lifetime refresh below; the first list tells them apart
+		// (issue #137).
+		seen, err := hostAddrs()
+		if err != nil {
+			go func() { // let the library's goroutine end
+				for range ch {
+				}
+			}()
+			return err
 		}
-		if resumed {
-			notify() // changes may have been missed while unsubscribed
+		// After a break, changes may have been missed while unsubscribed.
+		if resumed || !maps.Equal(before, seen) {
+			notify()
 		}
 		for u := range ch {
 			if isLinkLocal6(u.LinkAddress.IP) {

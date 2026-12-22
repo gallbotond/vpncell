@@ -314,3 +314,50 @@ func TestRestartDeletedProfile(t *testing.T) {
 	waitFor(t, 30*time.Second, "daemon to answer", func() bool { return root(t, "list").code == 0 })
 	assertGone(t, name)
 }
+
+// Issue #137: sessions of a removed profile keep its namespace, so the name
+// cannot be imported again (they would get the new profile's network) until
+// the last one has ended.
+func TestImportRemovedNameWithSessions(t *testing.T) {
+	conf := rmConfig(t)
+	importRm(t, rmProfile, conf)
+	ensureUp(t, rmProfile)
+	stop := bgSession(t, rmProfile)
+	pid := statusOf(t, rmProfile).Sessions[0].PID
+	if r := root(t, "remove", "--force", rmProfile); r.code != 0 {
+		t.Fatalf("remove --force: %v", r)
+	}
+	refused := func(when string) {
+		t.Helper()
+		for _, args := range [][]string{{"import"}, {"import", "--replace"}} {
+			r := root(t, append(args, "--user", userAllowed, rmProfile, conf)...)
+			if r.code == 0 || !strings.Contains(r.stderr, "1 session(s) of it still run") || !strings.Contains(r.stderr, "sleep 600") {
+				t.Fatalf("%s: %v not refused: %v", when, args, r)
+			}
+		}
+		for _, p := range []string{"/etc/vpncell/profiles.d/" + rmProfile + ".toml", "/etc/vpncell/secrets/" + rmProfile} {
+			if _, err := os.Lstat(p); err == nil {
+				t.Errorf("%s: a refused import wrote %s", when, p)
+			}
+		}
+		if listed(t, rmProfile) || tunnelIf(t, rmProfile) != "" {
+			t.Errorf("%s: a refused import brought the profile back", when)
+		}
+	}
+	refused("after remove --force")
+	// The next daemon knows the old sessions too.
+	if out, err := sh("systemctl restart vpncelld"); err != nil {
+		t.Fatalf("restart: %v %s", err, out)
+	}
+	waitFor(t, 30*time.Second, "daemon to answer", func() bool { return root(t, "list").code == 0 })
+	refused("after a daemon restart")
+	if !pidAlive(pid) {
+		t.Fatal("the old session ended")
+	}
+	stop()
+	waitFor(t, 20*time.Second, "the name to be free", func() bool { return importProfile(rmProfile, conf) == nil })
+	ensureUp(t, rmProfile)
+	if r := inProfile(t, userAllowed, rmProfile, "curl", "-sS", "-m", "10", "http://10.99.0.10/"); r.code != 0 {
+		t.Fatalf("re-imported profile does not work: %v", r)
+	}
+}

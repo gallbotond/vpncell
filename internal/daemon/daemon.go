@@ -369,7 +369,9 @@ func (d *Daemon) collectRemoved() {
 	var names []string
 	for n := range d.removed {
 		if _, ok := d.profiles[n]; ok {
-			// Imported again under the same name: the namespace is its.
+			// The profile is back: imported after its last session ended
+			// (import refuses before that), or its file was put back by
+			// hand. The namespace is its.
 			delete(d.removed, n)
 			continue
 		}

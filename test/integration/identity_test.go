@@ -3,7 +3,10 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -103,5 +106,58 @@ func TestShellBannerAndTitle(t *testing.T) {
 	sh.expect(`vpncell: left profile `+regexp.QuoteMeta(s.a)+` \(back on the host network\)`, 10*time.Second)
 	if code := sh.wait(10 * time.Second); code != 7 {
 		t.Fatalf("exit code %d", code)
+	}
+}
+
+// Issue #137: a user's own systemd manager starts scopes with any name. One
+// named like another user's session does not put the caller in that session.
+func TestSpoofedSessionScope(t *testing.T) {
+	importRm(t, rmProfile, rmConfig(t))
+	if err := importProfile(rmProfile, rmConfig(t), "--user", userDenied); err != nil {
+		t.Fatal(err)
+	}
+	ensureUp(t, rmProfile)
+	bgSession(t, rmProfile)
+	victim := statusOf(t, rmProfile).Sessions[0]
+
+	uid := credsOf(userDenied).uid
+	unit := fmt.Sprintf("user@%d.service", uid)
+	if _, err := sh("systemctl is-active --quiet " + unit); err != nil {
+		if out, err := sh("systemctl start " + unit); err != nil {
+			t.Fatalf("start %s: %v %s", unit, err, out)
+		}
+		t.Cleanup(func() { sh("systemctl stop " + unit) })
+	}
+	spoof := func(argv ...string) result {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		return asUser(ctx, userDenied, "", append([]string{"env", fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", uid),
+			"systemd-run", "--user", "--scope", "--quiet", "--collect",
+			fmt.Sprintf("--unit=vpncell-s-%s-%d-%s.scope", rmProfile, victim.UID, victim.ID)}, argv...)...)
+	}
+	// The scope has the name; otherwise the test proves nothing.
+	if r := spoof("cat", "/proc/self/cgroup"); !strings.Contains(r.stdout, "-"+victim.ID+".scope") {
+		t.Fatalf("no spoofed scope: %v", r)
+	}
+	r := spoof(cliPath, "current", "--json")
+	if cur := currentOf(t, r.stdout); cur.Session != nil || len(cur.Chain) != 0 || cur.Network != "host" {
+		t.Errorf("current in a spoofed scope: %+v", cur)
+	}
+	// Nor does a session started there get the other one as its parent.
+	r = spoof(cliPath, "run", "-T", rmProfile, "--", cliPath, "current", "--json")
+	if cur := currentOf(t, r.stdout); cur.Session == nil || cur.Session.UID != uid || cur.Session.Parent != "" || len(cur.Chain) != 1 {
+		t.Errorf("session started in a spoofed scope: %+v (%v)", cur, r)
+	}
+
+	// Root inside a user's session (as with sudo) still sees it.
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", victim.PID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg := strings.TrimPrefix(strings.TrimSpace(string(data)), "0::")
+	out, err := sh(fmt.Sprintf("echo $$ > '/sys/fs/cgroup%s/cgroup.procs' && %s current --json", cg, cliPath))
+	if cur := currentOf(t, out); cur.Session == nil || cur.Session.ID != victim.ID {
+		t.Errorf("root in the session's scope: %+v (%v)", cur, err)
 	}
 }

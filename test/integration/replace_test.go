@@ -160,3 +160,41 @@ func TestImportReplace(t *testing.T) {
 		t.Fatalf("old profile after a failed replace: %v", r)
 	}
 }
+
+// Issue #137: when the old profile file does not load, its settings cannot
+// be kept. --replace refuses and changes nothing.
+func TestImportReplaceBrokenProfile(t *testing.T) {
+	conf := rmConfig(t)
+	importRm(t, rmProfile, conf)
+	prof, secrets := "/etc/vpncell/profiles.d/"+rmProfile+".toml", "/etc/vpncell/secrets/"+rmProfile
+	good := mustRead(t, prof)
+	broken := good + "\n[routing]\nroutes = [\"10.99.0.0/24\"\n"
+	if err := os.WriteFile(prof, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := dirSnapshot(t, secrets)
+	for _, extra := range [][]string{nil, {"--user", userAllowed}} {
+		r := root(t, append(append([]string{"import", "--replace"}, extra...), rmProfile, conf)...)
+		if r.code == 0 || !strings.Contains(r.stderr, prof+" does not load") || !strings.Contains(r.stderr, "Fix the file") {
+			t.Fatalf("replace of a broken profile not refused: %v", r)
+		}
+	}
+	if mustRead(t, prof) != broken || !sameSnapshot(files, dirSnapshot(t, secrets)) {
+		t.Errorf("a refused replace changed files")
+	}
+	// Fixed, it works, and the settings are kept.
+	if err := os.WriteFile(prof, []byte(broken+"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := root(t, "import", "--replace", rmProfile, conf); r.code != 0 || !strings.Contains(r.stdout, "[access], [routing]") {
+		t.Fatalf("replace of the fixed profile: %v", r)
+	}
+	// The way out the message names: remove the broken profile.
+	if err := os.WriteFile(prof, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := root(t, "remove", rmProfile); r.code != 0 {
+		t.Fatalf("remove of a broken profile: %v", r)
+	}
+	importRm(t, rmProfile, conf)
+}

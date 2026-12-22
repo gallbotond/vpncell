@@ -98,7 +98,7 @@ func (d *Daemon) handleExec(c *caller, conn *control.Conn, req *control.Request,
 	}
 	id := randomHex(6)
 	// Nested session: the command was started from inside another session.
-	parent := d.callerSession(c.PID)
+	parent := d.callerSession(c)
 	chain := append(d.chain(parent), control.SessionRef{ID: id, Profile: p.Name})
 	spec := session.Spec{
 		Chain: chain,
