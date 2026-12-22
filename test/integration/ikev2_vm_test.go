@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +110,15 @@ func TestVMIKEv2(t *testing.T) {
 			waitFor(t, 30*time.Second, "page behind the gateway", page)
 			st := statusOf(t, p)
 			ifid := xfrmIfID(t, st.Interface)
+
+			// The path has 1460, the host's link 1500. A tunnel that starts
+			// with more than the path carries hangs on full-size replies
+			// until the host has learned better (kept for 10 minutes).
+			if out, err := netnsExec(p, "cat", "/sys/class/net/"+st.Interface+"/mtu"); err != nil {
+				t.Errorf("mtu: %v %s", err, out)
+			} else if m, _ := strconv.Atoi(strings.TrimSpace(out)); m < 1280 || m > 1360 {
+				t.Errorf("tunnel MTU %d, want 1280 to 1360", m)
+			}
 
 			// No NAT on the way: plain ESP.
 			sas, _, encap := assertHostXfrm(t, ifid)

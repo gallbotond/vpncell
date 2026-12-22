@@ -416,10 +416,10 @@ func TestTunnelMTU(t *testing.T) {
 	if got := TunnelMTU(netip.Addr{}, true); got != fallbackMTU {
 		t.Errorf("no peer: %d", got)
 	}
-	if got := TunnelMTU(netip.MustParseAddr("127.0.0.1"), false); got != 1500-espOverhead {
+	if got := TunnelMTU(netip.MustParseAddr("127.0.0.1"), false); got != pathMTU-espOverhead {
 		t.Errorf("loopback: %d", got)
 	}
-	if got := TunnelMTU(netip.MustParseAddr("::1"), true); got != 1500-espOverhead6 && got != fallbackMTU {
+	if got := TunnelMTU(netip.MustParseAddr("::1"), true); got != max(pathMTU-espOverhead6, minMTU6) && got != fallbackMTU {
 		t.Errorf("IPv6 loopback: %d", got)
 	}
 }

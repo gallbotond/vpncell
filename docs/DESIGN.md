@@ -1014,7 +1014,7 @@ vpncelld ── vici (/run/vpncell/charon.vici) ──▶ vpncell-charon.service
   `PLUTO_IF_ID_OUT` against the profile.
   - `up-client`/`up-client-v6`: addresses `PLUTO_MY_SOURCEIP4_n/32` and
     `PLUTO_MY_SOURCEIP6_n/128` on `vpnik<N>` inside the namespace, MTU (the
-    path MTU minus ESP overhead; IK2 measures it, 1400 in the spike), link
+    path MTU, taken as 1420 at most, minus ESP overhead, 4.6.6), link
     up, the profile's `routing.routes`. Then `pushed.json` (DNS from
     `PLUTO_DNS4_n`/`PLUTO_DNS6_n`; the remote selectors as reported
     routes, #15) and the DNS files.
@@ -1283,11 +1283,19 @@ Options:
   `dpd_action = clear` for every login: charon drops the IKE_SA and the
   daemon connects again, with a reason and its backoff. `restart` would
   try exactly once more, silently.
+- **MTU** (IK4): the host knows only its own link's MTU (1500) until a router
+  on the way complains, and full-size packets *from* the gateway may be lost
+  without anyone telling the client. On the path to `free-vm` (1460) the
+  first connections hung. So the hook assumes 1420 at most for the path, or
+  less if the host already learned less.
 - **NAT** (IK4): ESP in UDP. When the NAT forgets its mapping and gives
   new ports, traffic is back in about 4 s with the same IKE_SA.
 - **Reauthentication** (RFC 4478, the gateway limits the lifetime of a
   login): charon logs in again before the end, make-before-break, maybe
-  with another virtual IP (the hook replaces the address). With a password
+  with another virtual IP (the hook replaces the address). The gateway's
+  packets of about 50 ms are lost: it switches to the new SAs when it
+  answers, and charon takes that answer only after `receive_delay`
+  (measured: 5 of 1250 pings, one every 10 ms). With a password
   it cannot; the tunnel lives until the gateway ends it, then the daemon
   logs in. `over_time = 90s` is how long before the end charon starts.
   With the default (10% of `rekey_time`, 24 min) and a lifetime below that,

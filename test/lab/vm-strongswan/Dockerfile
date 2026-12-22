@@ -4,7 +4,7 @@
 # the password are mounted from /opt/vpn-lab/strongswan/swanctl on the VM).
 FROM debian:12-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends charon-systemd strongswan-swanctl libcharon-extra-plugins \
+ && apt-get install -y --no-install-recommends charon-systemd strongswan-swanctl libcharon-extra-plugins libcharon-extauth-plugins \
       libstrongswan-standard-plugins iptables iproute2 busybox ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY strongswan.conf /etc/strongswan-lab.conf

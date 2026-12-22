@@ -72,7 +72,7 @@ setup)
 		fi
 		cp swanctl/x509ca/ca.pem client/ca.pem
 		cd $dir
-		$compose up -d strongswan
+		$compose up -d --force-recreate strongswan
 	REMOTE
 	;;
 esac

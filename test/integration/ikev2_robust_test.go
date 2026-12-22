@@ -6,6 +6,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -140,14 +142,40 @@ func TestIKEv2Robust(t *testing.T) {
 	t.Run("reauthentication", func(t *testing.T) {
 		l := start(t, "lease")
 		old := sa(t)
+		// The gateway uses the new SAs when it sends its answer; vpncell's
+		// charon takes that answer 50 ms later (receive_delay). Packets of the
+		// gateway in between are lost: one every 10 ms shows how many.
+		type result struct {
+			out string
+			err error
+		}
+		ping := make(chan result, 1)
+		go func() {
+			out, err := netnsExec(p, "ping", "-q", "-i", "0.01", "-w", "14", "10.99.0.10")
+			ping <- result{out, err}
+		}()
 		waitFor(t, 30*time.Second, "a new login", func() bool { n := sa(t); return n.IsEstablished() && n.UniqueID != old.UniqueID })
-		time.Sleep(3 * time.Second)
-		steady(t, l, "reauthentication")
-		// Not again and again (over_time).
 		n := sa(t).UniqueID
-		time.Sleep(4 * time.Second)
+		r := <-ping
+		var sent, got int
+		if m := regexp.MustCompile(`(\d+) packets transmitted, (\d+) received`).FindStringSubmatch(r.out); m != nil {
+			sent, _ = strconv.Atoi(m[1])
+			got, _ = strconv.Atoi(m[2])
+		}
+		t.Logf("%d of %d pings lost, one every 10 ms", sent-got, sent)
+		if sent < 500 || sent-got > 15 {
+			t.Errorf("reauthentication interrupts the tunnel for more than 150 ms: %v %s", r.err, r.out)
+		}
+		// A request can fall into the gap (curl gives up after 1 s).
+		if !l.alive() || l.failCount() > 1 || l.okCount() == 0 {
+			t.Errorf("traffic interrupted: ok=%d fail=%d", l.okCount(), l.failCount())
+		}
+		if st := statusOf(t, p); st.State != "up" {
+			t.Errorf("%+v", st)
+		}
+		// Not again and again (over_time).
 		if m := sa(t).UniqueID; m != n {
-			t.Errorf("logged in again after 4 s: IKE_SA %s, %s", n, m)
+			t.Errorf("logged in again after some seconds: IKE_SA %s, %s", n, m)
 		}
 	})
 	t.Run("reauthentication with a password", func(t *testing.T) {
