@@ -422,6 +422,11 @@ func (d *Daemon) watchHostNetwork() {
 				continue
 			}
 			d.backends[p.Backend].OnHostNetworkChange(d.ctx, p, rt.ifname)
+			// A tunnel that failed while the host was offline does not wait
+			// for the end of its backoff.
+			rt.mu.Lock()
+			rt.retryAt = time.Time{}
+			rt.mu.Unlock()
 		}
 	}
 }

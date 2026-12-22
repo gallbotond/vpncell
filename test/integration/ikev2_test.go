@@ -138,6 +138,11 @@ func importIK(name string, s *lab.Server, caFile string, extra ...string) error 
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(f))
+	return importIKFile(name, f)
+}
+
+// importIKFile imports an IKEv2 profile from its import file.
+func importIKFile(name, f string) error {
 	out, err := run("", cliPath, "import", "--replace", "--user", userAllowed, "--user", browserUser, name, "--ikev2", f)
 	if err != nil {
 		return fmt.Errorf("import %s: %v: %s", name, err, out)

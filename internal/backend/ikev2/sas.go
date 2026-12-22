@@ -13,8 +13,13 @@ import (
 
 // SA is one IKE_SA from vici's list-sas, with its CHILD_SAs.
 type SA struct {
-	Name       string
-	State      string // CONNECTING, ESTABLISHED, REKEYING, DELETING…
+	Name  string
+	State string // CONNECTING, ESTABLISHED, REKEYING, DELETING…
+	// UniqueID is charon's number for the IKE_SA. SPI is the initiator's
+	// SPI: a rekey changes it.
+	UniqueID, SPI string
+	// Active are the tasks whose request waits for the gateway's answer.
+	Active     []string
 	LocalVIPs  []netip.Addr
 	RemoteHost string
 	RemotePort int
@@ -52,6 +57,17 @@ func (s SA) Installed() (ChildSA, bool) {
 	return ChildSA{}, false
 }
 
+// current picks the IKE_SA that carries the traffic. A connection has two
+// for a moment while charon logs in again (reauthentication).
+func current(sas []SA) SA {
+	for _, sa := range sas {
+		if _, ok := sa.Installed(); ok && sa.IsEstablished() {
+			return sa
+		}
+	}
+	return sas[0]
+}
+
 // ParseSAs parses one list-sa event message ({<ike name>: {…}, …}). Unknown
 // keys and values that do not parse are ignored: charon's output is not
 // trusted to be well-formed, and Status must not fail on a field it does
@@ -63,7 +79,8 @@ func ParseSAs(m *vici.Message) []SA {
 		if !ok {
 			continue
 		}
-		sa := SA{Name: k, State: str(sec.Get("state")), RemoteHost: str(sec.Get("remote-host"))}
+		sa := SA{Name: k, State: str(sec.Get("state")), RemoteHost: str(sec.Get("remote-host")),
+			UniqueID: str(sec.Get("uniqueid")), SPI: str(sec.Get("initiator-spi")), Active: list(sec.Get("tasks-active"))}
 		sa.RemotePort, _ = strconv.Atoi(str(sec.Get("remote-port")))
 		sa.Established, _ = strconv.ParseInt(str(sec.Get("established")), 10, 64)
 		for _, v := range list(sec.Get("local-vips")) {

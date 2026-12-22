@@ -140,13 +140,6 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 	if o.WantIPv6() {
 		vips = append(vips, "::")
 	}
-	// Detect a dead gateway. charon connects again by itself, except with
-	// a password: that is not in charon then (secrets.go), so charon drops the
-	// IKE_SA and the daemon brings the profile up again.
-	dpd := "restart"
-	if o.Auth == profile.IKEAuthEAPMSCHAPv2 {
-		dpd = "clear"
-	}
 	var ts []string
 	for _, pf := range o.Selectors() {
 		ts = append(ts, pf.String())
@@ -158,7 +151,10 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 		"if_id_out", fmt.Sprint(ifID),
 		"updown", updownCommand(hook, p.Name),
 		"start_action", "none",
-		"dpd_action", dpd,
+		// A dead gateway: charon drops the IKE_SA, and the daemon brings the
+		// profile up again. "restart" would try once, without a reason for
+		// status, and has no password (secrets.go).
+		"dpd_action", "clear",
 		"close_action", "none",
 	); err != nil {
 		return nil, err
@@ -179,6 +175,11 @@ func BuildConn(p *profile.Profile, ifID uint32, hook string, c *Credentials) (*v
 		"vips", vips,
 		"mobike", o.MOBIKEEnabled(),
 		"dpd_delay", "30s",
+		// How long before the end of the lifetime the gateway gives a login
+		// (AUTH_LIFETIME, RFC 4478) charon logs in again. With a lifetime
+		// below this it does so at once, again and again. The default is 10% of
+		// the rekey time: 24 minutes (test/ikspike, TestRobustness).
+		"over_time", "90s",
 		"local", local,
 		"remote", remote,
 		"children", children,

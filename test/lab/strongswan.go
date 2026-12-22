@@ -449,6 +449,14 @@ func (s *Server) RelayIKE() error {
 	return nil
 }
 
+// RebindIKERelay gives the client a new address:port at the responder, as a
+// NAT on the way does when it loses its mapping.
+func (s *Server) RebindIKERelay() {
+	for _, f := range s.relay {
+		f.rebind()
+	}
+}
+
 // StopIKERelay stops the relay: the responder becomes unreachable from the
 // host namespace (the tunnel's SAs and the responder stay).
 func (s *Server) StopIKERelay() {

@@ -1224,6 +1224,19 @@ the routes are applied inside the namespace by vpncell. If charon dies,
 its SAs stay in the kernel until they expire, and vpncell replaces them
 when it starts a new one.
 
+**When the network changes** (another Wi-Fi, a resume from suspend): if the
+gateway supports MOBIKE, the tunnel moves to the new address within a
+second and keeps running. If not, vpncell logs in again, which takes some
+seconds. After each change it checks that the gateway still answers and
+reconnects if not, within about 15 s. A gateway that dies while the
+network stays the same is noticed within 80 s (30 s of silence, then
+4 unanswered requests); vpncell then tries again until it is back.
+Meanwhile the profile has no network (fail closed).
+
+**Firewalls on the way:** without NAT between you and the gateway, IKEv2
+uses plain ESP (IP protocol 50) instead of UDP 4500. A firewall that lets
+only UDP through then breaks the tunnel: it is `up`, but nothing arrives.
+
 ## Import safety
 
 Imported configs are untrusted. Nothing from a config is ever executed.
