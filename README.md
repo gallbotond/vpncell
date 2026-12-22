@@ -423,6 +423,10 @@ tls-crypt) are deleted and listed. The new files are written to a staging
 folder first and swapped in only when the new profile file is written, so
 a failed `--replace` leaves the old profile as it was.
 
+If the old profile file does not load (for example a typo), `--replace`
+refuses and changes nothing, because it cannot keep the settings. Fix the
+file, or remove the profile and import it as a new one.
+
 ### Removing a profile
 
 ```bash
@@ -434,7 +438,9 @@ This deletes `/etc/vpncell/profiles.d/work.toml` and
 SOCKS port. While the profile is up or has sessions, `remove` refuses, like
 `down`: `--force` takes it down first (its sessions keep running without
 network; the namespace goes when the last one exits), `--kill` ends the
-sessions. Config files that a hand-written profile keeps outside
+sessions. After `--force` you can import the same name again only when
+those sessions have ended: they would get the new profile's network.
+Config files that a hand-written profile keeps outside
 `secrets/<name>/` are listed, not deleted. Firefox containers mapped to the
 profile show an error page (never a direct connection) until you map them
 to another profile.
