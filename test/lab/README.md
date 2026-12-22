@@ -251,8 +251,10 @@ sends each client's datagrams to the responder from the responder's
 responder answers a client at that address. The relay changes the source
 address and port, so charon detects NAT, moves to port 4500 and uses ESP in
 UDP: `TestIKEv2Skeleton` asserts `encap espinudp` on every SA and that the
-loopback capture shows packets to port 4500. Raw ESP waits for the
-`free-vm` tests (IK4). `StopIKERelay` makes the responder silent (the
+loopback capture shows packets to port 4500. Raw ESP is tested with
+strongSwan on `free-vm` (`TestVMIKEv2`; `test/lab/vm-strongswan`, README
+"Test VM changes"). `RebindIKERelay` gives the client new ports, as a NAT
+that lost its mapping does. `StopIKERelay` makes the responder silent (the
 unreachable test). Nothing is added to the host namespace: no address, no
 route, no firewall rule; the relay's sockets are UDP listeners on
 `127.0.99.<index>:500/4500`, which `HostState` lists as "UDP 500/4500
@@ -274,7 +276,16 @@ made at runtime. It also adds the pool `fd97:<index>::/112` and IPv6
 between the two lab namespaces. `RelayIKE6` relays `[::1]:500/4500`, for
 IPv6 outside the tunnel; there is one IPv6 loopback address, so only one
 responder at a time can use it. The tests create the responder `ikgw3` (47)
-and the profiles `t-ik3` and `t-ik3b`, and remove them.
+and the profiles `t-ik3` and `t-ik3b`, and remove them. `ReauthTime` makes
+the gateway limit the lifetime of a login; `DropIKE` ends a variant's
+tunnels at the responder only (with the relay stopped, the client does not
+hear of it).
+
+**Address changes** are tested in `test/ikspike` (`TestRobustness`, `make
+spike-ikev2`), where a namespace plays the host: MOBIKE, no MOBIKE, 15 s
+offline, a NAT, a dead gateway, reauthentication, a system strongSwan next
+to vpncell's charon, and vpncell's own check (`ikev2.CheckPath`). The real
+host's addresses never change for a test.
 
 The IKEv2 tests never touch the user's own profiles: each test records
 their states and the daemon's journal and fails if one of them changed

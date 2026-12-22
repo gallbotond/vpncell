@@ -184,6 +184,17 @@ func (f *forwarder) udpReturn(key string, client net.Addr, up *net.UDPConn) {
 	}
 }
 
+// rebind closes the upstream sockets: the next datagram of a client leaves
+// from a new port, like a NAT that forgot its mapping.
+func (f *forwarder) rebind() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for k, u := range f.udpPeers {
+		u.Close()
+		delete(f.udpPeers, k)
+	}
+}
+
 // Close stops listening, closes every forwarded connection and waits until
 // all of the forwarder's goroutines have finished.
 func (f *forwarder) Close() {

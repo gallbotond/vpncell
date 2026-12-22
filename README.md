@@ -1230,6 +1230,19 @@ the routes are applied inside the namespace by vpncell. If charon dies,
 its SAs stay in the kernel until they expire, and vpncell replaces them
 when it starts a new one.
 
+**When the network changes** (another Wi-Fi, a resume from suspend): if the
+gateway supports MOBIKE, the tunnel moves to the new address within a
+second and keeps running. If not, vpncell logs in again, which takes some
+seconds. After each change it checks that the gateway still answers and
+reconnects if not, within about 20 s. A gateway that dies while the
+network stays the same is noticed within 80 s (30 s of silence, then
+4 unanswered requests); vpncell then tries again until it is back.
+Meanwhile the profile has no network (fail closed).
+
+**Firewalls on the way:** without NAT between you and the gateway, IKEv2
+uses plain ESP (IP protocol 50) instead of UDP 4500. A firewall that lets
+only UDP through then breaks the tunnel: it is `up`, but nothing arrives.
+
 ## Import safety
 
 Imported configs are untrusted. Nothing from a config is ever executed.
@@ -1385,6 +1398,30 @@ of every edited file are next to it as `*.bak-vpncell-<timestamp>`):
    shared that key too. `vpncell-test` stays but is unused. OpenVPN has the
    same problem: `vm-ovpn.ovpn` is one certificate, so two machines on it
    knock each other off.
+
+8. **strongSwan container for the IKEv2 tests** (2026-12-22, IK4, #95). A
+   new service `strongswan` (image `vpncell-lab-strongswan:1`, Debian 12's
+   strongSwan 5.9, 64 MB memory limit, about 6 MB used) in
+   `/opt/vpn-lab/docker-compose.strongswan.yml`, an override file like
+   ocserv's: `docker-compose.yml` is **not edited**. Files, a CA, the
+   certificates and the test account are in `/opt/vpn-lab/strongswan/`
+   (sources: `test/lab/vm-strongswan/`; set up by
+   `test/scripts/vm-strongswan-setup.sh`, which builds the image on the test
+   host, because the VM could not resolve public names that day, and writes
+   the client's files, root-only, to `/var/lib/vpncell-test/vm/vm-ik/`).
+   Two new Docker networks: `vpn-lab_ik4` (`172.30.5.0/24`) and
+   `vpn-lab_ik6`, a /112 of the IPv6 range that GCP routes to the VM. So the
+   gateway has a public IPv6 address of its own without NAT, which plain ESP
+   needs. Docker does not filter that network; the GCP firewall does.
+   Clients get `10.205.0.0/24` and `fd97:205::/112`, DNS 1.1.1.1, a full
+   tunnel, and the page at `10.99.0.10`. Remove it with
+   `test/scripts/vm-strongswan-setup.sh remove`.
+9. **GCP firewall rule `allow-vpn-lab-ikev2-v6`** (2026-12-22, project
+   `free-vm-1792444052`, network `free-net`): ingress `udp:500`, `udp:4500`
+   and `esp` from `::/0`. Created with `gcloud compute firewall-rules
+   create` after the user approved it; delete it with `gcloud compute
+   firewall-rules delete allow-vpn-lab-ikev2-v6` when the IKEv2 tests no
+   longer need the VM. No cost.
 
 Client configs downloaded from openvpn-ui now work as they are;
 `test/scripts/vm-fetch-configs.sh` no longer rewrites them.

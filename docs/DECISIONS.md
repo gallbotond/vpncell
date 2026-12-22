@@ -238,6 +238,10 @@ Decided by the build session (the issue left the choice open; DESIGN.md
   confuse (same identities, other credentials) cannot be up together
   (DESIGN.md §4.6.7). The gateway's search domains are not available with
   strongSwan 6.0.4; `dns_search` in the import file replaces them.
+- **IKEv2 reconnects (IK4):** only the daemon reconnects, never charon
+  (`dpd_action = clear`). vpncell still refuses IKEv2 while a system
+  strongSwan runs: both work side by side, but the other one changes the
+  host's `ip rule`s (DESIGN.md §4.6.5, §4.6.6).
 - **Deferred:** legacy Cisco IPsec (IKEv1 + XAuth, `vpnc`, `.pcf` files).
   Fortinet SSL VPN gets no special effort: Fortinet removed SSL VPN tunnel
   mode in FortiOS 7.6.3, and its users move to IKEv2.

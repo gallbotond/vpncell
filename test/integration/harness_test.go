@@ -247,6 +247,11 @@ func setup() error {
 				return err
 			}
 		}
+		if useIK {
+			if err := setupIKEv2VM(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

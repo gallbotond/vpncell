@@ -40,7 +40,9 @@ func TestStrongswanConf(t *testing.T) {
 	for _, want := range []string{"load_modular = no", "port = 0 ", "port_nat_t = 0", "install_routes = no", "install_virtual_ip = no",
 		"routing_table = 0", "socket = unix:///run/vpncell/charon.vici", "dns_handler = yes",
 		// time to load a password after the gateway proved itself (secrets.go)
-		"receive_delay = 50 ", "receive_delay_type = 35 ", "receive_delay_request = no"} {
+		"receive_delay = 50 ", "receive_delay_type = 35 ", "receive_delay_request = no",
+		// a dead gateway is given up after 47 s (path.go)
+		"retransmit_tries = 3\n"} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("strongswan.conf lacks %q", want)
 		}

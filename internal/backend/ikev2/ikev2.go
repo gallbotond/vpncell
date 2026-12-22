@@ -98,6 +98,10 @@ type Backend struct {
 	inMu    sync.Mutex
 	inLogin map[string][]string
 
+	// checking: the profiles whose path is being checked (path.go).
+	checkMu  sync.Mutex
+	checking map[string]bool
+
 	failMu sync.Mutex
 	fails  map[string]failure
 }
@@ -105,7 +109,7 @@ type Backend struct {
 // New returns the backend; hook is the vpncelld path for the updown
 // script.
 func New(log *slog.Logger, hook string) *Backend {
-	return &Backend{Log: log, Hook: hook, active: map[string]bool{}, logins: map[string]login{}, inLogin: map[string][]string{}, fails: map[string]failure{}}
+	return &Backend{Log: log, Hook: hook, active: map[string]bool{}, logins: map[string]login{}, inLogin: map[string][]string{}, checking: map[string]bool{}, fails: map[string]failure{}}
 }
 
 // IfPrefix implements backend.Backend.
@@ -629,6 +633,9 @@ func (b *Backend) Adopt(ctx context.Context, p *profile.Profile, ifname string) 
 	if !linkInNS(p.Name, ifname) {
 		return false, nil
 	}
+	if ifid, err := IfID(ifname); err != nil || kernelLost(current(sas), ifid) {
+		return false, nil
+	}
 	b.mu.Lock()
 	b.active[p.Name] = true
 	if c, err := ReadCredentials(p); err == nil {
@@ -718,7 +725,11 @@ func (b *Backend) Status(ctx context.Context, p *profile.Profile, ifname string)
 	if err != nil || len(sas) == 0 || !link {
 		return st, nil
 	}
-	sa := sas[0]
+	sa := current(sas)
+	if ifid, err := IfID(ifname); err == nil && kernelLost(sa, ifid) {
+		b.Log.Warn("ikev2: the kernel's IPsec entries of the tunnel are gone (another IPsec program flushed them?)", "profile", p.Name)
+		return st, nil // not present: brought up again
+	}
 	st.Present = true
 	if a, err := netip.ParseAddr(sa.RemoteHost); err == nil && sa.RemotePort > 0 {
 		st.Endpoints = []netip.AddrPort{netip.AddrPortFrom(a.Unmap(), uint16(sa.RemotePort))}
@@ -782,11 +793,4 @@ func carried(ts []netip.Prefix, vips []netip.Addr) (routes []netip.Prefix, full 
 		full = full || r.Bits() == 0 && (r.Addr().Is4() || !has4)
 	}
 	return routes, full
-}
-
-// OnHostNetworkChange implements backend.Backend. MOBIKE moves the IKE_SA
-// to a new address by itself (on by default); a gateway without MOBIKE and
-// the other cases are IK4's (DESIGN.md §4.6.9).
-func (b *Backend) OnHostNetworkChange(ctx context.Context, p *profile.Profile, ifname string) {
-	b.Log.Debug("ikev2: host network changed; MOBIKE handles it", "profile", p.Name)
 }
