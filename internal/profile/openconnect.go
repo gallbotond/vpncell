@@ -36,6 +36,14 @@ type OpenConnect struct {
 // OpenConnect protocols and login methods.
 const (
 	ProtocolAnyConnect = "anyconnect"
+	// The other vendors (OC8, DESIGN.md §4.5.10): the names are
+	// openconnect's own --protocol values.
+	ProtocolGlobalProtect = "gp"       // Palo Alto GlobalProtect
+	ProtocolPulse         = "pulse"    // Ivanti / Pulse Connect Secure
+	ProtocolNC            = "nc"       // Juniper Network Connect
+	ProtocolF5            = "f5"       // F5 BIG-IP
+	ProtocolFortinet      = "fortinet" // FortiGate SSL VPN
+	ProtocolArray         = "array"    // Array Networks
 
 	LoginPasswordFile = "password-file"
 	LoginCertificate  = "certificate"
@@ -49,10 +57,32 @@ const (
 
 // supportedLogins are the login methods this build implements; the others
 // come with later layers (DESIGN.md §4.5.10).
-var supportedLogins = map[string]bool{LoginPasswordFile: true}
+var supportedLogins = map[string]bool{LoginPasswordFile: true, LoginCertificate: true, LoginInteractive: true, LoginSSO: true}
 
-// supportedProtocols: anyconnect first; OC8 adds the others.
-var supportedProtocols = map[string]bool{ProtocolAnyConnect: true}
+// Protocols lists the OpenConnect protocols a profile may use, in the order
+// messages show them.
+var Protocols = []string{ProtocolAnyConnect, ProtocolGlobalProtect, ProtocolPulse, ProtocolNC, ProtocolF5, ProtocolFortinet, ProtocolArray}
+
+// ValidProtocol reports whether p is one of Protocols.
+func ValidProtocol(p string) bool {
+	for _, q := range Protocols {
+		if p == q {
+			return true
+		}
+	}
+	return false
+}
+
+// ProtocolList is Protocols as "a, b, c" for messages.
+func ProtocolList() string { return strings.Join(Protocols, ", ") }
+
+// SSOSupported reports whether login = "sso" works with a protocol:
+// vpncell's SSO login is openconnect's --external-browser, which only
+// AnyConnect's single-sign-on-v2 uses. openconnect 9.12's GlobalProtect
+// SAML flow ignores it (it prints the SAML URL and wants the cookie back
+// through a form field), and the other vendors' SAML flows are not covered
+// (DESIGN.md §4.5.8, OC8).
+func SSOSupported(protocol string) bool { return protocol == ProtocolAnyConnect }
 
 // DTLSEnabled reports whether openconnect may use DTLS (default true).
 func (o *OpenConnect) DTLSEnabled() bool { return o.DTLS == nil || *o.DTLS }
@@ -81,8 +111,8 @@ func (o *OpenConnect) validate() error {
 	if o.Protocol == "" {
 		o.Protocol = ProtocolAnyConnect
 	}
-	if !supportedProtocols[o.Protocol] {
-		return fmt.Errorf("protocol: %q is not supported (supported: %s)", o.Protocol, ProtocolAnyConnect)
+	if !ValidProtocol(o.Protocol) {
+		return fmt.Errorf("protocol: %q is not supported (supported: %s)", o.Protocol, ProtocolList())
 	}
 	if len(o.ServerCert) == 0 {
 		return fmt.Errorf("server_cert: at least one pin-sha256: pin is required")
@@ -107,7 +137,10 @@ func (o *OpenConnect) validate() error {
 		return fmt.Errorf("login is required")
 	}
 	if !supportedLogins[o.Login] {
-		return fmt.Errorf("login: %q is not supported by this version (supported: %s)", o.Login, LoginPasswordFile)
+		return fmt.Errorf("login: %q is not supported by this version (supported: %s, %s, %s, %s)", o.Login, LoginPasswordFile, LoginCertificate, LoginInteractive, LoginSSO)
+	}
+	if o.Login == LoginSSO && !SSOSupported(o.Protocol) {
+		return fmt.Errorf("login: %q works only with protocol = %q (the %s protocol's single sign-on does not use openconnect's --external-browser)", LoginSSO, ProtocolAnyConnect, o.Protocol)
 	}
 	if o.User != "" {
 		if err := CheckLoginName(o.User); err != nil {
@@ -127,14 +160,34 @@ func (o *OpenConnect) validate() error {
 		if err := checkAbsPath(o.PasswordFile); err != nil {
 			return fmt.Errorf("password_file: %w", err)
 		}
+	case LoginCertificate:
+		if o.Cert == "" {
+			return fmt.Errorf("cert is required with login = %q", LoginCertificate)
+		}
+		fallthrough
 	default:
 		if o.PasswordFile != "" {
 			return fmt.Errorf("password_file is only for login = %q", LoginPasswordFile)
 		}
 	}
-	if o.Cert != "" || o.Key != "" {
-		// Client certificates come with OC3 (DESIGN.md §4.5.10).
-		return fmt.Errorf("cert/key: client certificates are not supported by this version")
+	// A client certificate can go with an automatic login (some gateways
+	// ask for both; DESIGN.md §4.5.2). Not with a login the user runs: it
+	// runs as the user, and the key is readable by root only.
+	if o.Cert != "" && (o.Login == LoginInteractive || o.Login == LoginSSO) {
+		return fmt.Errorf("cert: not supported with login = %q (the login runs as the user; the key is root-only)", o.Login)
+	}
+	if o.Cert != "" {
+		if err := checkAbsPath(o.Cert); err != nil {
+			return fmt.Errorf("cert: %w", err)
+		}
+	}
+	if o.Key != "" {
+		if o.Cert == "" {
+			return fmt.Errorf("key needs cert")
+		}
+		if err := checkAbsPath(o.Key); err != nil {
+			return fmt.Errorf("key: %w", err)
+		}
 	}
 	if o.ReconnectTimeout != 0 && (o.ReconnectTimeout < 10 || o.ReconnectTimeout > 86400) {
 		return fmt.Errorf("reconnect_timeout: %d out of range (10–86400 s)", o.ReconnectTimeout)

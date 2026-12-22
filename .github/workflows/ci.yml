@@ -3,9 +3,14 @@
 #
 # Docs-only pull requests (issue #126): the workflow always starts, so the
 # required checks `linux` and `cross-compile` always report. The `changes`
-# job decides; when the change is docs-only, the steps of those two jobs are
-# skipped one by one (not the jobs: a job-level skip may block the required
-# check). Rules for "docs-only": .github/scripts/docs-only.sh.
+# job decides (rules: .github/scripts/docs-only.sh). When the change is
+# docs-only, those two jobs skip their steps one by one and stay green; the
+# other jobs, which are not required, are skipped whole.
+#
+# GitHub counts a skipped required check as passing (issue #135), and a job
+# is skipped when a job it needs fails. So every job that needs `changes`
+# has `if: !cancelled()`, and only a successful `changes` job can say
+# docs-only: when it fails, everything runs.
 name: CI
 
 on:
@@ -54,9 +59,10 @@ jobs:
   linux:
     name: linux
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
-      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+      DOCS_ONLY: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
     steps:
       - name: Docs-only change, tests skipped
         if: env.DOCS_ONLY == 'true'
@@ -86,9 +92,10 @@ jobs:
   cross-compile:
     name: cross-compile
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
-      DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+      DOCS_ONLY: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true' }}
       CGO_ENABLED: "0"
       # Packages that must build on Windows and macOS. Each one is built
       # and vetted for every target; vet compiles the tests too, so a
@@ -97,6 +104,7 @@ jobs:
       PKGS: >-
         ./cmd/vpncell
         ./cmd/vpncell-native
+        ./cmd/vpncell-native-wsl
         ./internal/backend
         ./internal/brand
         ./internal/client
@@ -106,9 +114,12 @@ jobs:
         ./internal/importer
         ./internal/nmimport
         ./internal/ocauth
+        ./internal/platform
         ./internal/profile
         ./internal/reach
         ./internal/socks
+        ./internal/wslrelay
+        ./test/winbrowser
     steps:
       - name: Docs-only change, build skipped
         if: env.DOCS_ONLY == 'true'
@@ -130,3 +141,91 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go vet $PKGS
             echo "::endgroup::"
           done
+
+  # The WSL2 native messaging relay's copy loop on a real Windows runner
+  # (W5, #115). Its tests use a fake wsl.exe (the test binary itself), so
+  # they need no WSL distribution; the real wsl.exe runs on lab-win11.
+  windows-relay:
+    name: windows-relay
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go test -count=1 -v ./internal/wslrelay
+
+  # The .deb and the integration test binary for the WSL job below (W9,
+  # #119). Built once on Linux, as `make itest` and build-deb.sh do.
+  deb:
+    name: deb
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Cache extension/node_modules
+        uses: actions/cache@v4
+        with:
+          path: extension/node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('extension/package-lock.json') }}
+      - run: packaging/build-deb.sh 0.9.0+ci${{ github.run_number }}
+      - run: CGO_ENABLED=0 go test -c -tags integration -o bin/itest ./test/integration
+      - name: Bundle for the WSL job
+        run: |
+          set -eu
+          mkdir -p bundle/bin
+          git archive HEAD | tar -x -C bundle
+          cp bin/vpncell_*_amd64.deb bin/vpncell.xpi bin/itest bundle/bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wsl-bundle
+          path: bundle
+          retention-days: 3
+
+  # The integration suite inside a WSL2 distro in NAT mode (W9, #119,
+  # DESIGN.md §17.12). windows-latest is Windows Server 2025 with WSL 2
+  # preinstalled; it has no IPv6, so the tests against free-vm (IPv6-only
+  # endpoints) are left out, and no secrets are used. About 1 % of WSL2 jobs
+  # freeze here (actions/runner-images#14938): test/ci/wsl-nat.ps1 gives each
+  # step a timeout and one retry.
+  # ^TestBrowser (Linux Firefox, snap, in the distro) is left out: it needs
+  # a desktop session's portal, which a WSL2 distro has not, and Windows
+  # Firefox is what the Windows version ships (tested in test/winbrowser on
+  # lab-win11, W7).
+  wsl-nat:
+    name: wsl-nat
+    runs-on: windows-latest
+    needs: deb
+    # Not the default success(): that is also false when `changes`, which
+    # `deb` needs, has failed.
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wsl-bundle
+          path: ${{ github.workspace }}\bundle
+      - name: Suite in the distro (NAT mode)
+        shell: pwsh
+        run: >-
+          & "${{ github.workspace }}\bundle\test\ci\wsl-nat.ps1"
+          -Bundle "${{ github.workspace }}\bundle"
+          -TestArgs '-test.skip','^TestBrowser'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wsl-nat-logs
+          path: ${{ github.workspace }}\bundle\logs
+          if-no-files-found: ignore
+          retention-days: 7

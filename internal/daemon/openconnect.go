@@ -31,6 +31,7 @@ func (d *Daemon) importOpenConnect(req *control.ImportRequest, stage, dir string
 		URL: in.URL, Protocol: in.Protocol, ServerCert: in.ServerCert, AllowHosts: in.AllowHosts,
 		Usergroup: in.Usergroup, User: in.User, Login: in.Login, Password: in.Password,
 		HasPasswordFile: in.HasPassword, NoDTLS: in.NoDTLS, ReconnectTimeout: in.ReconnectTimeout,
+		Cert: in.Cert, Key: in.Key,
 	})
 	if err != nil {
 		return imported{}, rep, err
@@ -55,6 +56,15 @@ func (d *Daemon) importOpenConnect(req *control.ImportRequest, stage, dir string
 			return imported{}, nil, err
 		}
 		fmt.Fprintf(&b, "password_file = %s\n", tomlString(filepath.Join(dir, "password")))
+	}
+	if cc := cfg.ClientCert; cc != nil {
+		if err := dnsfiles.WriteAtomic(filepath.Join(stage, "cert.pem"), string(cc.CertPEM), 0o600); err != nil {
+			return imported{}, nil, err
+		}
+		if err := dnsfiles.WriteAtomic(filepath.Join(stage, "key.pem"), string(cc.KeyPEM), 0o600); err != nil {
+			return imported{}, nil, err
+		}
+		fmt.Fprintf(&b, "cert        = %s\nkey         = %s\n", tomlString(filepath.Join(dir, "cert.pem")), tomlString(filepath.Join(dir, "key.pem")))
 	}
 	if !cfg.DTLS {
 		b.WriteString("dtls        = false\n")

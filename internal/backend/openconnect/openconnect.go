@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	sdbus "github.com/coreos/go-systemd/v22/dbus"
@@ -136,6 +137,16 @@ func getUnit(ctx context.Context, p string) (unitInfo, error) {
 	return u, nil
 }
 
+// UnitRunning reports whether the profile's unit is active, starting,
+// stopping or waiting to restart.
+func UnitRunning(ctx context.Context, p string) (bool, error) {
+	u, err := getUnit(ctx, p)
+	if err != nil {
+		return false, err
+	}
+	return running(u.active), nil
+}
+
 func running(active string) bool {
 	switch active {
 	case "active", "activating", "deactivating", "reloading":
@@ -196,7 +207,7 @@ var reasonTexts = map[string][2]string{
 	ReasonServerCert:     {"the gateway's certificate matches none of the profile's pins", "if the gateway got a new key, import the profile again with its new pin; otherwise someone may be impersonating the gateway. Not retried"},
 	ReasonAuthFailure:    {"the gateway refused the user name or password", "check the login; vpncell does not retry a refused login, so the account is not locked. Fix it, then run vpncell up"},
 	ReasonLoginFailed:    {"the gateway refused the login or asked for something vpncell did not expect (a second factor, a password change, a message)", "see the log. Not retried"},
-	ReasonLoginNeeded:    {"the gateway needs a new login", "log in again"},
+	ReasonLoginNeeded:    {"a login is needed (none held, or the gateway refused or ended it)", "log in with: vpncell login <profile>"},
 	ReasonCookieRejected: {"the gateway refused the session it had just granted", "see the log. Not retried"},
 	ReasonUnreachable:    {"the gateway could not be reached", "check the network and the gateway's address; vpncell keeps trying"},
 	ReasonLost:           {"the connection to the gateway was lost", "vpncell keeps trying"},
@@ -212,6 +223,12 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	setReason := func(r string) {
 		t := reasonTexts[r]
 		st.Reason, st.ReasonText, st.Hint = r, t[0], t[1]
+		if r == ReasonUnreachable && p.OpenConnect.Cert != "" {
+			// A gateway that refuses the client certificate ends the TLS
+			// handshake, which looks like a dropped connection.
+			st.ReasonText = "the gateway could not be reached, or it refused the client certificate"
+			st.Hint = "check the network, the gateway's address and the client certificate (valid, from a CA the gateway trusts); vpncell keeps trying, and sends no password while TLS fails"
+		}
 		if s.At != 0 {
 			st.ReasonAt = time.Unix(s.At, 0)
 		}
@@ -224,6 +241,10 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 		if s.At != 0 {
 			st.ReasonAt = time.Unix(s.At, 0)
 		}
+	case s.Phase == PhaseFailed && s.Reason == ReasonLoginNeeded:
+		// Exit 2: no cookie, or the gateway refused it (DESIGN.md §4.5.5).
+		st.State, st.Present, st.Terminal = backend.StateLoginNeeded, true, true
+		setReason(ReasonLoginNeeded)
 	case s.Phase == PhaseFailed:
 		// oc-exec ended with a failure that is not retried (exit 2–5).
 		// This holds even if systemd's failed state was cleared.
@@ -248,6 +269,9 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 			}
 			st.Retries = int(u.restarts)
 		}
+	case u.active == "failed" && u.exitCode == 1 && u.exitStatus == ExitLoginNeeded:
+		st.State, st.Present, st.Terminal = backend.StateLoginNeeded, true, true
+		setReason(ReasonLoginNeeded)
 	case u.active == "failed" && u.exitCode == 1 && exitReasons[u.exitStatus] != "":
 		r := exitReasons[u.exitStatus]
 		st.State, st.Present, st.Terminal = "failed: "+r, true, true
@@ -257,18 +281,65 @@ func (b *Backend) status(u unitInfo, p *profile.Profile, ifname string) backend.
 	default:
 		st.State = backend.StateDown
 	}
+	if s.LoginExpires != 0 && (s.Phase == PhaseConnected || s.Phase == PhaseReconnecting) {
+		st.LoginExpires = time.Unix(s.LoginExpires, 0)
+	}
 	if data, err := os.ReadFile(PushedPath(p.Name)); err == nil && tun {
 		var pu openvpn.Pushed
 		if json.Unmarshal(data, &pu) == nil {
-			for _, d := range pu.DNS {
-				if a, err := netip.ParseAddr(d); err == nil {
-					st.PushedDNS = append(st.PushedDNS, a)
-				}
-			}
-			st.PushedSearch = pu.Search
+			pushedStatus(&st, pu)
 		}
 	}
 	return st
+}
+
+// pushedStatus fills in what the hook recorded: pushed DNS and search
+// domains, and the gateway's split routes (DESIGN.md §4.5.4; advisory,
+// like OpenVPN's pushed routes: vpncell routes the profile's own routes
+// into the tunnel).
+func pushedStatus(st *backend.Status, pu openvpn.Pushed) {
+	for _, d := range pu.DNS {
+		if a, err := netip.ParseAddr(d); err == nil {
+			st.PushedDNS = append(st.PushedDNS, a)
+		}
+	}
+	st.PushedSearch = pu.Search
+	st.SplitDNS = pu.SplitDNS
+	if !pu.RoutesKnown {
+		return
+	}
+	st.RoutesSource = "pushed"
+	var has4, has6 bool
+	for _, a := range pu.Addresses {
+		if pf, err := netip.ParsePrefix(a); err == nil {
+			st.Routes = append(st.Routes, pf.Masked())
+			has4, has6 = has4 || pf.Addr().Is4(), has6 || pf.Addr().Is6()
+		}
+	}
+	// Split include routes: only those of a family the tunnel has an
+	// address for (vpncell installs no IPv6 route without an IPv6
+	// address, and nothing at all for a family without one).
+	for _, r := range pu.Routes {
+		pf, err := netip.ParsePrefix(r)
+		if err != nil || (pf.Addr().Is6() && !has6) || (pf.Addr().Is4() && !has4) {
+			continue
+		}
+		st.Routes = append(st.Routes, pf)
+	}
+	// A family the gateway tunnels in full counts as its default route.
+	if pu.RedirectGateway && has4 {
+		st.Routes = append(st.Routes, netip.MustParsePrefix("0.0.0.0/0"))
+	}
+	if pu.RedirectGateway6 && has6 {
+		st.Routes = append(st.Routes, netip.MustParsePrefix("::/0"))
+	}
+	// "Full tunnel" only if every family the tunnel has is full.
+	st.RedirectGateway = (!has4 || pu.RedirectGateway) && (!has6 || pu.RedirectGateway6)
+	for _, r := range pu.Excluded {
+		if pf, err := netip.ParsePrefix(r); err == nil {
+			st.ExcludedRoutes = append(st.ExcludedRoutes, pf)
+		}
+	}
 }
 
 // inspectTun fills in addresses and byte counts from the tun in the
@@ -299,10 +370,34 @@ func (b *Backend) inspectTun(name, ifname string, st *backend.Status) bool {
 	return found
 }
 
-// OnHostNetworkChange implements backend.Backend. openconnect notices a
-// dead connection itself (DPD) and reconnects; the SIGUSR2 nudge of
-// DESIGN.md §4.5.7 comes with OC4.
-func (b *Backend) OnHostNetworkChange(ctx context.Context, p *profile.Profile, ifname string) {}
+// OnHostNetworkChange implements backend.Backend: after a host network
+// change or resume, a connected openconnect reconnects at once (SIGUSR2
+// to the unit's main process, oc-exec, which forwards it; DESIGN.md
+// §4.5.7). Only while the hook reports "connected" (the rule of §12 item
+// 37): one that is still connecting or reconnecting is left alone.
+func (b *Backend) OnHostNetworkChange(ctx context.Context, p *profile.Profile, ifname string) {
+	if s, ok := ReadState(p.Name); !ok || s.Phase != PhaseConnected {
+		b.Log.Debug("openconnect not connected; no reconnect signal", "profile", p.Name)
+		return
+	}
+	if err := killMain(ctx, UnitName(p.Name), syscall.SIGUSR2); err != nil {
+		b.Log.Debug("openconnect reconnect signal", "profile", p.Name, "err", err)
+		return
+	}
+	b.Log.Info("openconnect: reconnect after a host network change", "profile", p.Name)
+}
+
+// killMain signals the main process of a unit (a variable so that tests
+// can replace it). systemd answers an error for a unit without a main
+// process, for example one waiting to restart.
+var killMain = func(ctx context.Context, unit string, sig syscall.Signal) error {
+	c, err := systemd()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.KillUnitWithTarget(ctx, unit, sdbus.Main, int32(sig))
+}
 
 // CleanupUnits stops vpncell-openconnect@ units left from before a crash or
 // reboot (first daemon start since boot, and package removal).

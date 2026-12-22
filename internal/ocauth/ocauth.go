@@ -152,9 +152,17 @@ func Check(o *profile.OpenConnect, r Result) (Checked, error) {
 	if err := profile.CheckHost(u.Hostname()); err != nil {
 		return Checked{}, fmt.Errorf("the login's connect URL: %v", err)
 	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(cu, "?#") {
+		return Checked{}, fmt.Errorf("the login's connect URL has a query or a fragment")
+	}
 	host := u.Hostname()
 	if !HostAllowed(o, host) {
 		return Checked{}, fmt.Errorf("the login was redirected to %s, which is neither the gateway (%s) nor in the profile's allowed_hosts; add it with --allow-host if it belongs to the VPN", host, o.GatewayHost())
+	}
+	// The gateway's own host keeps the gateway's port; a host the profile
+	// allows for redirects may use any (DESIGN.md §4.5.8).
+	if strings.EqualFold(host, o.GatewayHost()) && portOf(u) != gatewayPort(o) {
+		return Checked{}, fmt.Errorf("the login's connect URL uses port %s, not the gateway's %s", portOf(u), gatewayPort(o))
 	}
 	c := Checked{Cookie: r.Cookie, ConnectURL: u.String()}
 	if r.Resolve != "" {
@@ -162,9 +170,31 @@ func Check(o *profile.OpenConnect, r Result) (Checked, error) {
 		if !ok {
 			return Checked{}, fmt.Errorf("the login's resolve entry %q does not name %s and an IP address", printableValue(r.Resolve), host)
 		}
-		c.Resolve = host + ":" + ip.String()
+		if _, perr := netip.ParseAddr(host); perr != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified()) {
+			// A host name must not be pointed at this machine or its link.
+			return Checked{}, fmt.Errorf("the login's resolve entry points %s at a local address", host)
+		}
+		// A gateway given as an IP address needs no name resolution:
+		// --resolve is only passed on for a host name.
+		if _, err := netip.ParseAddr(host); err != nil {
+			c.Resolve = host + ":" + ip.String()
+		}
 	}
 	return c, nil
+}
+
+func portOf(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	return "443"
+}
+
+func gatewayPort(o *profile.OpenConnect) string {
+	if u, err := url.Parse(o.Gateway); err == nil {
+		return portOf(u)
+	}
+	return "443"
 }
 
 // HostAllowed reports whether host is the profile's gateway host or one of
@@ -181,14 +211,16 @@ func HostAllowed(o *profile.OpenConnect, host string) bool {
 	return false
 }
 
-// resolveIP splits "host:ip" (the IP may be an IPv6 literal, with or
-// without brackets) for the expected host.
+// resolveIP splits "host:ip" for the expected host. The host part is the
+// host as openconnect prints it: an IPv6 literal comes in brackets
+// ("[2001:db8::1]:2001:db8::1", seen against a real gateway); the IP may
+// be an IPv6 literal, with or without brackets.
 func resolveIP(s, host string) (netip.Addr, bool) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != ':' {
 			continue
 		}
-		if !strings.EqualFold(s[:i], host) {
+		if !strings.EqualFold(s[:i], host) && !strings.EqualFold(s[:i], "["+host+"]") {
 			continue
 		}
 		v := strings.TrimSuffix(strings.TrimPrefix(s[i+1:], "["), "]")

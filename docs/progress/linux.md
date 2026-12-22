@@ -5,9 +5,41 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
-**OpenConnect layers OC2–OC6 (2026-11-30), in progress.** OC2 (#83,
-PR #122): the walking skeleton (password file, IPv4, full tunnel). See
-"New backends, layer 2". Next: OC3 (#84).
+**OC7 (#88, popup state and import from NetworkManager) done (2026-12-15),
+package 0.9.54** (PR #142; see "#88 OC7" in "New backends, layer 2 and up").
+The Firefox popup and badge show `login-needed` with the exact command
+(`vpncell login <profile>`), and `vpncell import --from-nm` reads
+NetworkManager-openconnect connections (nothing is copied out of
+NetworkManager's secrets except the form's user name and group; what has no
+vpncell equivalent is refused or listed). The popup has no login button: it
+shows the command and a Copy button (open item 25). Next: OC9 (#90) and the
+IKEv2 layers.
+
+**IK2 (#93, IKEv2 walking skeleton) done (2026-12-06), package 0.9.53**
+(PR #152; see "#93 IK2" in "New backends: IKEv2"). `backend = "ikev2"`:
+certificate login, virtual IPv4 and DNS from the configuration payload,
+full tunnel, one vpncell charon (`vpncell-charon.service`), one XFRM
+interface per profile, status from vici. The charon unit ships **without
+`NoNewPrivileges`** (the hook could not `setns` otherwise; you approved it,
+DESIGN.md 4.6.4). The host-network watcher now ignores IPv6 link-local
+changes (charon's start-up probe made it reconnect your OpenVPN profiles
+before; open item 23). Next: IK3 (#94) and the other layers.
+
+**OC8 (#89, other vendor protocols) done (2026-12-06), package 0.9.43**
+(PR #144; see "#89 OC8" in "New backends, layer 2 and up"). The OpenConnect
+backend now accepts `gp`, `pulse`, `nc`, `f5`, `fortinet` and `array`; only
+AnyConnect is tested end to end, GlobalProtect, F5, Fortinet and Juniper
+(`nc`) through the login phase against OpenConnect's fake servers, Pulse and
+Array not at all (README says so). Next: OC9 (#90) and the IKEv2 layers.
+
+**OpenConnect layers OC2–OC6 done (2026-11-30 to 2026-12-06).** All five
+are merged (PRs #122, #123, #130, #131, #132; issues #83–#87 closed): the
+password-file walking skeleton, IPv6 and certificates, robustness and the
+real IPv6 path to `free-vm`, the terminal login with `login-needed`, and the
+SSO login. Package 0.9.39 is installed. See "New backends, layer 2 and up"
+and "Open items for the user" (14–19). Next: OC7 (#88), OC8 (#89), OC9
+(#90), and the IKEv2 layers (IK2 #93 can start: its lab decision is
+DESIGN.md 4.6.10 item 6).
 
 **Backend layers 1 (2026-11-29) done.** OC1 (#82, PR #104): the ocserv
 lab server (`AddOcserv`, self-test `TestLabOcserv`). IK1 (#92, PR
@@ -97,6 +129,8 @@ that order, before the Windows and macOS design (#69).
 | Post-merge review of #74–#79: root-owner check on macOS too (`stat_unix.go`), `t.Fatal` off the test goroutine, DNS test server start race, one CI package list, AGENTS.md order of work. Deferred to #69: native tests on Windows/macOS, Windows errno mapping in `socks` | `fix/review-groundwork` | [#80](https://github.com/gallbotond/vpncell/pull/80) | merged |
 | #69 spike: userspace WireGuard + gVisor stack per profile behind the unchanged `internal/socks` (own module `test/spikes/wgnetstack`; overlap, no cross-talk, fail closed, no host access, real UDP); passes on ubuntu, windows and macOS runners (`spike-wgnetstack` workflow, not required). Design: #99 (approved 2026-11-29) | `chore/spike-wg-netstack` | [#98](https://github.com/gallbotond/vpncell/pull/98) | merged |
 | #69/#70 design: Windows via WSL2 (relay `vpncell-native-wsl.exe`), macOS userspace stack + SOCKS, packaging plan (DESIGN.md §17, decisions §17.13, DECISIONS.md "Supported platform"); approved 2026-11-29, review fixes af802c5 | `docs/design-windows-macos` | [#99](https://github.com/gallbotond/vpncell/pull/99) | merged |
+| Release workflow: tag `vX.Y.Z` tests, builds the `.deb` and unsigned `.xpi`, attaches both and `SHA256SUMS` to a GitHub release; no signing, no secrets. A tag with a hyphen makes a pre-release whose `.deb` version uses `~` (`0.10.0~rc1` sorts below `0.10.0`; review fix). Not yet run on GitHub (first tag is the first run) | `chore/release-workflow` | [#141](https://github.com/gallbotond/vpncell/pull/141) | merged |
+| #126 docs-only PRs skip the build and test steps (`changes` job, `.github/scripts/docs-only.sh`); #135 a failed `changes` job runs everything instead of skipping the required checks. Both paths checked on GitHub with temporary PRs | `chore/ci-docs-only` | [#127](https://github.com/gallbotond/vpncell/pull/127) | merged |
 
 ## Next backends: planning (2026-11-28)
 
@@ -356,6 +390,13 @@ passed before each run. Tests run against the installed package
 | Issue(s) / PR | Branch | PR | State |
 |---|---|---|---|
 | #83 OC2: OpenConnect walking skeleton (password file, IPv4, full tunnel); package 0.9.26, full suite pass | `feat/oc2-openconnect-skeleton` | [#122](https://github.com/gallbotond/vpncell/pull/122) | merged |
+| #84 OC3: IPv6, split routes, search domains, certificate login, failure reasons; package 0.9.28, full suite pass | `feat/oc3-openconnect-full` | [#123](https://github.com/gallbotond/vpncell/pull/123) | merged |
+| #85 OC4: robustness (reconnect, DTLS and the TLS fallback, key change, crash, backoff), overlap in the shared scenarios, ocserv on `free-vm` over IPv6; package 0.9.35, full suite pass | `feat/oc4-openconnect-robust` | [#130](https://github.com/gallbotond/vpncell/pull/130) | merged |
+| #86 OC5: interactive login (password and OTP in the terminal), `login-needed`, `tunnel_secret`; package 0.9.37, full suite pass | `feat/oc5-openconnect-login` | [#131](https://github.com/gallbotond/vpncell/pull/131) | merged |
+| #87 OC6: SSO login in the user's browser (ocserv 1.6 + Dex); package 0.9.39, full suite pass | `feat/oc6-openconnect-sso` | [#132](https://github.com/gallbotond/vpncell/pull/132) | open |
+| #89 OC8: other vendor protocols (`gp`, `pulse`, `nc`, `f5`, `fortinet`, `array`), fake-server lab (`AddFake`), login-phase tests; package 0.9.43, full suite pass | `feat/oc8-vendor-protocols` | [#144](https://github.com/gallbotond/vpncell/pull/144) | merged |
+| #88 OC7: `login-needed` in the Firefox popup and badge; `import --from-nm` for NetworkManager-openconnect; package 0.9.59, full suite pass except the free-vm tests (host IPv6 down, see below) | `feat/oc7-popup-nm-import` | [#142](https://github.com/gallbotond/vpncell/pull/142) | merged |
+| OpenConnect hook: split route cap 64 → 1024 (review finding on #123; the routes are only reported) | `fix/oc-split-route-cap` | [#139](https://github.com/gallbotond/vpncell/pull/139) | open |
 
 ### #83 OC2 (package 0.9.26)
 
@@ -400,6 +441,552 @@ passed before each run. Tests run against the installed package
 - GitGuardian flagged a made-up test password in the first push
   (incident 42434253, open item 13); the branch was rewritten before the
   merge, so it is not in `main`.
+
+### #84 OC3 (package 0.9.28)
+
+- Hook: the IPv6 address (`INTERNAL_IP6_NETMASK`, else `_ADDRESS/128`),
+  pushed search domains; the profile's `::/0` only with an IPv6 address
+  (IPv6 stays fail-closed otherwise). The gateway's split include/exclude
+  routes and split DNS are recorded in `pushed.json` and shown in `vpncell
+  status` (`gateway routes`, `excludes`, `split DNS`), not applied.
+- Certificate login: `--cert` (PEM with or without the key, or PKCS#12
+  without a passphrase, converted to PEM) and `--key`; encrypted keys and
+  PKCS#12 with a passphrase are rejected at import; the certificate is
+  stored as `cert.pem` and `key.pem` (0600 root). New dependency
+  `software.sslmate.com/src/go-pkcs12` v0.7.4. `cert` is refused with an
+  `interactive`/`sso` login (the login runs as the user; the key is
+  root-only).
+- Lab: `Lab.AddOcservWith(name, index, OcservOptions)`: IPv6 pool, split
+  include/exclude routes, domains, split DNS, certificate auth (CN is the
+  user), password + TOTP (`oathtool`), session timeout.
+- Measured with openconnect 9.12 (pinned in `TestOpenConnectOutputLines`
+  and the unit tests): login lines go to stderr; a dropped connection and
+  a refused client certificate print the same
+  `SSL connection failure: The TLS connection was non-properly
+  terminated.`; a made-up cookie gets `VPN service unavailable` (exit 1),
+  only a cookie of an ended session gets `Cookie was rejected by server`
+  (exit 2); ocserv logs one `using 'plain' authentication` line per login
+  session (the tests count it).
+- Review (fresh subagent), fixed on the branch: status decided IPv4 and
+  IPv6 full tunnel together (now per family, like vpnc-script); a refused
+  client certificate was not retried because `Server certificate verify
+  failed` counted as "the server answered" (now retried, status says it
+  may be the certificate); a CA-first bundle; `--key` without PEM;
+  specific PKCS#12 passphrase error; wording. DESIGN.md §4.5.4, §4.5.6.
+- Tests: unit and fuzz (client certificates, per-family routes, classifier
+  lines, `fullFamily`); integration (`RUN=OpenConnect`, 0.9.28, pass):
+  `IPv6SplitDomains` (v6 address and `::/0`, split routes reported, search
+  domain through `getent hosts web`, byte counts, host unchanged),
+  `SplitFamilies`, `Certificate` (PEM and PKCS#12; encrypted key and locked
+  PKCS#12 rejected), `FailureReasons` (wrong pin exit 4 with zero logins;
+  second factor exit 3 with one login; name not resolved, dropped
+  connection and refused client certificate retried), `OutputLines`, and
+  OC2's tests, plus an IPv4-only check (no IPv6 route, `curl -6` fails).
+  Full suite against 0.9.28 (with `free-vm`): 71 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
+
+### #85 OC4 (package 0.9.35)
+
+- Product: `OnHostNetworkChange` sends `SIGUSR2` to the unit's main process
+  (oc-exec forwards it) while the hook reports `connected` (unit test per
+  state). Everything else the layer lists (reconnect keeps the tun,
+  `Adopt`, restart after a crash, the backoff) was already in OC2's design
+  and is now tested.
+- Bug found on the real IPv6 path to `free-vm` (not by any lab test):
+  openconnect prints `RESOLVE` for an IPv6 gateway as `[addr]:addr`, which
+  the login check refused, so no IPv6-literal gateway worked. Fixed in
+  `internal/ocauth` (a literal address needs no `--resolve` anyway).
+- Lab: ocserv restartable (`RotateKey`: a hard stop and a new key;
+  `BlockUDP`: both directions in the lab namespace). OpenConnect profile
+  sets (two gateways; with WireGuard; with OpenVPN) join the shared
+  scenarios (overlap, fail closed, daemon restart and `kill -9`, SOCKS,
+  DNS, ping, thread-safety, browsers). New tests: reconnect keeps process,
+  tun and cookie (no new login, no restart); DTLS blocked at start (up over
+  TLS) and lost while up (345 UDP and 0 TCP packets before, TLS only after);
+  a key change gives `server-cert`, exit 4, not retried, with one login in
+  the journal (a reconnect, not a fresh login); `kill -9` of openconnect
+  (fail closed, restart, no leak); the restart waits grow (5.1, 7.7, 11.5,
+  17.2 s).
+- VM: `test/scripts/vm-ocserv-setup.sh` and `test/lab/vm-ocserv/` build an
+  ocserv container on `free-vm` (README "Test VM changes" 5 and 6: the
+  compose override file, and the GCP firewall rule
+  `allow-vpn-lab-ocserv-v6`, `tcp:443,udp:443` from `::/0`, approved by
+  the user). `TestVMOpenConnect`: page behind the gateway, the VM's IPv4
+  exit address through the NAT, pushed DNS, daemon restart and `kill -9`
+  during traffic, fail closed, capture on `ens18` (IPv6 packets to the
+  gateway on 443; nothing else to the endpoint but the VPN ports of the
+  user's own live profiles; no marker in clear text);
+  `TestVMOpenConnectOverlap` with `vm-wg` and `vm-ovpn`.
+- Found while running the VM tests (item 7 of README "Test VM changes"):
+  the Windows track's WSL2 distro and this host both used the wg-easy
+  client `vpncell-test`. WireGuard accepts a handshake only with a newer
+  timestamp than the last one from that key, so the machine with the clock
+  behind was locked out (handshakes unanswered, server still showing the
+  other machine's). This host now has its own client `vpncell-test-host`.
+  Anyone running the suite from another machine should use its own client.
+- The shared harness now needs ocserv, openconnect, openssl and oathtool
+  (since OC2); `VPNCELL_TEST_OC=0` turns the OpenConnect lab and its
+  tests off for hosts without them (the WSL2 distro). The VM tests need
+  `/var/lib/vpncell-test/vm/vm-oc.env` (`test/scripts/vm-ocserv-setup.sh`).
+- Review (fresh subagent), fixed on the branch: the SIGUSR2 path had no
+  unit test; the reconnect, key-change and DTLS tests were too weak
+  (shown above); the ICMP leak exemption was tied to WireGuard and
+  OpenVPN ports; the VM script put the password on a command line.
+- Package number: the Windows track built its own `0.9.29` (from `main`,
+  inside WSL2) at the same time as this track's `0.9.29`; they are different
+  builds. This track continued with 0.9.30 and 0.9.31.
+- Full suite against 0.9.35 (with `free-vm`): 78 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed. Earlier full runs failed only
+  on the shared WireGuard key (README "Test VM changes" 7) and on `vm-oc`
+  being left up by my own VM tests (fixed).
+
+### #86 OC5 (package 0.9.37)
+
+- `login = "interactive"`: `vpncell login NAME` runs `openconnect
+  --authenticate` as the calling user in the host namespace (prompts on
+  the terminal; refuses to run inside a profile); the cookie, fingerprint
+  and host go to the daemon in a `login` request, which checks them against
+  the profile (pins, `allowed_hosts`, resolve, no query, the gateway's
+  port), keeps the cookie in memory only (the redacting `Secret`) and hands
+  it, as root and only from the unit's own cgroup, to `oc-exec` through
+  `tunnel_secret`. `vpncell up`, `shell` and `run` ask for the login when
+  they run in a terminal. New state `login-needed` (event reasons
+  `no-login`, `cookie-rejected`, `expired`), `login_expires`, `login_user`
+  and `login_command` in status; a login in use is never replaced
+  (`already_up`); `down` forgets the cookie.
+- Found on the way: the hook never saw `X-CSTP-Session-Timeout-Remaining`:
+  `/bin/sh -c` (dash) drops variables whose names contain `-`, and the
+  OC0 spike's script ran without a shell. The hook reads the header from
+  `CISCO_CSTP_OPTIONS`; DESIGN.md §4.5.1 is corrected.
+- Review (fresh subagent), fixed on the branch: a login given right after
+  the unit failed could be adopted away (the user's password and OTP
+  wasted); `vpncell login` exited 0 when the profile did not come up;
+  expiry rewrote the state of a running unit; `oc-exec` did not check the
+  held login against an edited profile; a login could name a query, another
+  port or a local resolve address; no rate limit; NSS lookups in the
+  daemon; the cgroup check needed `/system.slice` and unit tests.
+- Test host notes: a leftover lab `openvpn` (from an interrupted run)
+  filled a log with 1 GB of "read from TUN/TAP" lines; after an
+  interrupted `make itest`, kill the lab servers under
+  `/run/vpncell-lab/servers` (test processes only) and run
+  `bin/vpncell-lab -cleanup`.
+- Tests: unit (ocauth checks, cgroup parser, login store and status,
+  hook header, args); integration (`RUN=OpenConnect`, VM off):
+  `InteractiveLogin` (up without a terminal fails closed with
+  `login-needed` and an event; a user without access cannot log in;
+  password and TOTP in a pty; cookie and password not in argv, environment,
+  the journal or `/run/vpncell`, with the real cookie captured by a wrapper;
+  a second user gets `already_up` and the first one's traffic continues; a
+  daemon restart keeps the tunnel up, not `login-needed`; `down` then `up`
+  needs a login), `LoginExpiry` (`login_expires`; an expired session gives
+  `login-needed` and stays fail-closed; a new login brings it back; a
+  password-file profile logs in again by itself and never shows
+  `login-needed`), `Redirect` (an HTTP 302 to a second host: refused when
+  its key is not pinned, so openconnect checks the pins again after a
+  redirect, and when the host is not in `allowed_hosts` (daemon for
+  `interactive`, `oc-exec` for `password-file`); accepted when pinned and
+  allowed), `LoginAuthorization` (raw requests as root, as a group user,
+  as a user without access and from inside a profile: `tunnel_secret`
+  always denied, `login` only from the host; seven hand-made bad logins
+  refused and the unit not started; wrong password gives a non-zero exit),
+  `UpPrompts` (`up` and `run` ask on a terminal).
+- Full suite against 0.9.37 (with `free-vm`): 83 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed.
+
+### #87 OC6 (package 0.9.39)
+
+- `login = "sso"` (`--login sso`): `vpncell login NAME` runs `openconnect
+  --authenticate --external-browser CMD` as the user; the daemon side is
+  OC5's (cookie in memory, `tunnel_secret`, `login-needed`). `CMD` is
+  `$VPNCELL_BROWSER` (a command name or absolute path without spaces; it
+  gets the page's URL) or `/usr/bin/xdg-open`; that is also how the tests
+  drive a scripted browser. Embedded-browser flows are not supported
+  (documented in README and DESIGN.md §4.5.8).
+- Lab: `OcservOptions{SSO: true}` starts ocserv 1.6.0 with
+  `auth = oidc[mode=browser]` and Dex 2.45.1 in the lab namespace (a
+  forwarder offers Dex on the host loopback; one generated account; the
+  user-name claim is `sub`). **Dex needed a one-line patch:** ocserv 1.6.0
+  refuses an ID token whose header has no `"typ": "JWT"` (`Token malformed
+  - wrong typ claim`) and Dex signs without it, so `test/scripts/lab-setup.sh`
+  builds the lab's Dex with `WithType("JWT")` (marker file
+  `/opt/vpncell-lab/bin/dex.typ-jwt`; `--check` verifies it). Only the lab's
+  identity provider is changed. Other things found: Dex's local login takes
+  the email address; its bcrypt cost must be at least 10; `net/http` dials
+  from other threads, so a readiness probe inside a lab namespace needs a
+  plain dial on the locked thread.
+- Measured and recorded in DESIGN.md §4.5.8: openconnect listens on
+  `[::1]:29786` only (not `127.0.0.1`); a second concurrent login fails at
+  once with `Failed to listen on local port 29786: Address already in use`;
+  a login whose browser was closed keeps the port until Ctrl-C; the token
+  is encrypted to the client's own key (ocserv's documentation), so a
+  process on `127.0.0.1:29786` can only make a login fail. The browser is
+  redirected through openconnect's port, so the scripted browser exercises
+  the real callback.
+- Tests (`RUN=OpenConnectSSO`, 0.9.38, pass): `SSO` (up without a terminal
+  fails closed; `vpncell login` with the scripted browser fills in Dex's
+  form, the browser is sent to the provider's authorization endpoint with
+  the gateway's callback and ends on the gateway's final page; the profile
+  is up, traffic flows, status shows the user; the cookie and the provider
+  password are not in argv, the environment, the journal or `/run/vpncell`;
+  `down` then needs a new login; a wrong provider password does not
+  complete, Ctrl-C exits non-zero), `SSOPort` (listener on `[::1]` only; a
+  second login fails with the message; the first is undisturbed), and
+  `SSOExpiry` (ocserv `session-timeout` 25 s: `login_expires`, then
+  `login-needed`, fail-closed; a new login brings it back).
+- Review (fresh subagent), fixed on the branch: openconnect starts the
+  browser with `posix_spawn` (no `PATH` search), so `VPNCELL_BROWSER=firefox`
+  hung the login: names are resolved by the CLI and an unusable value falls
+  back to `xdg-open` with a warning; a login nobody completes held port
+  29786: it is now bounded (10 minutes), cancelled by SIGTERM/SIGHUP and
+  ended with the CLI; lab and test hardening (see the commit). Open, in
+  DESIGN.md §4.5.8: the URL from the gateway reaches the browser unfiltered.
+- Full suite against 0.9.38 (with `free-vm`): 86 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 0 failed. The review fixes came after
+  that run; every OpenConnect test (`RUN=OpenConnect`, 25 tests, VM off)
+  passes again on 0.9.39, which is the installed package.
+
+### #89 OC8 (package 0.9.43)
+
+- `protocol` takes openconnect's names (`profile.Protocols`) in the profile,
+  the importer and `vpncell import --protocol`; the name reaches
+  `--protocol=` only after validation. `login = "sso"` stays AnyConnect-only
+  (profile parser and importer refuse it with the other protocols). **Found
+  against the fake GlobalProtect server:** openconnect 9.12's GlobalProtect
+  SAML ignores `--external-browser` (it prints the SAML URL and wants the
+  cookie back through a form field), so vpncell's SSO flow cannot work
+  there; DESIGN.md §4.5.12 records it. Lifting it needs a design: your call
+  (open item 20).
+- Vendor differences handled (DESIGN.md §4.5.12): cookie shapes (GlobalProtect
+  `authcookie=…&…`, F5 `MRHSession=…; F5_ST=…`, Fortinet `SVPNCOOKIE=…`,
+  Juniper `DSID=…`: no change needed in the checks); GlobalProtect portal →
+  gateway (needs the gateway host in `allowed_hosts`, any port; refused with
+  the host named otherwise); the hook treats `::/1` + `8000::/1` (what the
+  F5 fake pushes) and `0/1` + `128/1` as a full tunnel; no X-CSTP headers,
+  so no `login_expires` for these protocols; Fortinet's `Invalid
+  credentials; try again.` is `auth-failure`; GlobalProtect's HTTP 512 and a
+  second factor stay `login-failed` (not retried). Not verified:
+  the ESP/UDP transports of these protocols (the leak captures are for
+  AnyConnect).
+- **The fake servers need a shim.** The F5, Fortinet and Juniper stubs crash
+  on Ubuntu 26.04's Werkzeug 3.1 (`set_cookie` gets bytes: HTTP 500 at the
+  end of the login); only GlobalProtect's works as shipped. The pinned
+  scripts stay untouched: `test/lab/fake.go` writes a small `shim.py` that
+  decodes the bytes, switches Werkzeug's debugger and reloader off (the stubs
+  force them on, and the server is on the host loopback), and runs the
+  script. There is no stub for Pulse (the Juniper one answers Pulse's
+  IF-T/TLS request with 501) or Array.
+- Lab: `(*Lab).AddFake(name, index, kind)` runs a stub as `nobody` in a lab
+  namespace on `127.0.99.<index>:4443` with a forwarder on the host loopback
+  (GlobalProtect also on `127.0.98.<index>` as a portal on another host than
+  the gateway the stub names), `FakeConfigure`, `FakeLog`, `FakeRequests`.
+  Documented in `test/lab/README.md`.
+- Tests: unit (vendor hook environments, two-halves full tunnel, protocol
+  lists, importer and profile for every protocol, SSO refusal, classification
+  lines, cookie shapes, `Check` for portal → gateway, command lines). Importer
+  fuzz target now varies the protocol. Integration (0.9.43): `TestLabFakeServers`
+  (harness self-test per protocol: five assignments, pin, wrong pin, outside
+  the host namespace, host state unchanged), `TestOpenConnectVendorLogin` (per
+  protocol through the daemon: `failed: cookie-rejected`, one login, one
+  tunnel request, not retried, cookie prefix not in argv, journal or
+  `/run/vpncell`), `TestOpenConnectVendorFormNotExpected` (GlobalProtect and
+  Fortinet second factor: `login-failed`, one attempt),
+  `TestOpenConnectGlobalProtectGateway` (portal → gateway, password-file and
+  interactive, with and without `allowed_hosts`), `TestImportVendorProtocols`.
+  `TestImportSafetyOpenConnect` used `--protocol gp` as its invalid example:
+  it now uses `ipsec` (the semantics changed, the check is the same).
+- Review (fresh subagent), fixed on the branch: README/DESIGN claimed the
+  unit-test environments all come from the fake servers (only F5 and
+  Fortinet do; the others are made up from the variables' documentation);
+  README narrowed (`vpncell login` tested with GlobalProtect only;
+  Fortinet's refusal message is a unit test); the stubs' debugger was
+  reachable on the host loopback (now off); the cookie-leak check for the new
+  cookie shapes; `allowed_hosts` is checked after openconnect has logged in
+  at the gateway (the pin protects the password; README says so); the
+  self-test indexes moved off the ocserv tests' (71–74, 81–94).
+- Full suite against 0.9.43 (with `free-vm`): 87 passed, 1 skipped
+  (`TestPackageUpgradeAndRemove`), 4 failed: three were mistakes in my new
+  tests (the profile file aligns `=`, a cookie prefix too short for the
+  secret check, an existing test that used `gp` as an invalid protocol), fixed
+  and re-run; `TestVMExitIP/vm-ovpn` timed out resolving once (`curl (28)
+  Resolving timed out`, the VM path while another session may have used
+  the shared `vm-ovpn` client certificate) and passed on the re-run. All
+  OC8 tests and `TestImportSafetyOpenConnect` pass on 0.9.43, the
+  installed package. Host state unchanged in each self-check;
+  `lab-setup.sh --check` passed before and after.
+
+### #88 OC7 (package 0.9.59)
+
+- **Popup and badge.** `decideWithReason` fails closed with its own reason
+  `login-needed` for an OpenConnect profile in `login-needed` (it was
+  "tunnel down" before); the badge is a blue `!` titled "login needed, run:
+  vpncell login <profile>"; the popup shows a "login needed" pill, the reason
+  (`no-login`, `cookie-rejected`, `expired`, from the `profile_changed`
+  event, since `status` does not carry it), the command in a box and a Copy
+  button (clipboard, with a select-the-text fallback). The command is the
+  status field `login_command`; the event handler falls back to
+  `vpncell login <name>` only when the name is a safe one. The extension never
+  runs the command. A login-needed profile is not listed as "blocked" in the
+  popup; other block reasons still are.
+- **`import --from-nm`.** `internal/nmimport` knows
+  `org.freedesktop.NetworkManager.openconnect`. `vpn.data` keys come from the
+  plugin's `shared/nm-service-defines.h`. Mapped: `gateway`, `protocol`
+  (OC8's list), `usercert`/`userkey` (certificate login; copied into the
+  profile directory, refused inside `/etc/vpncell`), `disable_udp`
+  (`--no-dtls`), the form answers `form:<id>:username` and `group_list`.
+  Refused with the reason: CSD/trojan, proxy, software token, machine
+  certificate, PKCS#11 URLs and unknown keys. Listed as not carried over:
+  `cacert`, `mtu`, `prevent_invalid_cert`, `useragent`, `reported_os`,
+  `key_pass`, `pem_passphrase_fsid` and the cached `xmlconfig`, `lasthost`,
+  `autoconnect`, `certsigs`. The server pin comes from `--servercert` or trust
+  on first use, because NetworkManager does not save `gwcert`.
+- **Secrets.** The session cookie, `gwcert`, the resolved gateway and the
+  passphrases in NetworkManager's secrets are never read into a value that
+  leaves the importer: `PickFormAnswers` keeps only `form:*:username` and
+  `form:*:group_list`. A test with a private D-Bus checks that the cookie does
+  not reach the result; the integration test searches the profile, the daemon
+  log and `/run/vpncell` for the planted secrets. Passwords stay in the
+  password file the user names (`--password-file`) or are asked at login.
+- **Flags and checks.** OpenConnect flags on the command line win over the
+  connection's values (`ocFlags.withNM`); the importer's parser runs as a dry
+  run before the trust-on-first-use question, so a bad gateway or protocol is
+  refused before the network is touched.
+- Tests: unit (extension: decision, view, status/event mapping; Go: golden
+  `vpn.data` files for password, certificate and refused, variants,
+  `PickFormAnswers`, fake NetworkManager over a private D-Bus,
+  `withNM`, `buildImportNMOpenConnect`). Integration
+  `TestImportFromNMOpenConnect` (certificate connects to the lab ocserv;
+  password; refused), `assertNoSecret`. The test data is made up; user names
+  and passwords in the tests are generated at run time (GitGuardian flags
+  literal pairs).
+- Review (fresh subagent), fixed on the branch: path guard and the printed
+  path for certificates, protocol quoting in the summary, `--key` alone must
+  not be overwritten, dry run before trust on first use, wording, IPv6
+  gateway brackets, the popup hiding other block reasons, the safe fallback
+  command in the event handler.
+- I squashed the branch to one commit and force-pushed once, to remove a
+  literal user/password pair that GitGuardian flagged in a test (the check
+  passed afterwards; the incident on the old commit may still show in the
+  GitGuardian dashboard). Rebased on `main` after OC8 and IK2 (one conflict,
+  `extension/src/decide.ts`: Windows' fail-closed variants and the
+  login-needed line).
+- Full suite against 0.9.59 (with `free-vm`): 93 passed, 6 skipped, 11 failed. All
+  11 failures need `free-vm` and are not OC7: `TestVMExitIP`, `TestVMOpenConnect`,
+  `TestVMOpenConnectOverlap`, `TestPingVM`, `TestReachVMOpenVPN`,
+  `TestOpenVPNReasonWrongKey`, `TestVMFailClosedAndDNS`, `TestVMSocks`,
+  `TestVMOpenVPNConfigAsDownloaded`, and the `snap` variants of
+  `TestBrowserContainers` and `TestBrowserLeakPaths` (they use `vm-ovpn`). On
+  2026-12-15 and again on 2026-12-16 the host had no global IPv6 address or
+  default route on `ens18` (no router advertisement; only link-local), and
+  `free-vm`'s WireGuard and OpenVPN endpoints are IPv6, so every try ends in
+  `network-unreachable`. I did not touch host routing (hard limit). The same
+  set failed on the first run, on 0.9.54, before this rebase. All OC7 tests
+  pass (`TestImportFromNMOpenConnect` certificate, password, refused), and so
+  do the other OpenConnect, import and extension tests; `lab-setup.sh
+  --check` passed before the run. **The VM tests still need a re-run once the
+  IPv6 uplink is back** (an open item for you: check the router's IPv6/RA).
+  `TestSessionIdentity` failed once on the first run (profile still
+  "connecting" at the check) and passes on re-run.
+
+## New backends: IKEv2 (2026-12-06)
+
+| Issue / PR | Branch | PR | State |
+|---|---|---|---|
+| #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
+
+### #93 IK2 (package 0.9.53)
+
+- Backend `ikev2` (`internal/backend/ikev2`, Linux only), as DESIGN.md
+  4.6 describes: `Up` starts `vpncell-charon.service` if needed (and deletes
+  vpncell's stale XFRM entries when it started it), terminates and unloads
+  an old connection of the profile, deletes the profile's `if_id` entries,
+  creates `vpnik<N>` (`if_id = 0x76630000 + N`) in the host namespace and
+  moves it into the profile namespace, loads the key (`load-key`) and the
+  connection (`load-conn`: CA pinned in `remote.cacerts`, certificate
+  inline, child with the `if_id` and `updown = "<vpncelld> ik-hook <p>"`,
+  `start_action = none`, `dpd_action = restart`), `initiate`, and waits for
+  the hook. `Down` terminates, unloads the connection and (when no other
+  vpncell connection needs it) the key, deletes the profile's SAs and
+  policies by `if_id` (never a flush), deletes the interface and stops charon
+  when no IKEv2 profile is left. `Adopt` finds the IKE_SA in `list-sas`;
+  `Status` is `up` for ESTABLISHED + INSTALLED + the virtual IP on the
+  interface, `Present` is false (the supervisor brings it up again with
+  backoff) when charon is down, knows no IKE_SA of the profile or the
+  interface is gone. Failure reasons from `initiate`'s log: `unreachable`,
+  `auth-failure`, `no-proposal`, `hook`, `charon`.
+- `vpncelld ik-hook <profile>` (charon's updown script): checks
+  `PLUTO_CONNECTION`, `PLUTO_IF_ID_IN/OUT`, the virtual IPv4, DNS; configures
+  address, MTU (path MTU minus 80, from the host's route to the peer), routes
+  and DNS files inside the namespace; never creates or moves the interface.
+- Preconditions before every up: `charon-systemd` and
+  `/usr/lib/vpncell/strongswan.conf` present; none of `strongswan.service`,
+  `strongswan-starter.service`, `strongswan-swanctl.service`, `ipsec.service`
+  active; AppArmor include present when charon-systemd's profile exists and
+  AppArmor is on ("run `sudo dpkg-reconfigure vpncell`").
+- Import: `sudo vpncell import NAME --ikev2 FILE` (DESIGN.md 10.2): allowlisted
+  TOML keys, `updown`/`if_id_*`/`vips`/`start_action`/`version` etc. refused
+  with reasons, weak proposals refused, IK3 keys (`psk_file`, EAP, `ipv6 =
+  true`, IPv6 selectors) refused as "not supported by this version"; CA,
+  certificate and key checked and stored root-only.
+- Packaging: `vpncell-charon.service`, `/usr/lib/vpncell/strongswan.conf` (a
+  unit test keeps the plugin list and compares it with the lab's),
+  `/usr/share/vpncell/apparmor/charon-systemd`, postinst/postrm/prerm
+  (the include line is appended to
+  `/etc/apparmor.d/local/usr.sbin.charon-systemd` and removed again; a dpkg
+  file trigger `interest-noawait /etc/apparmor.d/usr.sbin.charon-systemd`),
+  `Suggests: charon-systemd`, NetworkManager drop-in with `vpnik*`, README
+  "IKEv2 profiles" with the mask step.
+- **Design changes found while building** (both in DESIGN.md): no
+  `NoNewPrivileges` in the charon unit (charon drops to `CAP_NET_ADMIN`;
+  with `NoNewPrivs` the hook cannot regain `CAP_SYS_ADMIN`; approved by you
+  on 2026-12-06); charon's `kernel-netlink` makes a transient `xfrmi-test-*`
+  link at start, which gave an `fe80::` address and route and made the host
+  network watcher reconnect other profiles, so the watcher ignores IPv6
+  link-local addresses and `fe80::/64` routes (`isLinkLocal6`, with a test).
+- Lab (DESIGN.md 4.6.10 item 6): `(*Server).RelayIKE` relays UDP 500 and
+  4500 from `127.0.99.<index>` to the responder from its host-side
+  namespace; the source address changes, so charon uses NAT-T and every SA
+  has `encap espinudp` (asserted). `StopIKERelay` makes it silent. Responders
+  `ikgw1` (41) and `ikgw2` (45), profiles `t-ik1`, `t-ik2`, in the shared
+  overlap/fail-closed/stress scenarios (`ikev2`, `ikev2+wireguard`,
+  `ikev2+openvpn`). `VPNCELL_TEST_IK=0` turns it off; it is also off without
+  `charon-systemd` or in a WSL2 distro without XFRM interfaces.
+- Tests. Unit: hook environment (fuzzed), `BuildConn`, `list-sas` parsing,
+  failure classification, AppArmor include check, strongswan.conf and unit
+  files, profile and importer (fuzzed, weak prefixes), daemon import, the
+  watcher's link-local rule. Integration: `TestIKEv2Skeleton` (up, status,
+  vici, interface, host XFRM with `encap espinudp`, shell, DNS, SOCKS,
+  IPv4 only, leak capture on the physical interface and on `lo`: only UDP
+  500/4500 to the gateway, host state unchanged, charon stopped after
+  down), `TestIKEv2Isolation`, `TestIKEv2FailClosed` (SA terminated,
+  interface deleted, charon `kill -9` with stale SAs replaced),
+  `TestIKEv2Unreachable` (reason, fail closed, reconnect when the gateway is
+  back), `TestIKEv2WrongCA`, `TestIKEv2Preconditions` (include missing),
+  `TestIKEv2DaemonRestart`, `TestImportSafetyIKEv2`, `TestIKEv2CleanupXFRM`
+  (in a lab namespace), `TestIKEv2Prerequisites`; each also checks that
+  your own profiles kept their state (`guardUserProfiles`). System
+  strongSwan active is a unit test only (the units must stay masked).
+- Review (fresh agent, 2026-12-06): fixed on the same branch an early exit
+  from a streamed vici call (stale events on the session), a failed hook
+  going unreported, the range cleanup running after the lock, a key shared
+  by two profiles unloaded early, the postinst gluing onto a last line
+  without newline, and the weak-proposal match (prefixes). Not changed: a
+  failed `Up` keeps charon running while it retries; `TestIKEv2Preconditions`
+  edits the real AppArmor local file for a moment and restores it.
+- Results (0.9.53 installed): `make build && make test` pass;
+  `lab-setup.sh --check` pass; `TestIKEv2*`, `TestImportSafetyIKEv2`,
+  `TestLabStrongSwan` pass; full suite on 0.9.53 (99 tests and 196 subtests passed, the rest WSL/package skips); two failures, neither a product defect: `TestIKEv2Skeleton` assumed no other IKEv2 profile was up (a test left `t-ik2` up, so charon correctly stayed; the test now takes both down first, and passes), and `TestBrowserDaemonRestart/snap`, the known flake of #145 (fix in PR #146, not mine; it passed on rerun together with `TestSocksDaemonRestart`). The first full run, on 0.9.50 before the review fixes, had the same IKEv2 test failure (a different assertion of the same assumption) and nothing else. Not tested: raw ESP
+  (no NAT), MOBIKE, rekey overlap, DPD timing, NAT through a lab NAT (IK4),
+  PSK/EAP, IPv6, split routes (IK3).
+
+## Fixes (2026-12-06)
+
+| Issue(s) / PR | Branch | PR | State |
+|---|---|---|---|
+| #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
+| #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
+| #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
+
+### #145 (package 0.9.46)
+
+Two intermittent failures on 2026-12-06 had one symptom: a request
+through vpncell failed right after `systemctl restart vpncelld`.
+`TestBrowserDaemonRestart/snap` got `proxyConnectFailure` on the dev host
+(0.9.40), and `TestSocksDaemonRestart/oc+wireguard` got "general SOCKS
+server failure" once on WSL2 (0.9.41). Both passed on reruns. There were
+two product bugs:
+
+- **Daemon.** On SIGTERM, `daemon.Run` closed the namespace factories while
+  the SOCKS accept loops were still running. A connection accepted between
+  SIGTERM and exit got reply `0x01` (factory closed) or was reset, instead
+  of waiting in the fd-store backlog for the next daemon. The new
+  `TestSocksRestartUnderLoad` (8 clients, 12 graceful restarts) failed on
+  every restart against 0.9.45 (`ok=232605 fail=94`). Fix:
+  `socks.Server.Shutdown` closes the listener's Go handle (the descriptor
+  stays in the fd store) and waits for the accept loop to return. It then
+  waits up to 5 s for handshakes and for relays that started less than 2 s
+  ago. Only then does the daemon close the factories. Against 0.9.46:
+  `ok=233327 fail=0`, and a restart waits about 10 ms in the drain.
+  Unit tests: `internal/socks/shutdown_test.go` (backlog handover to the
+  next server on the same descriptor, handshake wait, bounds).
+- **Extension.** On `daemon_up` (after every daemon restart),
+  `refreshCredentials` cleared every profile's cached SOCKS credentials
+  before fetching them again. A request made during those native round
+  trips failed closed ("no credentials", port 1), and Firefox showed
+  `proxyConnectFailure`. With the daemon fix alone,
+  `TestBrowserDaemonRestart/snap` still failed this way on its first
+  load after the restart. Fix: `applyStatus` (decide.ts) keeps the old
+  credentials until the new ones arrive. They are still valid after a
+  restart; after a reboot the proxy refuses them, which also fails closed.
+  Unit tests in `extension/test/decide.test.mjs`.
+
+Not fixed, by design (§7): `systemctl kill -s KILL` or a crash still drops
+the connections the old process had already accepted. `TestSocksDaemonRestart`
+and `TestBrowserDaemonRestart` also kill the daemon. A request that is in its
+handshake at that moment fails. The handshake takes a few milliseconds, so
+this is rare, but it is the remaining known cause of intermittent failures
+in those two tests. The error is EOF or a reset, not "general SOCKS server
+failure".
+
+Tests against 0.9.46 (`VPNCELL_TEST_INSTALLED=1`): the `Restart|Socks|Adopt`
+subset (`TestSocksRestartUnderLoad` with `ok=234028 fail=0`,
+`TestSocksDaemonRestart`, `TestDaemonRestartShell`,
+`TestOpenConnectRestartBackoff`, `TestSocks*`, `TestVMSocks`, …) all pass.
+In that run `TestBrowserDaemonRestart/snap` failed with the old extension
+(the second bug), then passed 3 of 3 with the fixed one.
+`make test` passes.
+
+Found on the way: `/run` (tmpfs, 4.6 GB) was 100 % full. Two lab OpenVPN
+servers (`ovpn1`, `ovpn2`) were left over from a full `itest` run in
+another worktree at 11:25 (`oc7-popup-nm-import-eadc8f`). Their namespaces
+were already deleted, and they spun on "read from TUN/TAP: File descriptor
+in bad state", which filled `server.log`. I killed them and truncated the
+logs. While `/run` was full, the daemon could not rewrite the user
+profiles' DNS files on adopt. The atomic writes kept the old files, so
+nothing was lost. Follow-up: the lab teardown should kill its servers
+even when a run is interrupted, and the lab should cap `server.log`.
+
+### #134 (package 0.9.58, 2026-12-16)
+
+Found again in a post-merge review (2026-12-16) of the PRs merged without
+review; the issue had been open since 2026-12-06. `vpncell import`
+(root) read every file an OpenVPN config or IKEv2 import file names, so
+`auth-user-pass /etc/vpncell/secrets/<other>/auth.txt` with an attacker's
+`remote` sent another profile's login to that server. The CLI now opens
+referenced files through `os.Root` on the config's folder: paths outside
+it, `..` and symbolic links that leave it are refused. `askpass`,
+`secret` and `dh` files are no longer read (the daemon rejects them).
+`ikImportFile` (IKEv2 itest helper) copies the lab certificates next to
+its import file.
+
+Tests: `make build && make test` pass (new `cmd/vpncell/import_test.go`;
+its refusal tests fail on main). Against 0.9.58
+(`VPNCELL_TEST_INSTALLED=1`, `IKEv2|ImportSafety|Reach`): all IKEv2 and
+import-safety tests pass. `TestReachVMOpenVPN` failed with
+`network-unreachable`: the test VM did not answer. The import step before
+it passed. Not changed: `--from-nm` reads NetworkManager's absolute paths
+(low severity, left in #134).
+
+### #134, `--from-nm` (package 0.9.61, 2026-12-22)
+
+`sudo vpncell import --from-nm` read the files a NetworkManager connection
+names as root. Now it reads them with the rights of whoever could choose
+their paths (DECISIONS.md "Files an import reads"): a private connection's
+as each of its users, a system-wide one's as the user running sudo. This
+covers the OpenVPN files and, since the merge with OC7 (#142), the
+OpenConnect client certificate and key; `--cert` and `--key` on the command
+line are still read as root. To read a system-wide connection's files as
+root, use `sudo env -u SUDO_USER vpncell import …`: `sudo -i` keeps
+`SUDO_USER` (checked on this host).
+
+Tests: `make test` passes; `TestReadNMFileAsOwner` needs root and passes
+with sudo. Integration against 0.9.61: all `TestImportFromNM*` pass
+(new: `TestImportFromNMPrivate`, `TestImportFromNMSystemRootOnlyFile`, and
+a root-only certificate in `TestImportFromNMOpenConnect`). Full
+suite against 0.9.61, with `free-vm`: 105 pass, 6 skip (WSL2 only, package
+lifecycle), 1 fail. The failure is `TestSessionIdentity`: the profile was
+still "connecting" at the check. It passed when run again on its own; the
+same intermittent failure is in the OC7 notes (#88), and this change does
+not touch the daemon. Its cause is not known yet.
 
 ## Issue run (2026-11-28)
 
@@ -891,6 +1478,84 @@ have the ping fix; new ones do.
     the OpenConnect import test, never a real secret. The branch was
     rewritten before the merge (the test now generates it at runtime), so
     it is not in `main`; please mark the incident as a false positive.
+14. **Test VM changes for OC4 (2026-12-06), please review** (README "Test
+    VM changes" 5–7): an ocserv container on `free-vm` (`/opt/vpn-lab/docker-compose.ocserv.yml`
+    next to the unchanged compose file; remove it with
+    `test/scripts/vm-ocserv-setup.sh remove`); the GCP firewall rule
+    `allow-vpn-lab-ocserv-v6` (tcp and udp 443 from `::/0`, which you
+    approved; delete it with `gcloud compute firewall-rules delete`); and
+    separate wg-easy clients per machine, `vpncell-test-linux` for this host,
+    `vpncell-test-win11` for the Windows track (the shared `vpncell-test`
+    is unused now and can be deleted in the wg-easy UI).
+15. **Two machines on one VPN identity lock each other out.** A WireGuard
+    server accepts a handshake only with a newer timestamp than the last
+    one from that key, and OpenVPN keeps one connection per certificate.
+    The Windows track's script copied this host's `vm-wg.conf`, so both
+    machines used one key; that is fixed for WireGuard (PR #129 uses its
+    own client). **`vm-ovpn.ovpn` is still one certificate for both
+    machines:** run `vm-ovpn` tests from only one at a time, or create an
+    own openvpn-ui client for `lab-win11` (its script uses
+    `vm-ovpn-win11.ovpn` if that file exists).
+16. **The lab's Dex is built with a one-line patch** (`typ: JWT` in ID token
+    headers): ocserv 1.6.0 refuses Dex's tokens without it, so the design's
+    Dex + ocserv pairing could not log in as built. Only the lab is
+    affected (`test/scripts/lab-setup.sh`; `--check` verifies it).
+    Keycloak (OC9) sends `typ: JWT`. Newer ocserv or Dex releases may make
+    the patch unnecessary: check when `lab-setup.sh` moves versions.
+17. **SSO: the login URL from the gateway reaches the browser unfiltered**
+    (DESIGN.md §4.5.8). The gateway is pinned and chosen by the user, so
+    this needs a hostile gateway; a small wrapper that only passes
+    `http(s)://` URLs and ends option parsing would remove it. Not built;
+    your call. SSO also needs the IPv6 loopback (`[::1]`, openconnect's
+    callback address) and port 29786 (one SSO login at a time).
+18. **The shared integration harness needs more tools since OC2:** ocserv,
+    openconnect, openssl and oathtool on the test host, and, for the VM
+    tests, `/var/lib/vpncell-test/vm/vm-oc.env` (made by
+    `test/scripts/vm-ocserv-setup.sh`). `VPNCELL_TEST_OC=0` turns the
+    OpenConnect lab off (for the WSL2 distro). The package numbers:
+    the Windows track also built a `0.9.29`; this track continued with
+    0.9.30–0.9.39 (different builds, different machines).
+19. **Test hygiene found on the way:** after an interrupted `make itest`,
+    lab `openvpn` processes under `/run/vpncell-lab/servers` (test
+    processes) can stay and print "read from TUN/TAP" without end (one
+    log reached 1 GB): kill them and run `bin/vpncell-lab -cleanup`. Do not
+    use `pkill -f` with a pattern that is in your own command line. I
+    stopped my own `make itest` run once to free the VM for the Windows
+    session (their request); no profile of yours was touched at any time.
+20. **`login = "sso"` is AnyConnect-only (OC8).** GlobalProtect, Pulse and the
+    other protocols' SAML logins do not use openconnect's
+    `--external-browser` (verified for GlobalProtect with the fake server:
+    openconnect prints the SAML URL and wants the cookie via a form field), so
+    the import and the profile refuse `sso` with them and point to `interactive`.
+    Real GlobalProtect deployments with SAML are common: supporting them
+    needs a design (e.g. a wrapper that does what gp-saml-gui does). Your call.
+21. **Only AnyConnect is tested end to end; the other protocols not at all
+    against real gateways.** README and DESIGN.md §4.5.12 say which vendor
+    was tested how. Pulse and Array have no fake server. The F5, Fortinet and
+    Juniper fake servers only run through a Werkzeug shim in the lab (the
+    upstream scripts crash on Ubuntu 26.04's Werkzeug 3.1). A real
+    GlobalProtect, F5 or Fortinet gateway (volunteer or a paid cloud VM,
+    #64) is the next evidence.
+22. **AppArmor change on this host (IK2, 2026-12-06).** vpncell's postinst
+    added one line, `#include "/usr/share/vpncell/apparmor/charon-systemd"`,
+    to `/etc/apparmor.d/local/usr.sbin.charon-systemd` and reloaded
+    charon-systemd's profile (complain mode). `postrm` removes only that line.
+    The profile's rules are in `/usr/share/vpncell/apparmor/charon-systemd`.
+23. **vpncell's watcher no longer reacts to IPv6 link-local changes (IK2).**
+    Before the fix, every IKEv2 start (charon's `xfrmi-test-*` probe) made
+    vpncelld reconnect your `demo-openvpn` and `sonrisa` three times during
+    my first runs (each about 12–25 s in "connecting", 14:30–14:33 on
+    2026-12-06; `demo-wireguard` was not affected). No such event since;
+    every IKEv2 test now fails if one of your profiles changes state.
+24. **`vpncell-charon.service` runs without `NoNewPrivileges` (IK2),** as you
+    approved: charon drops its capabilities and the hook needs
+    `CAP_SYS_ADMIN` for `setns`. The bounding set (four capabilities) is the
+    limit.
+25. **The popup shows the login command but has no login button (OC7).**
+    The login needs a terminal (password, OTP) or the user's browser (SSO);
+    the extension would have to ask the daemon to start it. DESIGN.md does
+    not say so, so I only show and copy the command. A button that runs
+    `vpncell login` through the native host is a design question for you.
 
 ## Final report
 

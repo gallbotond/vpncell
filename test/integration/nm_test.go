@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gallbotond/vpncell/internal/conflict"
 	"github.com/gallbotond/vpncell/internal/control"
+	"github.com/gallbotond/vpncell/internal/platform"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -32,9 +34,9 @@ func inlineBlock(t *testing.T, conf, tag string) string {
 
 // nmTestConnection creates an inactive NetworkManager OpenVPN connection
 // named name (a t-… name) from a lab client config, with its files in a
-// temporary folder, and deletes it when the test ends. It is never
-// activated (AGENTS.md / issue limits).
-func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
+// temporary folder (returned), and deletes it when the test ends. It is
+// never activated (AGENTS.md / issue limits).
+func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) string {
 	t.Helper()
 	if !strings.HasPrefix(name, "t-") {
 		t.Fatalf("NetworkManager test connections must be named t-…, not %q", name)
@@ -59,6 +61,18 @@ func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
 			break
 		}
 	}
+	// A system-wide connection's files are read as the user who runs sudo
+	// (issue #134), like the files of a connection an administrator made.
+	if su := os.Getenv("SUDO_USER"); su != "" && su != "root" {
+		for _, d := range []string{filepath.Dir(dir), dir} {
+			if err := os.Chmod(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, err := run("", "chown", "-R", su, dir); err != nil {
+			t.Fatalf("chown: %v %s", err, out)
+		}
+	}
 	data = append(data, "remote = "+remote, "connection-type = tls")
 	data = append(data, extra...)
 	run("", "nmcli", "connection", "delete", name) // left over from an aborted run
@@ -71,12 +85,47 @@ func nmTestConnection(t *testing.T, name, clientConf string, extra ...string) {
 			t.Errorf("nmcli connection delete %s: %v %s", name, err, out)
 		}
 	})
+	return dir
+}
+
+func nmRunning() (bool, string) {
+	out, err := run("", "nmcli", "-t", "-f", "RUNNING", "general")
+	return err == nil && strings.TrimSpace(out) == "running", fmt.Sprintf("%v %s", err, out)
 }
 
 func requireNM(t *testing.T) {
 	t.Helper()
-	if out, err := run("", "nmcli", "-t", "-f", "RUNNING", "general"); err != nil || strings.TrimSpace(out) != "running" {
-		t.Fatalf("NetworkManager is not running: %v %s", err, out)
+	ok, detail := nmRunning()
+	if ok {
+		return
+	}
+	if platform.WSL() {
+		// DESIGN.md §17.4 item 4: no NetworkManager in a WSL2 distro.
+		// TestNMAbsentOnWSL checks what vpncell does there instead.
+		t.Skip("WSL2 distro without NetworkManager (DESIGN.md §17.4 item 4); TestNMAbsentOnWSL covers this host")
+	}
+	t.Fatalf("NetworkManager is not running: %s", detail)
+}
+
+// DESIGN.md §17.4 item 4 (W2, #112): in a WSL2 distro without
+// NetworkManager, `import --from-nm` says so plainly, and the identity
+// check stays quiet.
+func TestNMAbsentOnWSL(t *testing.T) {
+	if !platform.WSL() {
+		t.Skip("not a WSL2 distro; the NetworkManager tests run against the real NetworkManager here")
+	}
+	if ok, _ := nmRunning(); ok {
+		t.Skip("NetworkManager runs in this WSL2 distro; the NetworkManager tests run against it")
+	}
+	r := root(t, "import", "--from-nm")
+	if r.code == 0 || !strings.Contains(r.stderr, "NetworkManager is not running") || !strings.Contains(r.stderr, "WSL2") {
+		t.Fatalf("import --from-nm without NetworkManager: %v", r)
+	}
+	const p = "t-ovpn1"
+	root(t, "down", "--kill", p)
+	r = root(t, "up", p)
+	if r.code != 0 || strings.Contains(r.stdout+r.stderr, "warning:") {
+		t.Fatalf("up: %v", r)
 	}
 }
 

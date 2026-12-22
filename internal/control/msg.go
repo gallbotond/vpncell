@@ -19,6 +19,37 @@ type Request struct {
 
 	Exec   *ExecRequest   `json:"exec,omitempty"`
 	Import *ImportRequest `json:"import,omitempty"`
+	// Login: OpenConnect interactive/sso login (DESIGN.md §4.5.8, §11).
+	// Without a cookie it asks for the login parameters.
+	Login *LoginRequest `json:"login,omitempty"`
+}
+
+// LoginRequest carries what `openconnect --authenticate` printed. Cookie
+// is a secret: it goes only from the client to the daemon.
+type LoginRequest struct {
+	Cookie      string `json:"cookie,omitempty"`
+	ConnectURL  string `json:"connect_url,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Resolve     string `json:"resolve,omitempty"`
+}
+
+// LoginParams are the profile's login parameters (reply to a login
+// request without a cookie); the user never chooses the gateway.
+type LoginParams struct {
+	Gateway    string   `json:"gateway"`
+	Protocol   string   `json:"protocol"`
+	ServerCert []string `json:"server_cert"`
+	Usergroup  string   `json:"usergroup,omitempty"`
+	User       string   `json:"user,omitempty"`
+	Method     string   `json:"method"` // "interactive" | "sso"
+}
+
+// TunnelSecret is the reply to tunnel_secret (root, only from the
+// profile's own unit): what oc-exec passes to openconnect.
+type TunnelSecret struct {
+	Cookie     string `json:"cookie"`
+	ConnectURL string `json:"connect_url"`
+	Resolve    string `json:"resolve,omitempty"`
 }
 
 // ExecRequest starts a command in a profile. For non-TTY sessions the client
@@ -38,7 +69,7 @@ type ExecRequest struct {
 // ImportRequest carries a config and the files it references.
 type ImportRequest struct {
 	Name      string            `json:"name"`
-	Kind      string            `json:"kind"` // "wireguard" | "openvpn" | "openconnect"
+	Kind      string            `json:"kind"` // "wireguard" | "openvpn" | "openconnect" | "ikev2"
 	Config    string            `json:"config"`
 	Files     map[string]string `json:"files,omitempty"`     // referenced path -> content
 	AuthFile  string            `json:"auth_file,omitempty"` // content of a user/pass file
@@ -57,17 +88,20 @@ type ImportRequest struct {
 // Every field comes from a flag with a fixed meaning. Password is the
 // content of --password-file (a secret, like AuthFile).
 type OpenConnectImport struct {
-	URL              string   `json:"url"`
-	Protocol         string   `json:"protocol,omitempty"`
-	ServerCert       []string `json:"server_cert,omitempty"`
-	AllowHosts       []string `json:"allow_hosts,omitempty"`
-	Usergroup        string   `json:"usergroup,omitempty"`
-	User             string   `json:"user,omitempty"`
-	Login            string   `json:"login,omitempty"`
-	Password         string   `json:"password,omitempty"`
-	HasPassword      bool     `json:"has_password,omitempty"`
-	NoDTLS           bool     `json:"no_dtls,omitempty"`
-	ReconnectTimeout int      `json:"reconnect_timeout,omitempty"`
+	URL         string   `json:"url"`
+	Protocol    string   `json:"protocol,omitempty"`
+	ServerCert  []string `json:"server_cert,omitempty"`
+	AllowHosts  []string `json:"allow_hosts,omitempty"`
+	Usergroup   string   `json:"usergroup,omitempty"`
+	User        string   `json:"user,omitempty"`
+	Login       string   `json:"login,omitempty"`
+	Password    string   `json:"password,omitempty"`
+	HasPassword bool     `json:"has_password,omitempty"`
+	// Cert and Key: contents of --cert (PEM or PKCS#12) and --key.
+	Cert             []byte `json:"cert,omitempty"`
+	Key              []byte `json:"key,omitempty"`
+	NoDTLS           bool   `json:"no_dtls,omitempty"`
+	ReconnectTimeout int    `json:"reconnect_timeout,omitempty"`
 }
 
 // Response is the envelope of every reply and event.
@@ -96,6 +130,10 @@ type Response struct {
 	Current  *CurrentInfo `json:"current,omitempty"`
 	ExitCode *int         `json:"exit_code,omitempty"`
 	Signal   int          `json:"signal,omitempty"`
+
+	// OpenConnect logins.
+	Login  *LoginParams  `json:"login,omitempty"`
+	Secret *TunnelSecret `json:"secret,omitempty"`
 }
 
 type Error struct {
@@ -116,6 +154,11 @@ const (
 	ErrInternal    = "internal"
 	ErrImport      = "import_rejected"
 	ErrUnsupported = "unsupported"
+	// ErrAlreadyUp: a login is in use (a cookie held or the tunnel
+	// running); it is never replaced (DESIGN.md §4.5.8).
+	ErrAlreadyUp = "already_up"
+	// ErrLoginNeeded: the profile cannot come up until a user logs in.
+	ErrLoginNeeded = "login_needed"
 )
 
 func Errorf(code, format string, args ...any) *Error {
@@ -154,7 +197,11 @@ type ProfileStatus struct {
 	RoutesSource    string   `json:"routes_source,omitempty"`
 	RedirectGateway bool     `json:"redirect_gateway,omitempty"`
 	SplitTunnel     bool     `json:"split_tunnel,omitempty"` // not every IPv4 address is reachable
-	NoDNS           bool     `json:"no_dns,omitempty"`       // no DNS servers: hostnames fail
+	// OpenConnect: routes the gateway excludes from the tunnel, and its
+	// split DNS domains (reported only).
+	ExcludedRoutes []string `json:"excluded_routes,omitempty"`
+	SplitDNS       []string `json:"split_dns,omitempty"`
+	NoDNS          bool     `json:"no_dns,omitempty"` // no DNS servers: hostnames fail
 	// DNS servers outside the reachable networks (lookups to them fail).
 	DNSUnreachable []string      `json:"dns_unreachable,omitempty"`
 	RxBytes        uint64        `json:"rx_bytes"`
@@ -167,6 +214,12 @@ type ProfileStatus struct {
 	// Connections outside vpncell that use the same client identity
 	// (issue #19); not while the profile is down.
 	Warnings []string `json:"warnings,omitempty"`
+	// OpenConnect (DESIGN.md §4.5.5, §11): when the login expires (unix
+	// seconds), who logged in (interactive/sso), and the command that logs
+	// in while one is needed.
+	LoginExpires int64  `json:"login_expires,omitempty"`
+	LoginUser    string `json:"login_user,omitempty"`
+	LoginCommand string `json:"login_command,omitempty"`
 }
 
 type SessionInfo struct {
@@ -234,6 +287,8 @@ type Event struct {
 	Kind    string `json:"kind"` // profile_changed, credentials_changed
 	Profile string `json:"profile"`
 	State   string `json:"state,omitempty"`
+	// Reason with state "login-needed": no-login, cookie-rejected, expired.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Session messages exchanged between client and session helper after

@@ -21,9 +21,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Limits of the hook's input checks (DESIGN.md §4.5.4).
+// Limits of the hook's input checks (DESIGN.md §4.5.4). maxSplitRoutes
+// bounds the lists the hook only reports (split include and exclude routes,
+// split DNS domains): gateways push hundreds of routes, and the hook never
+// applies them, so the cap only keeps pushed.json and the status reply
+// (control.MaxFrame, 1 MiB) small.
 const (
-	maxSplitRoutes = 64
+	maxSplitRoutes = 1024
 	maxDNS         = 8
 	maxSearch      = 8
 )
@@ -47,6 +51,10 @@ type HookEnv struct {
 	SplitDNS []string
 	SplitInc []netip.Prefix
 	SplitExc []netip.Prefix
+	// Full4 and Full6: the gateway tunnels every address of that family:
+	// there is an address of that family and no split include route for
+	// it, or one that is the default route (vpnc-script's rule).
+	Full4, Full6 bool
 	// SessionRemaining is X-CSTP-Session-Timeout-Remaining in seconds; -1
 	// when absent, 0 or "none".
 	SessionRemaining int64
@@ -58,7 +66,7 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	e := &HookEnv{Reason: get("reason"), SessionRemaining: -1}
 	for _, k := range []string{"reason", "TUNDEV", "VPNPID", "INTERNAL_IP4_ADDRESS", "INTERNAL_IP4_MTU",
 		"INTERNAL_IP4_DNS", "INTERNAL_IP6_DNS", "INTERNAL_IP6_ADDRESS", "INTERNAL_IP6_NETMASK", "CISCO_DEF_DOMAIN",
-		"CISCO_SPLIT_DNS", "X-CSTP-Session-Timeout-Remaining"} {
+		"CISCO_SPLIT_DNS"} {
 		if hasCtl(get(k)) {
 			return nil, fmt.Errorf("%s: invalid", k)
 		}
@@ -151,8 +159,10 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.Full4 = e.Addr4.IsValid() && fullFamily(e.SplitInc)
+	e.Full6 = e.Addr6.IsValid() && fullFamily(inc6)
 	e.SplitInc, e.SplitExc = append(e.SplitInc, inc6...), append(e.SplitExc, exc6...)
-	switch v := get("X-CSTP-Session-Timeout-Remaining"); v {
+	switch v := cstpHeader(get, "X-CSTP-Session-Timeout-Remaining"); v {
 	case "", "0", "none":
 	default:
 		n, err := strconv.ParseInt(v, 10, 64)
@@ -162,6 +172,26 @@ func ParseHookEnv(get func(string) string) (*HookEnv, error) {
 		e.SessionRemaining = n
 	}
 	return e, nil
+}
+
+// cstpHeader returns a value of the gateway's CSTP response headers. openconnect
+// puts every header in CISCO_CSTP_OPTIONS, one "Name=value" per line, and
+// also sets a variable named like the header; but a name with a '-' is
+// not a valid shell name, and `/bin/sh -c` (dash, how openconnect runs
+// "vpncelld oc-hook <profile>") drops it. So the hook reads the lines of
+// CISCO_CSTP_OPTIONS (found in OC5: the OC0 spike's script ran without a
+// shell and saw the variable). The value is checked for control
+// characters.
+func cstpHeader(get func(string) string, name string) string {
+	for _, l := range strings.Split(get("CISCO_CSTP_OPTIONS"), "\n") {
+		if v, ok := strings.CutPrefix(l, name+"="); ok {
+			if hasCtl(v) {
+				return "invalid\x00"
+			}
+			return v
+		}
+	}
+	return get(name)
 }
 
 func hasCtl(s string) bool {
@@ -230,6 +260,33 @@ func splitRoutes(get func(string) string, k string, v6 bool) ([]netip.Prefix, er
 		out = append(out, netip.PrefixFrom(a, bits).Masked())
 	}
 	return out, nil
+}
+
+// fullFamily: no split include route of the family, or the routes cover
+// it all: a /0 entry, or the two /1 halves that gateways of other vendors
+// push instead (F5's fake server sends ::/1 and 8000::/1; the same trick
+// as OpenVPN's 0.0.0.0/1 and 128.0.0.0/1). The routes are all in one
+// family.
+func fullFamily(inc []netip.Prefix) bool {
+	if len(inc) == 0 {
+		return true
+	}
+	var low, high bool
+	for _, r := range inc {
+		switch {
+		case r.Bits() == 0:
+			return true
+		case r.Bits() == 1:
+			// The low half starts at the unspecified address (the
+			// routes are masked already).
+			if r.Masked().Addr().IsUnspecified() {
+				low = true
+			} else {
+				high = true
+			}
+		}
+	}
+	return low && high
 }
 
 // maskBits returns the prefix length of a contiguous IPv4 netmask, or -1.
@@ -356,33 +413,39 @@ func configure(name string, e *HookEnv, deps HookDeps) error {
 			return fmt.Errorf("move %s: %w", e.TunDev, err)
 		}
 	}
-	// IPv4 only in this layer (OC2); IPv6 addresses come with OC3, so an
-	// IPv6 address the gateway pushes is not configured and IPv6 stays
-	// fail-closed (no IPv6 route).
+	// The profile's routes; "::/0" only with an IPv6 address (IPv6 fails
+	// closed otherwise). The gateway's split routes are only reported.
 	var addrs []netip.Prefix
-	if e.Addr4.IsValid() {
-		addrs = append(addrs, e.Addr4)
-	}
-	if len(addrs) == 0 {
-		return fmt.Errorf("INTERNAL_IP4_ADDRESS: missing")
+	for _, a := range []netip.Prefix{e.Addr4, e.Addr6} {
+		if a.IsValid() {
+			addrs = append(addrs, a)
+		}
 	}
 	if err := wireguard.ConfigureInside(p, e.TunDev, addrs, e.MTU); err != nil {
 		return fmt.Errorf("configure %s: %w", e.TunDev, err)
 	}
-	pu := openvpn.Pushed{Time: time.Now().Unix()}
+	pu := openvpn.Pushed{Time: time.Now().Unix(), Search: e.Search, RoutesKnown: true,
+		RedirectGateway: e.Full4, RedirectGateway6: e.Full6}
 	for _, d := range e.DNS {
 		pu.DNS = append(pu.DNS, d.String())
 	}
 	for _, a := range addrs {
 		pu.Addresses = append(pu.Addresses, a.String())
 	}
+	for _, r := range e.SplitInc {
+		pu.Routes = append(pu.Routes, r.String())
+	}
+	for _, r := range e.SplitExc {
+		pu.Excluded = append(pu.Excluded, r.String())
+	}
+	pu.SplitDNS = e.SplitDNS
 	out, _ := json.Marshal(pu)
 	tmp := PushedPath(name) + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o644); err == nil {
 		os.Rename(tmp, PushedPath(name))
 	}
 	if deps.WriteDNS != nil {
-		if err := deps.WriteDNS(p, e.DNS, nil); err != nil {
+		if err := deps.WriteDNS(p, e.DNS, e.Search); err != nil {
 			fmt.Fprintln(os.Stderr, "oc-hook: dns files:", err)
 		}
 	}

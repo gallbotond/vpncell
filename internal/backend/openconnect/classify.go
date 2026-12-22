@@ -30,7 +30,13 @@ const (
 // not a stable API; OC3 pins them in tests against the lab server.
 var (
 	certMismatch = []string{"fingerprint(s) specified via --servercert match"}
-	authFailed   = []string{"Login failed.", "401 Authentication failed"}
+	// "Login failed." and "401 Authentication failed": AnyConnect (ocserv).
+	// "Invalid credentials; try again.": Fortinet, after its 405 (seen
+	// against OpenConnect's fake FortiGate, OC8). The other protocols'
+	// refusals (GlobalProtect: HTTP 512 and a new prompt) are not
+	// positively known, so they end as login-failed, which is not retried
+	// either.
+	authFailed = []string{"Login failed.", "401 Authentication failed", "Invalid credentials; try again."}
 	// Transport failures before the server answered.
 	transport = []string{
 		"Failed to open HTTPS connection",
@@ -48,13 +54,14 @@ var (
 	}
 	// Lines that show a TLS session with the gateway was established in
 	// this attempt: after them, a failure may come from the server's forms
-	// and is not retried.
+	// and is not retried. "Server certificate verify failed" is not one:
+	// openconnect prints it for every gateway whose certificate is not
+	// system-trusted, before it checks the pin, and the handshake can
+	// still fail after it (a refused client certificate).
 	serverAnswered = []string{
 		"Connected to HTTPS on",
 		"Got HTTP response",
 		"XML POST enabled",
-		"Server certificate verify failed",
-		"fingerprint(s) specified via --servercert match",
 	}
 	cookieRejected = []string{"Cookie was rejected by server", "Cookie is not acceptable"}
 	serverEnded    = []string{"Session terminated by server"}

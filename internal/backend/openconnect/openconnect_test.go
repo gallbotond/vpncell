@@ -1,14 +1,19 @@
 package openconnect
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/gallbotond/vpncell/internal/backend"
+	"github.com/gallbotond/vpncell/internal/backend/openvpn"
 	"github.com/gallbotond/vpncell/internal/brand"
 	"github.com/gallbotond/vpncell/internal/ocauth"
 	"github.com/gallbotond/vpncell/internal/profile"
@@ -24,11 +29,41 @@ func labEnv() map[string]string {
 		"CISCO_SPLIT_INC": "2", "CISCO_SPLIT_INC_0_ADDR": "10.99.0.0", "CISCO_SPLIT_INC_0_MASK": "255.255.255.0",
 		"CISCO_SPLIT_INC_0_MASKLEN": "24", "CISCO_SPLIT_INC_1_ADDR": "172.16.0.0", "CISCO_SPLIT_INC_1_MASK": "255.240.0.0",
 		"CISCO_IPV6_SPLIT_INC": "1", "CISCO_IPV6_SPLIT_INC_0_ADDR": "fd99::", "CISCO_IPV6_SPLIT_INC_0_MASKLEN": "64",
-		"X-CSTP-Session-Timeout-Remaining": "3600",
+		// The headers come in one variable, a line each: the variables
+		// named like them do not survive /bin/sh -c.
+		"CISCO_CSTP_OPTIONS": "X-CSTP-Version=1\nX-CSTP-DPD=20\nX-CSTP-Session-Timeout=3600\nX-CSTP-Session-Timeout-Remaining=3600\nX-CSTP-Idle-Timeout=none",
 	}
 }
 
 func getter(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestSessionTimeoutHeader(t *testing.T) {
+	for _, c := range []struct {
+		opts string
+		want int64
+	}{
+		{"X-CSTP-Session-Timeout-Remaining=25", 25},
+		{"X-CSTP-DPD=20\nX-CSTP-Session-Timeout=3600\nX-CSTP-Session-Timeout-Remaining=120\n", 120},
+		{"X-CSTP-Session-Timeout-Remaining=none", -1},
+		{"X-CSTP-Session-Timeout-Remaining=0", -1},
+		{"X-CSTP-Session-Timeout=3600", -1}, // only the Remaining header counts
+		{"", -1},
+	} {
+		m := labEnv()
+		m["CISCO_CSTP_OPTIONS"] = c.opts
+		e, err := ParseHookEnv(getter(m))
+		if err != nil || e.SessionRemaining != c.want {
+			t.Errorf("%q: %v %v, want %d", c.opts, e, err, c.want)
+		}
+	}
+	// A dashed variable (a direct exec without a shell) still works.
+	m := labEnv()
+	m["CISCO_CSTP_OPTIONS"] = ""
+	m["X-CSTP-Session-Timeout-Remaining"] = "77"
+	if e, err := ParseHookEnv(getter(m)); err != nil || e.SessionRemaining != 77 {
+		t.Errorf("dashed variable: %v %v", e, err)
+	}
+}
 
 func TestParseHookEnv(t *testing.T) {
 	e, err := ParseHookEnv(getter(labEnv()))
@@ -45,20 +80,20 @@ func TestParseHookEnv(t *testing.T) {
 		t.Errorf("split %v remaining %d", e.SplitInc, e.SessionRemaining)
 	}
 	bad := map[string]string{
-		"TUNDEV":                           "eth0",
-		"INTERNAL_IP4_ADDRESS":             "10.0.0.1/24",
-		"INTERNAL_IP4_MTU":                 "100",
-		"INTERNAL_IP4_DNS":                 "10.99.0.53 evil",
-		"CISCO_DEF_DOMAIN":                 "a..b",
-		"CISCO_SPLIT_INC":                  "65",
-		"CISCO_SPLIT_INC_1_MASK":           "255.0.255.0",
-		"CISCO_SPLIT_INC_0_MASKLEN":        "33",
-		"CISCO_IPV6_SPLIT_INC_0_ADDR":      "10.0.0.0",
-		"X-CSTP-Session-Timeout-Remaining": "-5",
-		"CISCO_SPLIT_DNS":                  "x\ny",
-		"VPNPID":                           "1",
-		"reason":                           "rm -rf",
-		"INTERNAL_IP6_NETMASK":             "fe80::1%eth0/64",
+		"TUNDEV":                      "eth0",
+		"INTERNAL_IP4_ADDRESS":        "10.0.0.1/24",
+		"INTERNAL_IP4_MTU":            "100",
+		"INTERNAL_IP4_DNS":            "10.99.0.53 evil",
+		"CISCO_DEF_DOMAIN":            "a..b",
+		"CISCO_SPLIT_INC":             "1025",
+		"CISCO_SPLIT_INC_1_MASK":      "255.0.255.0",
+		"CISCO_SPLIT_INC_0_MASKLEN":   "33",
+		"CISCO_IPV6_SPLIT_INC_0_ADDR": "10.0.0.0",
+		"CISCO_CSTP_OPTIONS":          "X-CSTP-Session-Timeout-Remaining=-5",
+		"CISCO_SPLIT_DNS":             "x\ny",
+		"VPNPID":                      "1",
+		"reason":                      "rm -rf",
+		"INTERNAL_IP6_NETMASK":        "fe80::1%eth0/64",
 	}
 	for k, v := range bad {
 		m := labEnv()
@@ -96,6 +131,35 @@ func TestParseHookEnv(t *testing.T) {
 	}
 	if _, err := ParseHookEnv(getter(map[string]string{"reason": "connect", "TUNDEV": "vpnoc1"})); err == nil {
 		t.Error("connect without an address accepted")
+	}
+}
+
+// A gateway with a long route list still connects: the routes are only
+// reported (a limit of 64 once failed such a connection).
+func TestParseHookEnvManySplitRoutes(t *testing.T) {
+	m := labEnv()
+	n := maxSplitRoutes
+	m["CISCO_SPLIT_INC"] = strconv.Itoa(n)
+	m["CISCO_SPLIT_EXC"] = strconv.Itoa(n)
+	doms := make([]string, n)
+	for i := 0; i < n; i++ {
+		for _, k := range []string{"CISCO_SPLIT_INC_", "CISCO_SPLIT_EXC_"} {
+			m[fmt.Sprintf("%s%d_ADDR", k, i)] = fmt.Sprintf("10.%d.%d.0", 100+i/256, i%256)
+			m[fmt.Sprintf("%s%d_MASKLEN", k, i)] = "24"
+		}
+		doms[i] = fmt.Sprintf("d%d.corp.test", i)
+	}
+	m["CISCO_SPLIT_DNS"] = strings.Join(doms, ",")
+	e, err := ParseHookEnv(getter(m))
+	if err != nil {
+		t.Fatalf("%d routes: %v", n, err)
+	}
+	if len(e.SplitExc) != n || len(e.SplitDNS) != n || len(e.SplitInc) < n {
+		t.Errorf("inc %d exc %d dns %d", len(e.SplitInc), len(e.SplitExc), len(e.SplitDNS))
+	}
+	m["CISCO_SPLIT_DNS"] += ",one.more.test"
+	if _, err := ParseHookEnv(getter(m)); err == nil {
+		t.Error("more split DNS domains than the limit accepted")
 	}
 }
 
@@ -143,11 +207,28 @@ func TestClassifyLogin(t *testing.T) {
 			"Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
 		{[]string{"POST https://x.invalid/", "getaddrinfo failed for host 'x.invalid': Name or service not known",
 			"Failed to open HTTPS connection to x.invalid", "Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
+		// A client certificate the gateway refuses: seen with openconnect
+		// 9.12 against ocserv; the server certificate line comes first.
+		{[]string{"POST https://127.0.99.39/", "Connected to 127.0.99.39:443", "Client certificate expires soon at: Mon, 07 Dec 2026 20:54:50 GMT",
+			"Using client certificate 'vclab-414bec24'", "SSL negotiation with 127.0.99.39", "Server certificate verify failed: signer not found",
+			"SSL connection failure: The TLS connection was non-properly terminated.", "Failed to open HTTPS connection to 127.0.99.39",
+			"Failed to complete authentication"}, ReasonUnreachable, ExitRetry},
 		// A second factor on a password-file profile.
 		{[]string{"Connected to HTTPS on 127.0.99.21 with ciphersuite (TLS1.2)", "XML POST enabled", "Please enter your username.",
 			"Please enter your password.", "Please enter your OTP password.", "Password:", "***", "User input required in non-interactive mode",
 			"Failed to complete authentication"}, ReasonLoginFailed, ExitLogin},
 		{nil, ReasonLoginFailed, ExitLogin},
+		// Other vendors (OC8), lines seen against OpenConnect's fake
+		// servers. Fortinet's refusal is positively known; GlobalProtect's
+		// (HTTP 512, then a new prompt) and a 2FA challenge are not: both
+		// are login-failed, which is not retried either.
+		{[]string{"Connected to HTTPS on 127.0.0.1", "POST https://127.0.0.1/remote/logincheck", "Got HTTP response: HTTP/1.1 405 METHOD NOT ALLOWED",
+			"Unexpected 405 result from server", "Invalid credentials; try again.", "Password:", "***", "User input required in non-interactive mode",
+			"Failed to complete authentication"}, ReasonAuthFailure, ExitLogin},
+		{[]string{"Connected to HTTPS on 127.0.0.1", "Please login to this fake GP VPN portal", "Got HTTP response: HTTP/1.1 512 UNKNOWN",
+			"Unexpected 512 result from server", "Please login to this fake GP VPN portal", "Password:", "***", "User input required in non-interactive mode",
+			"Failed to complete authentication"}, ReasonLoginFailed, ExitLogin},
+		{[]string{"Connected to HTTPS on 127.0.0.1", "Please enter the second factor", "User input required in non-interactive mode"}, ReasonLoginFailed, ExitLogin},
 	}
 	for _, c := range cases {
 		r, code := ClassifyLogin(c.lines)
@@ -275,4 +356,138 @@ func TestStatusTable(t *testing.T) {
 			t.Errorf("%s: got %q present=%v terminal=%v reason=%q", c.name, st.State, st.Present, st.Terminal, st.Reason)
 		}
 	}
+}
+
+func TestPushedStatus(t *testing.T) {
+	routes := func(pu openvpn.Pushed) (string, backend.Status) {
+		var st backend.Status
+		pushedStatus(&st, pu)
+		return fmt.Sprint(st.Routes), st
+	}
+	a4, a6 := "10.202.31.2/32", "fd00:202:31::2/128"
+	// Dual stack, full tunnel in both families.
+	got, st := routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, RedirectGateway6: true, Addresses: []string{a4, a6},
+		DNS: []string{"10.99.0.53"}, Search: []string{"lab.test"}, Excluded: []string{"10.99.0.200/32"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 0.0.0.0/0 ::/0]" || st.RoutesSource != "pushed" || !st.RedirectGateway ||
+		fmt.Sprint(st.ExcludedRoutes) != "[10.99.0.200/32]" || fmt.Sprint(st.PushedSearch) != "[lab.test]" {
+		t.Errorf("full: %s %+v", got, st)
+	}
+	// IPv4 split, IPv6 tunneled in full (the common setup).
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway6: true, Addresses: []string{a4, a6}, Routes: []string{"10.99.0.0/24"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 10.99.0.0/24 ::/0]" || st.RedirectGateway {
+		t.Errorf("IPv4 split, IPv6 full: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// IPv6-only split includes: IPv4 is still the default route.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, Addresses: []string{a4, a6}, Routes: []string{"fd99::/64"}})
+	if got != "[10.202.31.2/32 fd00:202:31::2/128 fd99::/64 0.0.0.0/0]" || st.RedirectGateway {
+		t.Errorf("IPv6 split, IPv4 full: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// IPv6 includes but no IPv6 address: vpncell installs no IPv6 route.
+	got, _ = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: true, Addresses: []string{a4}, Routes: []string{"fd99::/64"}})
+	if got != "[10.202.31.2/32 0.0.0.0/0]" {
+		t.Errorf("no IPv6 address: %s", got)
+	}
+	// An IPv6-only tunnel: no IPv4 default route.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, RedirectGateway: false, RedirectGateway6: true, Addresses: []string{a6}})
+	if got != "[fd00:202:31::2/128 ::/0]" || !st.RedirectGateway {
+		t.Errorf("IPv6 only: %s redirect=%v", got, st.RedirectGateway)
+	}
+	// Split include routes only.
+	got, st = routes(openvpn.Pushed{RoutesKnown: true, Addresses: []string{a4}, Routes: []string{"10.99.0.0/24"}})
+	if got != "[10.202.31.2/32 10.99.0.0/24]" || st.RedirectGateway {
+		t.Errorf("split: %s redirect=%v", got, st.RedirectGateway)
+	}
+}
+
+func TestFullFamily(t *testing.T) {
+	p := netip.MustParsePrefix
+	for _, c := range []struct {
+		inc  []netip.Prefix
+		want bool
+	}{
+		{nil, true},
+		{[]netip.Prefix{p("10.0.0.0/8")}, false},
+		{[]netip.Prefix{p("10.0.0.0/8"), p("0.0.0.0/0")}, true},
+		{[]netip.Prefix{p("::/0")}, true},
+		// Two halves (F5 pushes ::/1 and 8000::/1, OpenVPN-style 0/1 and
+		// 128/1): the whole family. One half, or a half twice, is not.
+		{[]netip.Prefix{p("::/1"), p("8000::/1")}, true},
+		{[]netip.Prefix{p("0.0.0.0/1"), p("10.0.0.0/8"), p("128.0.0.0/1")}, true},
+		{[]netip.Prefix{p("0.0.0.0/1")}, false},
+		{[]netip.Prefix{p("128.0.0.0/1"), p("200.0.0.0/1").Masked()}, false},
+		{[]netip.Prefix{p("0.0.0.0/2"), p("64.0.0.0/2"), p("128.0.0.0/1")}, false}, // covered, not recognised: only reported
+	} {
+		if got := fullFamily(c.inc); got != c.want {
+			t.Errorf("%v: %v", c.inc, got)
+		}
+	}
+	// Full4/Full6 from the hook environment: an IPv4 split include with an
+	// IPv6 address and no IPv6 split includes.
+	m := labEnv()
+	delete(m, "CISCO_IPV6_SPLIT_INC")
+	m["INTERNAL_IP6_NETMASK"] = "fd00:202:31::2/112"
+	e, err := ParseHookEnv(getter(m))
+	if err != nil || e.Full4 || !e.Full6 {
+		t.Errorf("IPv4 split, IPv6 full: %+v %v", e, err)
+	}
+	m = labEnv() // IPv4 and IPv6 split includes, no IPv6 address
+	if e, err := ParseHookEnv(getter(m)); err != nil || e.Full4 || e.Full6 {
+		t.Errorf("both split: %+v %v", e, err)
+	}
+}
+
+func TestCertArgs(t *testing.T) {
+	o := &profile.OpenConnect{Gateway: "https://g/", Protocol: "anyconnect", ServerCert: []string{"pin-sha256:a"},
+		Login: profile.LoginCertificate, Cert: "/s/cert.pem", Key: "/s/key.pem"}
+	la := LoginArgs(o)
+	if !slices.Contains(la, "--certificate=/s/cert.pem") || !slices.Contains(la, "--sslkey=/s/key.pem") || slices.Contains(la, "--passwd-on-stdin") {
+		t.Errorf("%q", la)
+	}
+	ta := TunnelArgs("p", o, "vpnoc1", "/h", ocauth.Checked{ConnectURL: "https://g/"})
+	if !slices.Contains(ta, "--certificate=/s/cert.pem") {
+		t.Errorf("%q", ta)
+	}
+}
+
+// TestHostNetworkChangeSignal: SIGUSR2 goes to the unit's main process only
+// while the hook reports connected (DESIGN.md §4.5.7).
+func TestHostNetworkChangeSignal(t *testing.T) {
+	old := brand.RunDir
+	brand.RunDir = t.TempDir()
+	defer func() { brand.RunDir = old }()
+	oldKill := killMain
+	defer func() { killMain = oldKill }()
+	var sent []string
+	killMain = func(ctx context.Context, unit string, sig syscall.Signal) error {
+		sent = append(sent, fmt.Sprint(unit, " ", int(sig)))
+		return nil
+	}
+	b := New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p := &profile.Profile{Name: "t-x"}
+	for _, c := range []struct {
+		name string
+		st   *State
+		want int
+	}{
+		{"no state", nil, 0},
+		{"starting", &State{Phase: PhaseStarting}, 0},
+		{"reconnecting", &State{Phase: PhaseReconnecting}, 0},
+		{"failed", &State{Phase: PhaseFailed, Reason: ReasonAuthFailure}, 0},
+		{"disconnected", &State{Phase: PhaseDisconnected}, 0},
+		{"connected", &State{Phase: PhaseConnected}, 1},
+	} {
+		RemoveState(p.Name)
+		if c.st != nil {
+			WriteState(p.Name, *c.st)
+		}
+		sent = nil
+		b.OnHostNetworkChange(context.Background(), p, "vpnoc1")
+		if len(sent) != c.want || (c.want == 1 && sent[0] != "vpncell-openconnect@t-x.service 12") {
+			t.Errorf("%s: sent %v, want %d (SIGUSR2 = 12 to the unit)", c.name, sent, c.want)
+		}
+	}
+	// A failing signal is not fatal.
+	killMain = func(context.Context, string, syscall.Signal) error { return fmt.Errorf("no main process") }
+	WriteState(p.Name, State{Phase: PhaseConnected})
+	b.OnHostNetworkChange(context.Background(), p, "vpnoc1")
 }

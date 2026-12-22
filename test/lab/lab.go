@@ -41,7 +41,7 @@ const NetnsPrefix = "vclab-"
 // Server is one lab VPN server.
 type Server struct {
 	Name     string
-	Kind     string // "wireguard" | "openvpn" | "ocserv" | "strongswan"
+	Kind     string // "wireguard" | "openvpn" | "ocserv" | "strongswan" | "fake-gp" | "fake-f5" | "fake-fortinet" | "fake-nc"
 	Index    int
 	Port     int
 	SvcIP    netip.Addr // server-specific service address 10.99.0.(100+i)
@@ -57,12 +57,27 @@ type Server struct {
 	// its URL, the server key's pin for openconnect --servercert, and the
 	// test login, generated at runtime. PasswordFile holds the password
 	// (0600, root).
-	Gateway      string
-	URL          string
-	Pin          string
-	User         string
-	Password     string
-	PasswordFile string
+	Gateway string
+	URL     string
+	// Fake servers (OC8): Protocol is the openconnect --protocol value
+	// the stub speaks; PortalURL (GlobalProtect only) reaches the same
+	// server through another host than the gateway the stub names.
+	Protocol, PortalURL string
+	Pin                 string
+	User                string
+	Password            string
+	PasswordFile        string
+	// OTPSecret (hex) for ocserv's OTP variant; ClientCert, ClientKey
+	// (PEM) and ClientP12 (PKCS#12, no passphrase) for its certificate
+	// variant.
+	OTPSecret string
+	// SSO variant (OC6): the OIDC login at Dex. SSOUser and SSOPassword
+	// are the Dex account; DexAddr is Dex on the host loopback (a
+	// forwarder into the lab namespace), where a scripted browser can
+	// reach what the authorization request calls http://127.0.0.1:5556.
+	SSOUser, SSOLogin, SSOPassword, DexAddr string
+	ocBin                                   string
+	ClientCert, ClientKey, ClientP12        string
 
 	// strongSwan (IKEv2) servers: Gateway is the responder's IKE address
 	// (IKEServerAddr), reached from HostSideNS (full namespace name), the
@@ -76,6 +91,9 @@ type Server struct {
 	ClientID   string
 	ClientDir  string
 	Responder  *Charon
+	// HostGateway is the relay's address on the host loopback (RelayIKE),
+	// where vpncell's charon reaches the responder.
+	HostGateway string
 
 	lab       *Lab
 	listeners []net.Listener
@@ -84,6 +102,7 @@ type Server struct {
 	ovpn      *os.Process
 	procs     []*proc
 	fwd       []*forwarder
+	relay     []*forwarder // RelayIKE's, stopped by StopIKERelay
 	charons   []*Charon
 	extraNS   []string // more lab namespaces (short names) of this server
 }
@@ -448,6 +467,7 @@ func (s *Server) close() {
 	for _, f := range s.fwd {
 		f.Close()
 	}
+	s.StopIKERelay()
 	for _, p := range s.procs {
 		p.stop()
 	}

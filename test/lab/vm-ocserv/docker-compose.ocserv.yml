@@ -1,0 +1,22 @@
+# Added next to /opt/vpn-lab/docker-compose.yml for vpncell's OC4 tests
+# (used as `docker compose -f docker-compose.yml -f docker-compose.ocserv.yml`;
+# the existing file is not edited). Public: TCP and UDP 443.
+services:
+  ocserv:
+    build: ./ocserv
+    image: vpncell-lab-ocserv:1
+    container_name: ocserv
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: 1
+    ports:
+      - "443:443/tcp"
+      - "443:443/udp"
+    volumes:
+      - ./ocserv/ocserv.conf:/etc/ocserv/ocserv.conf:ro
+      - ./ocserv/server.pem:/etc/ocserv/server.pem:ro
+      - ./ocserv/server.key:/etc/ocserv/server.key:ro
+      - ./ocserv/ocpasswd:/etc/ocserv/ocpasswd:ro
+    mem_limit: 96m
+    restart: unless-stopped

@@ -17,12 +17,15 @@ type Status struct {
 	State         string // "up", "connecting", "failed: <reason>"
 	LastHandshake time.Time
 	ConnectedAt   time.Time
-	RxBytes       uint64
-	TxBytes       uint64
-	Addresses     []netip.Prefix
-	PushedDNS     []netip.Addr
-	PushedSearch  []string
-	Present       bool // the tunnel interface exists in the namespace
+	// Endpoints: the server addresses the tunnel sends to (WireGuard: the
+	// peers' current endpoints). Empty when the backend does not report them.
+	Endpoints    []netip.AddrPort
+	RxBytes      uint64
+	TxBytes      uint64
+	Addresses    []netip.Prefix
+	PushedDNS    []netip.Addr
+	PushedSearch []string
+	Present      bool // the tunnel interface exists in the namespace
 	// Terminal: the tunnel failed in a way that is not retried until the
 	// next `vpncell up` (OpenConnect: a hook failure, a refused login, a
 	// pin mismatch; DESIGN.md §4.5.3). The supervisor leaves it alone.
@@ -40,6 +43,9 @@ type Status struct {
 	LostAt time.Time
 	// LogHint is a command that shows the tunnel's log.
 	LogHint string
+	// LoginExpires: OpenConnect, when the gateway ends the login (zero:
+	// unknown or never).
+	LoginExpires time.Time
 
 	// What the tunnel carries (issue #15). WireGuard: the peers'
 	// AllowedIPs, a hard limit (RoutesSource "allowed-ips"). OpenVPN: the
@@ -50,12 +56,20 @@ type Status struct {
 	Routes          []netip.Prefix
 	RoutesSource    string
 	RedirectGateway bool
+	// ExcludedRoutes: OpenConnect's split exclude routes (the gateway does
+	// not carry them; vpncell still sends them into the tunnel, so they
+	// fail). SplitDNS: domains the gateway wants resolved through it.
+	ExcludedRoutes []netip.Prefix
+	SplitDNS       []string
 }
 
 const (
 	StateDown       = "down"
 	StateConnecting = "connecting"
 	StateUp         = "up"
+	// StateLoginNeeded: an OpenConnect interactive/sso profile that cannot
+	// come up until a user logs in (DESIGN.md §4.5.5). Fail closed.
+	StateLoginNeeded = "login-needed"
 )
 
 // Backend is one VPN implementation.

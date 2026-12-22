@@ -1,0 +1,8 @@
+# vpncell: what Ubuntu's charon-systemd profile (/usr/sbin/charon-systemd)
+# does not know about vpncell's own charon. Included from
+# /etc/apparmor.d/local/usr.sbin.charon-systemd by vpncell's postinst
+# (DESIGN.md §4.6.4). It only adds access to vpncell's own paths and never
+# weakens the profile.
+/usr/lib/vpncell/strongswan.conf r,
+/run/vpncell/ r,
+/run/vpncell/charon.vici rw,

@@ -216,7 +216,7 @@ management /run/vpncell/<profile>/mgmt.sock unix
   nothing in `/etc/apparmor.d`), so nothing blocks the hook. If a profile
   appears later, the package will add a local override, documented in the README.
 
-### 4.5 OpenConnect (design for #81; OC2 built 2026-11-30)
+### 4.5 OpenConnect (design for #81; OC2, OC3 built 2026-11-30, OC4–OC6, OC8 2026-12)
 
 Status: **approved** by the user on 2026-11-29 (OC0, #81; decisions in
 4.5.11). Layers
@@ -248,7 +248,7 @@ the documentation alone.
 | `--cookie-on-stdin` | reads one line from stdin. The cookie is not in `/proc/<pid>/cmdline` and not in the hook's environment. |
 | `--script` | run through `/bin/sh -c`, so `vpncelld oc-hook <profile>` gets its arguments. The script inherits openconnect's whole environment (a terminal's `DISPLAY`, `SUDO_*` … appear), so the hook reads only the variables it knows. |
 | Hook `reason` values | `pre-init` (no tun yet), `connect` (tun exists in openconnect's namespace, down, no address), `attempt-reconnect` (once per attempt), `reconnect` (same tun, wherever it is now), `disconnect` (every orderly exit). |
-| Hook variables (ocserv) | `TUNDEV`, `VPNGATEWAY`, `VPNPID`, `INTERNAL_IP4_ADDRESS`/`_NETMASK`/`_NETMASKLEN`/`_NETADDR`/`_MTU`, `INTERNAL_IP4_DNS` (**holds the IPv6 DNS server too**: `10.99.0.53 fd99::53`), `INTERNAL_IP6_ADDRESS`, `INTERNAL_IP6_NETMASK` (`addr/len`), `CISCO_DEF_DOMAIN` (space-separated list), `CISCO_SPLIT_DNS`, `CISCO_SPLIT_INC`/`_EXC` with `_n_ADDR`/`_MASK`/`_MASKLEN`, `CISCO_IPV6_SPLIT_INC_n_ADDR`/`_MASKLEN`, and the raw `X-CSTP-*` headers, among them `X-CSTP-Session-Timeout-Remaining` (seconds until the login expires). The variables are the same on `reconnect`. |
+| Hook variables (ocserv) | `TUNDEV`, `VPNGATEWAY`, `VPNPID`, `INTERNAL_IP4_ADDRESS`/`_NETMASK`/`_NETMASKLEN`/`_NETADDR`/`_MTU`, `INTERNAL_IP4_DNS` (**holds the IPv6 DNS server too**: `10.99.0.53 fd99::53`), `INTERNAL_IP6_ADDRESS`, `INTERNAL_IP6_NETMASK` (`addr/len`), `CISCO_DEF_DOMAIN` (space-separated list), `CISCO_SPLIT_DNS`, `CISCO_SPLIT_INC`/`_EXC` with `_n_ADDR`/`_MASK`/`_MASKLEN`, `CISCO_IPV6_SPLIT_INC_n_ADDR`/`_MASKLEN`, and the raw `X-CSTP-*` headers, among them `X-CSTP-Session-Timeout-Remaining` (seconds until the login expires). **Correction (OC5, 2026-12-06):** the spike's script ran without a shell, so it saw variables named like the headers. `vpncelld oc-hook <profile>` has a space in it, so openconnect runs it through `/bin/sh -c`, and dash drops variables whose names contain `-`. The headers are also in `CISCO_CSTP_OPTIONS` (one `Name=value` per line; a valid name), which is what the hook reads. The variables are the same on `reconnect`. |
 | Tun moved into the profile namespace | IPv4 and IPv6 traffic flows, also with openconnect's vhost-net acceleration (`Using vhost-net for tun acceleration`). Without `/dev/vhost-net` it logs `Failed to open /dev/vhost-net` and uses plain tun. |
 | `SIGUSR2` | `attempt-reconnect`, then `reconnect`; same process, same cookie; the tun stays in the profile namespace with its addresses. |
 | Outage (gateway rejects TCP) | one `attempt-reconnect` per try until `--reconnect-timeout`, then `CSTP reconnect failed`, `disconnect`, **exit 1**. With dropped packets one TCP connect can take longer than the timeout. During the outage the tun stays, so the namespace stays fail-closed. |
@@ -453,8 +453,10 @@ firewall or DNS, and it never runs vpnc-script.
   - search and split-DNS domains with `profile.ValidDomain`;
   - MTU (`INTERNAL_IP4_MTU`) a number from 576 to 9000, and at least 1280
     when an IPv6 address is configured;
-  - at most 64 split routes per list, 8 DNS servers and 8 search
-    domains;
+  - at most 1024 split routes (or split DNS domains) per list, 8 DNS
+    servers and 8 search domains. The long limit is for the lists the
+    hook only reports: gateways push hundreds of routes, and a connection
+    must not fail for routes it never applies;
   - `X-CSTP-Session-Timeout-Remaining` a decimal number, `0` or `none`;
   - no newline or other control character in any value it uses.
   An invalid value fails the hook (phase `failed`, `error: "hook: <name>:
@@ -463,6 +465,13 @@ firewall or DNS, and it never runs vpnc-script.
   the tun. This matters most for the OC8 protocols, whose settings come
   from XML or JSON and can hold any character. Values are only written
   through netlink and JSON; nothing passes through a shell.
+- **Full tunnel per family** (OC3 review): like vpnc-script, each family
+  decides for itself. IPv4 is tunneled in full when the gateway pushed an
+  IPv4 address and no IPv4 split include route (or one that is a /0);
+  IPv6 likewise with `CISCO_IPV6_SPLIT_INC`. `pushed.json` records both
+  (`redirect_gateway`, `redirect_gateway6`); status counts `0.0.0.0/0` and
+  `::/0` only for a family with an address, and drops split routes of a
+  family without one (vpncell installs none).
 - **Pushed DNS:** `INTERNAL_IP4_DNS` (both families; 4.5.1) plus
   `INTERNAL_IP6_DNS` if present; search domains from `CISCO_DEF_DOMAIN`
   (split on spaces). `CISCO_SPLIT_DNS` lists domains the gateway wants
@@ -519,7 +528,10 @@ firewall or DNS, and it never runs vpnc-script.
   by itself. `login_command` (§11) is set only for `interactive`/`sso`.
 - **Bytes** from the tun's netlink statistics inside the namespace.
 - **Reason** (#14 style): from the exit code and the last openconnect
-  lines in the unit's journal, classified as in 4.5.6. `LogHint`:
+  lines in the unit's journal, classified as in 4.5.6. (Since the review
+  of OC2: oc-exec classifies the lines it copies, logs `oc-exec: result
+  reason=R exit=N` and records the reason in `oc-state.json` (4.5.7);
+  the daemon reads it from there.) `LogHint`:
   `journalctl -u vpncell-openconnect@<p>`.
 - **Login expiry** in `vpncell status`: "login expires in 7 h 12 min" from
   `login_expires`.
@@ -538,12 +550,21 @@ uses a cookie and so cannot lock an account.
 | Reason | Source (verified in 4.5.1) | Phase | Unit exit | Retried |
 |---|---|---|---|---|
 | `server-cert` | `None of the … fingerprint(s) specified via --servercert match` | both (also on a reconnect) | 4 | no |
-| `auth-failure` | `Login failed.`, `401 Authentication failed` | login | 3 | no |
+| `auth-failure` | `Login failed.`, `401 Authentication failed`; Fortinet (OC8): `Invalid credentials; try again.` | login | 3 | no |
 | `login-failed` | any other login failure, including `User input required in non-interactive mode` after a form vpncell did not expect (password change, extra OTP field, banner) | login | 3 | no |
 | `login-needed` | `Cookie was rejected by server`, or no cookie (`interactive`/`sso`) | tunnel | 2 | no |
 | `cookie-rejected` | a cookie the unit has just obtained is refused (`password-file`/`certificate`) | tunnel | 3 | no |
-| `unreachable` | `Failed to open HTTPS connection`, connection refused, timeout, name not resolved — and **only if** no TLS session with the gateway was established in this attempt (OC3 pins both the transport lines and the line that shows the server answered) | login | 1 | yes |
+| `unreachable` | `Failed to open HTTPS connection`, connection refused, timeout, name not resolved, `SSL connection failure` — and **only if** no TLS session with the gateway was established in this attempt: `Connected to HTTPS on` (printed once the handshake is done) is the line that shows the server answered; `Server certificate verify failed` is not (openconnect prints it for every gateway without a system-trusted certificate, and the handshake can still fail after it) | login | 1 | yes |
 | `unreachable` | the same lines | tunnel | 1 | yes |
+
+A gateway that refuses the **client certificate** ends the TLS handshake,
+and openconnect prints the same lines as for a dropped connection
+(`SSL connection failure: The TLS connection was non-properly
+terminated.`; measured against ocserv 1.3 with a certificate from another
+CA). That is retried too: no password is sent while TLS fails, so the
+retry cannot lock an account. For a profile with a client certificate,
+status says "the gateway could not be reached, or it refused the client
+certificate" (OC3 review, 2026-12-05).
 | `server-ended` | `Session terminated by server` | tunnel | 1 | yes (password and certificate logins log in again; for `interactive`/`sso` a stale cookie then gives `login-needed`) |
 | `expired` | `Cookie was rejected by server` after the tunnel was connected (`password-file`/`certificate`) | tunnel | 1 | yes (logs in again) |
 | `lost` | `CSTP reconnect failed` after `--reconnect-timeout` | tunnel | 1 | yes |
@@ -610,6 +631,27 @@ uses a cookie and so cannot lock an account.
   `unmanaged-devices`.
 
 #### 4.5.8 Interactive login (OC5, OC6)
+
+*Built in OC5 (2026-12-05), `login = "interactive"`; `sso` is OC6. The daemon
+side is `internal/daemon/oclogin.go`; `oc-exec` fetches the cookie with
+`tunnel_secret` (`cmd/vpncelld/ochook.go`); the CLI side is
+`cmd/vpncell/login.go` and `internal/ocauth/run.go`. A `cert` setting is
+refused with these logins (the login runs as the user, the key is
+root-only). The first version of `tunnel_secret` treats any request from
+the unit's cgroup (`vpncell-openconnect@<profile>.service`, under
+`/system.slice`, checked like `current`) as the unit. Review changes
+(2026-12-06): a login may not ask the tunnel to connect to a URL with a
+query or fragment, to another port on the gateway's own host, or to a host
+name pointed at a loopback, link-local, multicast or unspecified address;
+login requests that fit the profile are rate limited per user (20 a
+minute: each reaches the gateway); `oc-exec` checks the held login against
+the profile again (it may have been edited since) and treats a denied
+`tunnel_secret` as a setup error (exit 5), not "login needed"; an expired
+login only drops the daemon's cookie (a running unit keeps its tunnel; the
+next start finds no cookie: `login-needed`, reason `expired`); a login
+given right after the unit failed starts the unit instead of being adopted
+away; `vpncell login` and `up` exit non-zero when the profile does not come
+up.*
 
 `vpncell login <profile>` (and `vpncell up`, or `vpncell shell` /
 `vpncell run` on an `on-use` profile, when the state is `login-needed` and
@@ -681,13 +723,48 @@ stdin is a terminal):
   if it uses another key). Decided in 4.5.11 item 7; OC8 tests the
   GlobalProtect portal → gateway step and OC9 a load-balanced ASA.
 
-- **SSO port 29786:** openconnect listens on this fixed local port for the
-  browser's callback (4.5.1). Only one SSO login can run at a time on the
-  host; a second one, or another local user who holds the port, makes it
-  fail with `Failed to listen on local port 29786`. Whether openconnect
-  listens on IPv4 only, and so whether another user could listen on
-  `[::1]:29786` and receive the redirect, is checked in OC6 before SSO
-  ships.
+- **SSO port 29786** (measured in OC6, openconnect 9.12): openconnect
+  listens on this fixed local port for the browser's callback (4.5.1) on
+  **`[::1]` only** (IPv6 loopback, backlog 1; nothing on `127.0.0.1`).
+  Only one SSO login can run at a time on the host: a second one, or any
+  local process that holds the port, makes it fail at once with `Failed to
+  listen on local port 29786: Address already in use`. A login whose
+  browser was closed keeps the port until it is interrupted (Ctrl-C).
+  What a local process that listens on `127.0.0.1:29786` (a browser may try
+  that address for `localhost`) could receive is not the session: ocserv
+  encrypts the token to the client's own ephemeral key (its OIDC
+  documentation), so it can only make a login fail.
+- **The flow** (OC6, ocserv 1.6.0 `auth = "oidc[...,mode=browser]"`, Dex):
+  the CLI runs `openconnect --authenticate --external-browser CMD`;
+  openconnect asks ocserv for the login (the `single-sign-on-v2` form),
+  runs `CMD <authorization URL>` as the user, and listens on the port;
+  the browser logs in at the provider, which redirects to ocserv's
+  `/sso/callback`; ocserv exchanges the code (PKCE) and validates the ID
+  token; the browser is redirected to openconnect's port, which sends it on
+  to ocserv's final page; openconnect gets the token and prints the five
+  assignments of 4.5.1, the cookie among them. From there the daemon and
+  the unit behave as for a typed login (4.5.8 steps 4–6). `CMD` is
+  `$VPNCELL_BROWSER` or `/usr/bin/xdg-open`; the tests use a script that
+  fills in Dex's form. openconnect runs it with `posix_spawn` (no shell, no
+  `PATH` search, no word splitting), so the CLI resolves a bare name on
+  `PATH` and makes a relative path absolute, and a value that is not an
+  executable file falls back to `xdg-open` **with a warning** (a silent
+  fallback would open a browser the user did not choose). The command runs
+  as the calling user; it is never sent to the daemon. The login is bounded
+  (`ocauth.LoginTimeout`, 10 minutes, ocserv's own limit) and ends openconnect
+  when the CLI is cancelled, gets SIGTERM or SIGHUP, or dies (Linux
+  `Pdeathsig`), so an abandoned login does not keep the callback port.
+  **Known limit:** the URL comes from the (pinned) gateway and goes to the
+  browser unfiltered; a gateway that sent an option-like string could pass
+  an option to the browser. A wrapper that checks for `http(s)://` and ends
+  option parsing before the URL is a possible hardening (not built).
+  Embedded-browser flows (a client without `--external-browser`) are not
+  supported. ocserv asks for scope `openid` only, so the claim it uses for
+  the user name must be one that is always in the token (`sub` in the lab).
+- **Lab note (OC6):** ocserv 1.6.0 refuses an ID token whose header has no
+  `"typ": "JWT"`; Dex 2.45.1 signs without it, so the lab's Dex is built
+  with that one line changed (`test/scripts/lab-setup.sh`). Keycloak, the
+  provider of OC9, sends `typ: JWT`.
 - Without a terminal (Firefox brings up an `on-use` profile), nothing can
   prompt: the profile stays `login-needed` and the popup shows
   `vpncell login <profile>` (OC7). A login button in the popup is a
@@ -722,11 +799,12 @@ new portable package.
 | OC5 #86 | `login = "interactive"`, `vpncell login`, the `login` request, `tunnel_secret`, state `login-needed` and its event, `login_expires`, `login_user`, `allowed_hosts` (`--allow-host`); ocserv with password + TOTP | TOTP from `oathtool`; unit tests: a `connect_url` or `resolve` on a host that is neither the gateway nor in `allowed_hosts` is refused, by the daemon (`interactive`) and by `oc-exec` (`password-file`); redirect test: an HTTP 302 from the lab gateway to a second host makes `--authenticate` fail when that host's key is not pinned (proves the pins are checked after a redirect), and succeeds only when the host is pinned and in `allowed_hosts`; cookie never in `ps`, the journal or `/run/vpncell` (grep for it); short ocserv `session-timeout` and a refused cookie lead to `login-needed`; a user not allowed for the profile cannot log in; a second user's `login` while the first's is in use gets `already_up` and the first's sessions keep working; after a `vpncelld` restart the adopted tunnel shows `up`, not `login-needed`; a `password-file` profile past `login_expires` logs in again and never shows `login-needed`; `down` logs the session off |
 | OC6 #87 | `login = "sso"` with `--external-browser`; ocserv ≥ 1.6 from a pinned tarball, Dex | a scripted browser fills in Dex's form; an expired session gives `login-needed`; the port-29786 check of 4.5.8 |
 | OC7 #88 | popup and badge for `login-needed` with the command; `import --from-nm` for NetworkManager-openconnect | extension unit tests; golden test with a sanitized `vpn.data` |
-| OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` | login phase against OpenConnect's fake servers, including GlobalProtect's portal → gateway step with the gateway in `allowed_hosts` (and refused without it); README says which vendors are tested end to end |
+| OC8 #89 | `protocol = gp, pulse, nc, f5, fortinet, array` (the importer, the profile, `oc-exec`, the login, the hook); `sso` stays AnyConnect-only; see 4.5.12 | login phase against OpenConnect's fake servers (GlobalProtect, F5, Fortinet, Juniper `nc`), including GlobalProtect's portal → gateway step with the gateway in `allowed_hosts` (and refused without it); README says which vendors are tested end to end (AnyConnect only), which only through the login phase and which not at all (Pulse, Array) |
 | OC9 #90 | interop checks (Keycloak, ASAv if obtainable, a volunteer's real ASA/FTD, a load-balanced ASA/FTD that redirects the login), release notes | manual checklist |
 
-Until OC7, clients that do not know `login-needed` show it like a failure:
-the popup's state pill is red and the badge shows `!` (fail closed).
+Before OC7, clients that do not know `login-needed` show it like a failure:
+the popup's state pill is red and the badge shows `!` (fail closed). Since
+OC7 the extension knows it (9.2).
 
 #### 4.5.11 Decisions (approved by the user, 2026-11-29)
 
@@ -758,7 +836,80 @@ the popup's state pill is red and the badge shows `!` (fail closed).
    `up` of an `openconnect` profile fail with a clear error that says to
    install it. OC2 (#83) adds the line.
 
-### 4.6 IPsec IKEv2 (design for #60 and #91, not built yet)
+#### 4.5.12 Other vendors (OC8, built 2026-12-06)
+
+`protocol` takes openconnect's own names: `anyconnect` (default), `gp`,
+`pulse`, `nc`, `f5`, `fortinet`, `array` (`profile.Protocols`). The command
+lines, the unit, `oc-exec`, the cookie handoff and the checks of 4.5.3 and
+4.5.8 are the same for every protocol; the name goes to `--protocol=` only
+after validation. What the protocols change, and how each case is handled:
+
+- **Logins.** `--user`, `--authgroup` (`usergroup`: gateway name for
+  GlobalProtect, realm for Juniper, Pulse and Fortinet, domain for F5) and
+  `--passwd-on-stdin` work the same; GlobalProtect's two steps (portal,
+  then gateway) reuse the one password. The five assignments are the same;
+  the cookie has another shape (GlobalProtect: `authcookie=…&portal=…&user=…`,
+  F5: `MRHSession=…; F5_ST=…`, Fortinet `SVPNCOOKIE=…`, Juniper `DSID=…`),
+  all printable ASCII well under 4 KiB, so the checks of 4.5.8 step 5 need no
+  change.
+- **Portal → gateway.** GlobalProtect's portal names the gateway as
+  `host:port`; after the login `CONNECT_URL` and `RESOLVE` name that host.
+  It is accepted only if it is the profile's gateway host or in
+  `allowed_hosts` (any port for a listed host), and its certificate must
+  match a pin: openconnect checks the `--servercert` list on every
+  connection (tested in OC5 with a redirect; in OC8 the portal and the
+  gateway of the fake server use one key, and the daemon's own check of
+  `FINGERPRINT` against the pins is a unit test). Without `allowed_hosts` the login fails with the message that names
+  the host (exit 3, the cookie never used).
+- **`login = "sso"` is AnyConnect only.** vpncell's SSO is openconnect's
+  `--external-browser`, which only AnyConnect's single-sign-on-v2 uses.
+  openconnect 9.12's GlobalProtect SAML ignores it (it prints the SAML URL
+  and expects the cookie back as a form field; verified against the fake
+  GlobalProtect server). `import` and the profile parser refuse `sso` with
+  the other protocols, saying to use `interactive`. Lifting this needs a
+  design for those flows.
+- **Failure reasons (4.5.6).** The login lines are mostly shared:
+  `fingerprint(s) specified via --servercert match`, `Failed to open HTTPS
+  connection`, `Cookie was rejected by server`. A refused password is
+  `Invalid credentials; try again.` for Fortinet (seen against the fake) and
+  is now `auth-failure`; GlobalProtect answers HTTP 512 and prompts again,
+  which is not known to mean "refused", so it stays `login-failed`; every
+  unknown output stays a never-retried `login-failed`. A second factor on
+  a `password-file` profile is `login-failed` with one attempt for GlobalProtect
+  and Fortinet (tested).
+- **The hook environment (4.5.4).** openconnect sets the same vpnc-script
+  variables for every protocol, but the gateways differ: no X-CSTP headers
+  (so no `login_expires`), `INTERNAL_IP4_MTU` often unset, a netmask without
+  a length, split DNS domains separated by commas (accepted), IPv6 DNS in
+  `INTERNAL_IP6_DNS`, an IPv6 address with its prefix, split excludes, and
+  full tunnels pushed as two halves (`0.0.0.0/1` + `128.0.0.0/1`, `::/1` +
+  `8000::/1` from F5). The hook treats two /1 halves like a /0 for
+  `redirect_gateway`/`redirect_gateway6` (reporting only: vpncell applies
+  its own routes, 4.5.4). The input checks are unchanged: they do not depend
+  on the protocol, and the OC8 gateways' XML and JSON can carry any
+  character. Unit tests use environments from the fake F5 and Fortinet servers'
+  configuration; those of the other protocols are made up from the variables'
+  documentation (the GlobalProtect fake pushes only an address, the Juniper one
+  nothing, Pulse and Array have no fake).
+- **Transport.** Some of these protocols carry traffic as ESP in UDP on
+  ports other than 443 (e.g. GlobalProtect, Pulse, Juniper). The unit's
+  hardening allows UDP sockets already; the namespace is fail-closed whatever
+  the transport. The leak captures of OC2–OC4 ("only TCP/UDP 443 to the
+  gateway") are for AnyConnect only. `dtls = false` (`--no-dtls`) disables
+  the UDP transports too.
+- **What is tested.** OpenConnect 9.12's fake servers (lab-setup.sh):
+  GlobalProtect, F5, Fortinet and Juniper (protocol `nc`) serve the login and
+  the gateway's configuration and end the session at the tunnel request, so
+  they test the login phase and the hand-over of the cookie only
+  (`failed: cookie-rejected`); there is no fake for Pulse (the Juniper stub
+  answers its IF-T/TLS request with 501) or Array, so those two are
+  accepted but untested. The F5, Fortinet and Juniper stubs crash on the
+  Werkzeug 3 of Ubuntu 26.04 (`set_cookie` with bytes), so the lab runs them
+  through a four-line shim written at runtime (`test/lab/fake.go`) that
+  decodes the bytes; the pinned scripts are not edited. README states all of
+  this.
+
+### 4.6 IPsec IKEv2 (design for #60 and #91; IK2 built)
 
 Status: **approved** by the user on 2026-11-29 (IK0, #91), including
 the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
@@ -929,9 +1080,8 @@ Environment=STRONGSWAN_CONF=/usr/lib/vpncell/strongswan.conf
 ExecStart=/usr/sbin/charon-systemd
 Restart=on-failure
 RestartSec=2s
-# ik-hook needs CAP_SYS_ADMIN for setns
+# ik-hook needs CAP_SYS_ADMIN for setns (no NoNewPrivileges: see below)
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_IPC_LOCK CAP_SYS_ADMIN
-NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/run/vpncell
 ProtectHome=yes
@@ -944,6 +1094,16 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 ```
 
+- **No `NoNewPrivileges=yes`** (changed in IK2, #93, approved by the user
+  on 2026-12-06; the first version of this unit had it). charon drops its
+  own capabilities to `CAP_NET_ADMIN` right after start (`CapPrm`/`CapEff`/
+  `CapInh` 0x1000, measured), and with `NoNewPrivs` an `execve` cannot
+  regain what the parent dropped. The hook, charon's updown child, would
+  then lack `CAP_SYS_ADMIN` and could not `setns` into the profile
+  namespace ("vpnik3 is not in vpncell-…"). Without it, the hook runs as
+  root and gets the unit's bounding set back at exec. The bounding set
+  (four capabilities) stays the limit. The spike did not see this: its
+  charon ran without systemd.
 - The daemon starts it on demand (the first IKEv2 profile up) over D-Bus,
   as it does the OpenVPN units, and stops it when no IKEv2 profile is up.
   It is not part of `vpncelld.service`, so tunnels survive daemon
@@ -1066,6 +1226,15 @@ Options:
   entries of 4.6.5, and loads and initiates every IKEv2 profile that
   should be up. Until then the profile may keep working on the stale SAs,
   then fails closed when they expire.
+- **charon's start-up probe (found in IK2):** when charon starts, its
+  `kernel-netlink` plugin creates a transient `xfrmi-test-<pid>` link in
+  the host namespace to see whether XFRM interfaces work, brings it up and
+  deletes it. The link gets an `fe80::` address and route for a moment.
+  The daemon's host network watcher (§4.1) took that for a network change
+  and reconnected the OpenVPN and OpenConnect profiles at every IKEv2
+  start. The watcher now ignores IPv6 link-local addresses and `fe80::/64`
+  routes, which say nothing about how the host reaches a gateway
+  (`isLinkLocal6`).
 - **Host network change or resume:** MOBIKE (on by default) moves the
   IKE_SA to the new address; without MOBIKE support at the gateway, the
   daemon initiates again. IK4 verifies both.
@@ -1130,7 +1299,10 @@ in charon's and the daemon's memory only (IK6, after OC5).
    loopback to the strongSwan lab responder, like ocserv's forwarder in
    OC1. The relay changes the source address, so charon detects NAT and
    uses ESP in UDP; the IK2 test asserts `encap espinudp` on the SAs.
-   Raw ESP is covered later by the `free-vm` tests in IK4.
+   Raw ESP is covered later by the `free-vm` tests in IK4. As built
+   (IK2): the relay listens on UDP 500 and 4500 of `127.0.99.<index>` (one
+   address per responder, like the ocserv gateways) and sends from the
+   responder's "host side" namespace.
 
 ## 5. DNS per profile
 
@@ -1211,7 +1383,9 @@ life and is never returned to the Go scheduler:
   (`FileDescriptorStoreMax=`, `FileDescriptorStorePreserve=yes`, systemd 259
   here). During a daemon restart the port stays bound, and new connections
   wait in the backlog until the new daemon accepts them; they are not refused.
-  Established proxied connections are closed when the old process exits.
+  On SIGTERM the old daemon stops accepting before it closes anything and
+  lets requests in progress finish (§12 item 48). Established proxied
+  connections are closed when the old process exits.
 - Listeners exist for every configured profile while the daemon runs. When
   the profile is down, a request is answered with SOCKS reply `0x01`
   (general failure). The port stays reserved and the extension's view stays
@@ -1351,6 +1525,17 @@ persistent background page**, as designed.
     `{type:"socks", host:"127.0.0.1", port:1, username:"-", password:"-", proxyDNS:true}`.
     Port 1 is privileged, so no local user can listen there, and connections
     are refused at once. Toolbar badge `!` and one notification per profile.
+  - mapped, profile in `login-needed` (OpenConnect `interactive`/`sso`,
+    OC7) → the same fail-closed proxy, with its own reason `login-needed`:
+    the namespace has no tunnel until a user runs `vpncell login`, so a
+    request through the profile's SOCKS port could only fail. The badge is
+    a blue `!` (a login is needed, not a fault) whose tooltip has the
+    daemon's `login_command` (`vpncell login <profile>`); the popup's card
+    shows a "login needed" state, why (`reason` of the `profile_changed`
+    event: `no-login`, `cookie-rejected`, `expired`; `status` has none), and
+    the command with a Copy button. The extension never runs it (a login
+    button is a separate design question). The notification names the
+    command too.
   - unmapped, default container, private window → `{type:"direct"}`
 - **Daemon restart grace:** if the native host loses the daemon, the
   extension keeps using the cached SOCKS details for up to 30 s (the
@@ -1448,7 +1633,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 
 # [openconnect]                 # §4.5 (OC2: password-file), backend = "openconnect"
 # gateway       = "https://vpn.example.com/engineering"
-# protocol      = "anyconnect"  # OC8: gp, pulse, nc, f5, fortinet, array
+# protocol      = "anyconnect"  # or gp, pulse, nc, f5, fortinet, array (OC8)
 # server_cert   = ["pin-sha256:…"]
 # allowed_hosts = []            # hosts the login may redirect to (§4.5.8)
 # login         = "password-file"  # "certificate" | "interactive" | "sso"
@@ -1460,7 +1645,7 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # dtls          = true
 # reconnect_timeout = 300
 
-# [ikev2]                       # planned (§4.6), backend = "ikev2"
+# [ikev2]                       # §4.6 (IK2: pubkey only), backend = "ikev2"
 # server     = "vpn.example.com"
 # remote_id  = "vpn.example.com"
 # auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-tls" (IK3)
@@ -1557,7 +1742,7 @@ client, not a connection. The import takes flags, and every field has a
 fixed meaning; there is no command-line passthrough:
 
 ```
-sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
+sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5|fortinet|array]
      [--servercert pin-sha256:…]... [--allow-host H]... [--usergroup G] [--login-user U]
      [--password-file F | --cert F [--key F] | --login interactive | --login sso]
      [--no-dtls] [--reconnect-timeout S]
@@ -1586,7 +1771,43 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
 - `--cert`/`--key`: PEM or PKCS#12, copied to `secrets/<name>/`.
   Encrypted keys and PKCS#12 with a passphrase are rejected (nothing could
   type the passphrase), as for OpenVPN. PKCS#11 and TPM keys: later.
+  (OC3: both are stored as `cert.pem` and `key.pem`; a PKCS#12 file is
+  converted at import, after the key is checked against the certificate,
+  so openconnect never meets a passphrase prompt.)
 - `--login interactive|sso` stores no secret at all.
+- **`import --from-nm`** (OC7) for NetworkManager-openconnect connections
+  (`vpn.service-type` `org.freedesktop.NetworkManager.openconnect`; the
+  plugin need not be installed). Mapped from `vpn.data` (keys from the
+  plugin's `shared/nm-service-defines.h`): `gateway` (a host, `host:port`,
+  `host/path` or an `https://` URL; the path stays) → `--openconnect`;
+  `protocol` → `--protocol` (passed on; the importer applies its rules, §4.5.12); `disable_udp` → `--no-dtls`;
+  `usercert` and `userkey` (PEM or PKCS#12; a `file://` prefix is dropped)
+  → `--cert`/`--key` (read as whoever could choose the paths, DECISIONS.md
+  "Files an import reads": the CLI prints each path, resolves symlinks and
+  refuses anything inside `/etc/vpncell`), and then `login = "certificate"`; without a
+  `usercert`, `login = "interactive"` (nothing secret is stored; `--login
+  sso` or `--password-file` override it). The login form's remembered
+  answers `form:<id>:username` and `form:<id>:group_list` → `--login-user`
+  and `--usergroup` (`main` first; else the only other form that has one).
+  These are in the connection's *secrets*, so the importer calls
+  `GetSecrets` and keeps only keys that match that pattern; the cookie,
+  the resolved gateway, `gwcert` and `stoken_string` are dropped on arrival
+  and never printed, stored or sent to the daemon. The password stays in
+  the user's keyring: **no secret is ever copied out of NetworkManager**.
+  The server pin is not in NetworkManager (`gwcert` is "not saved": it
+  differs for every login), so it comes from `--servercert` or trust on
+  first use, as for `--openconnect`. Command-line OpenConnect options win
+  over the connection's values. **Refused, with the reason**: Cisco Secure
+  Desktop (`enable_csd_trojan`, `csd_wrapper`), `proxy`, a software token
+  (`stoken_source` other than `disabled`, `stoken_string`), a machine
+  certificate (`mcacert`, `mcakey`, `mca_key_pass`), a `pkcs11:` cert or
+  key, `authtype cert` without a `usercert`, and any other key not listed
+  here. **Not carried over, listed**: `cacert` (pins only), `mtu`,
+  `prevent_invalid_cert`, `useragent`, `reported_os`, `key_pass`,
+  `pem_passphrase_fsid` (an encrypted key is refused by the certificate
+  check) and the plugin's cached login state (`xmlconfig`, `lasthost`,
+  `autoconnect`, `certsigs`). The golden tests use sanitized `vpn.data`
+  (`internal/nmimport/testdata/`).
 - **Never accepted** (no flag exists for them; `--from-nm` in OC7 rejects
   them with the reason): `--script`, `--script-tun`, `--csd-wrapper` and
   `--csd-user` (Cisco Secure Desktop / HostScan would run code downloaded
@@ -1599,7 +1820,7 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect]
   `--dump-http-traffic` (they can print the cookie), `--external-browser`
   (vpncell chooses it).
 
-**IKEv2** (planned, §4.6; IK2 first) — vendors have no common client file
+**IKEv2** (§4.6; IK2 built: pubkey, IPv4, full tunnel) — vendors have no common client file
 (Windows uses PowerShell or phonebook entries, macOS `.mobileconfig`,
 strongSwan `swanctl.conf` with scripts), so vpncell takes its own small
 TOML file, with an allowlist like the others:
@@ -1623,7 +1844,8 @@ esp_proposals = []
 mobike    = true
 ```
 
-- Referenced files are read by the CLI and stored under
+- Referenced files are read by the CLI, only from the import file's own
+  folder (issue #134), and stored under
   `secrets/<name>/` (0600 root); the profile's `[ikev2]` section points at
   them. The daemon gives them to charon over vici; charon never reads them.
 - Rejected: unknown keys; anything that runs a program (`updown`);
@@ -1894,7 +2116,8 @@ daemon, and from the daemon only to its own unit).
     import would send: OpenVPN `vpn.data` is mapped key by key to
     directives (`internal/nmimport`; unknown keys fail the import), with
     fixed file names (`ca.pem`, …) whose contents come from NetworkManager's
-    paths; WireGuard settings become a wg-quick file. The daemon's import
+    paths, read as whoever could choose them (#134, DECISIONS.md "Files an
+    import reads"); WireGuard settings become a wg-quick file. The daemon's import
     is unchanged, so the allowlist and report are the same as for files.
 41. **Popup exit IP** (#36). The exit IP column is gone: the IP shows under
     the state pill when the daemon probed one (`[status] exit_ip_url`);
@@ -1934,6 +2157,21 @@ daemon, and from the daemon only to its own unit).
     when it is down). The "Only Multi-Account Containers can be mapped"
     footer moved to an ⓘ tooltip in the header; it stays visible only in
     the empty state (no containers).
+48. **SOCKS drain on stop** (#145, §7, §13). On SIGTERM the daemon first
+    stops accepting on every SOCKS listener (it closes only its own handle;
+    the descriptor stays in the fd store), then waits up to 5 s for the
+    requests in progress: handshakes, and relays that started less than 2 s
+    ago. Only then does it close the namespace factories. Before this, a
+    connection accepted between SIGTERM and exit got reply `0x01` (factory
+    closed) or was reset. Firefox showed `proxyConnectFailure`. A restart
+    with no requests in progress waits about 10 ms. `SIGKILL` and crashes
+    still drop the connections the old process had accepted.
+    The extension had a second gap: on `daemon_up` it cleared every
+    profile's cached SOCKS credentials before fetching them again, so a
+    request made during those round trips failed closed ("no
+    credentials"). It now keeps the old credentials until the new ones
+    arrive. The proxy refuses stale credentials, so this still fails
+    closed.
 
 ## 13. Lifecycle
 
@@ -2116,7 +2354,7 @@ so they are optional.
 | Place | What runs there | Limits |
 |---|---|---|
 | Local lab (this host, namespaces, §15.1) | 2 × ocserv 1.3, ocserv 1.6 + Dex for SSO, 2 × strongSwan, 1 × libreswan, optional FreeRADIUS | No Docker or libvirt networks and no nested VMs on this host; only the lab's test veths. Host routing, `ip rule`s and firewall stay unchanged. Lab SAs and policies live in lab namespaces. |
-| Test VM `free-vm` (gcloud e2-micro, Docker) | 1 × ocserv, 1 × strongSwan, next to wg-easy and OpenVPN | 1 GB RAM, about 440 MB free on 2026-11-28, no `/dev/kvm`: small containers only (limit about 64 MB each). Gives the real IPv6 internet path, exit IP and leak captures. Changes follow the VM rules (backups, README note). |
+| Test VM `free-vm` (gcloud e2-micro, Docker) | 1 × ocserv (built 2026-12-06 from Debian 12's ocserv 1.1.6, `test/lab/vm-ocserv/`), 1 × strongSwan, next to wg-easy and OpenVPN | 1 GB RAM, about 440 MB free on 2026-11-28, no `/dev/kvm`: small containers only (limit about 64 MB each). Gives the real IPv6 internet path, exit IP and leak captures. Changes follow the VM rules (backups, README note). |
 | Homelab (Proxmox), created by the user | Keycloak, Cisco ASAv, Windows Server RRAS (#63) | Reached over the LAN from this host. Interop only; nothing in `make itest` depends on them. |
 | Larger gcloud VM, on demand (#64) | Pay-as-you-go FortiGate or Palo Alto VM-Series | Only for checks the homelab cannot do, because the vendor's free option does not allow them. The user decides each time; create, test and delete the same day. |
 
@@ -2601,7 +2839,7 @@ endpoint.
   ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config)).
 - **Lifetime.** A distro stays up only while a Windows process holds it
   (a `wsl.exe` or a terminal). A systemd service alone does not. Then
-  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it)
+  WSL stops the distro after `instanceIdleTimeout` (15 s; -1 disables it; under `[general]`, see item 7)
   and the VM after `vmIdleTimeout` (60 s)
   ([wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config),
   [FAQ](https://learn.microsoft.com/en-us/windows/wsl/faq),
@@ -2650,26 +2888,59 @@ not change:
    trigger. The session helper already builds a private mount namespace
    (§8.1). On WSL it also mounts an empty read-only tmpfs over
    `/run/WSL` and drops `WSL_INTEROP`, so starting a `.exe` fails instead
-   of escaping. This is inferred from the socket lookup above; a test must
-   show it. The shell banner says so. Files under `/mnt/c` stay
-   accessible (that is not networking).
-   - The helper also adds a seccomp filter that denies `socket(AF_VSOCK)`
-     in WSL sessions. On the Linux side, WSL's hvsockets are `AF_VSOCK`
-     sockets. As far as is known, network namespaces do not isolate
-     vsock, so neither the profile namespace nor nftables covers them.
-     It is not known whether any Windows-side hvsocket listener can be
-     reached from a session; the filter is defence in depth.
+   of escaping. The shell banner says so. Files under `/mnt/c` stay
+   accessible (that is not networking). Verified on `lab-win11` (W3,
+   #113): `cmd.exe` and `.exe` files under `/mnt/c` fail in a session and
+   in a nested session, even with `WSL_INTEROP` set by hand.
+   - `session-exec` also installs a seccomp filter (on the thread that
+     calls `execve`, all threads synchronised) that fails
+     `socket(AF_VSOCK, …)` with `EPERM` in WSL sessions (x86-64, x32,
+     i386, arm64, arm). On the Linux side, WSL's hvsockets are
+     `AF_VSOCK` sockets, and network namespaces do not isolate vsock, so
+     neither the profile namespace nor nftables covers them.
+   - Hiding `/run/WSL` alone is not enough against a program that looks
+     for the socket on purpose: the user's own `vpncell` client runs
+     outside the session as the same user, so
+     `/proc/<pid>/root/run/WSL/<n>_interop` is readable from the
+     session. WSL's `/init` then still fails, because interop needs a
+     vsock socket (`UtilBindVsockAnyPort: socket failed 1`). The vsock
+     filter therefore closes this path too, and a session cannot reach
+     any Windows-side hvsocket listener, because it cannot create a vsock
+     socket at all. Root sessions find no such path (no capabilities).
+   - Limit: i386's `socketcall(2)` passes the address family in memory,
+     which a filter cannot read; current glibc uses `socket(2)` directly.
 2. **DNS files.** `/etc/resolv.conf` is a symlink into the shared
    `/mnt/wsl`. The session helper bind-mounts the profile's file over the
    symlink's target, inside its namespace. The mount namespace is already
    recursive slave (§8.1 step 4), so the mount cannot propagate to `/mnt/wsl`
-   or other distros. A test must show this too. §5's `nsswitch.conf` and
-   socket masks apply unchanged (whether systemd-resolved runs on Ubuntu's
-   WSL image is not confirmed; the masks handle both cases).
+   or other distros. §5's `nsswitch.conf` and socket masks apply unchanged.
+   No code change was needed (W4, #114); it is verified:
+   - `/mnt/wsl` is a `shared` tmpfs. `TestWSLSessionDNSFilesPrivate`
+     keeps a session open and shows that `/mnt/wsl/resolv.conf` is
+     unchanged outside it, in this distro and in a second distro
+     (Debian on `lab-win11`, read through `wsl.exe`), and after the
+     session. Inside, the file is the profile's (`10.99.0.53`, not WSL's
+     `10.255.255.254`) and read-only. To check that the second distro would
+     see a propagating mount: a plain `mount --bind` in the distro's own
+     mount namespace changes what Debian reads, and the session's mount does
+     not.
+   - `systemd-resolved` is active on Ubuntu's WSL image, but
+     `/etc/resolv.conf` does not link to its stub (WSL's link wins). The
+     "other" branch of `SetupResolver` applies: `/run/systemd/resolve` is
+     masked (resolved's varlink socket) and the profile's file is bound
+     over the link's target. `TestDNSIsolationShell` passes on WSL: queries
+     reach only the profile's DNS server and nothing leaks in a capture.
+   - Windows' own DNS is not reachable from a profile: WSL's resolver
+     (`10.255.255.254`) lives on the distro's loopback, outside the profile
+     namespace (W1, spike).
 3. **Kernel modules.** `vpncelld` checks at start that `wireguard` and
-   `tun` load (netlink autoload, or a `modules-load.d` file in the
-   package). If they don't, it fails with a message naming WSL's
-   `kernelModules` setting.
+   `tun` are available: loaded, built in, or listed in the running
+   kernel's `modules.dep`, so that the kernel's autoload finds them when
+   the daemon creates a WireGuard link or opens `/dev/net/tun`. It loads
+   nothing itself (no `CAP_SYS_MODULE` in the unit). If one is missing,
+   the daemon logs a message naming WSL's `kernelModules` setting, and
+   `up` of a profile whose backend needs it fails with that message;
+   other profiles still work (W2, #112).
 4. **No NetworkManager, no portal, no snap Firefox in the distro.** The
    NetworkManager drop-in, `import --from-nm`, the identity-conflict check
    and the portal notes detect this and do nothing, as they already do on
@@ -2683,8 +2954,30 @@ not change:
 6. **Networking mode.** NAT mode works for IPv4 endpoints. Mirrored
    mode is needed for IPv6-only endpoints and for prompt reconnects, so the
    docs recommend it, and `vpncell status` shows the mode and warns when
-   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode is
-   supported and tested first (decision 2026-11-29); NAT mode follows.
+   a profile's endpoint is IPv6-only in NAT mode. Mirrored mode was
+   supported and tested first (decision 2026-11-29); NAT mode followed in
+   W9 (#119) and is supported too, with the limits below.
+   - **NAT mode: measured (W9, 2026-12-15, `lab-win11` and the
+     `windows-latest` runner).** The distro has an `eth0` in a private
+     `172.x.x.x/20` network (`172.30.96.0/20` on `lab-win11`) with the
+     Windows host as gateway and DNS (`10.255.255.254` through DNS
+     tunnelling), IPv4 only: `curl -6` fails. The integration suite passes
+     in NAT mode like in mirrored mode, with the same exceptions (no
+     NetworkManager, no XFRM, no Linux Firefox; the free-vm tests need
+     IPv6). The kernel WireGuard handshake works without the `ip rule` that
+     mirrored mode needs. Windows Firefox with the extension, through
+     `wslrelay.exe`'s forwarding and the relay of §17.8: containers,
+     fail-closed state, distro stopped, system-proxy fallback, lifetime and
+     keep-alive tests pass.
+   - **The distro's subnet overlaps the test networks.** WSL picks the
+     NAT subnet from `172.16.0.0/12`, and the lab's destinations include
+     `172.30.0.0/16`. The Windows host sends mDNS and ARP to the distro's
+     `eth0`, and the distro itself talks NTP from its `172.30.x` address,
+     so the leak capture of the integration suite saw "packets to test
+     destinations" that were not profile traffic (four tests failed). In
+     NAT mode the capture now leaves out the interface's own subnet
+     (`natSubnetExclusion` in `test/integration/capture_test.go`); a leak
+     to a lab address outside that subnet (`172.30.0.80`) is still found.
    - **Kernel WireGuard in mirrored mode: verified (2026-11-29).**
      WireGuard's UDP socket is a kernel socket in the distro's network
      namespace (§4.3 step 2). WSL's port tracker learns the distro's
@@ -2698,22 +2991,112 @@ not change:
      replies arrive on the distro's `eth0`, and ping, HTTP and internet
      exit (IPv4 and IPv6) work through the tunnel. In NAT mode the same
      run sends nothing: the distro has no IPv6 route, as expected. The
-     user-space socket fallback is not needed.
+     user-space socket fallback is not needed for an IPv6 endpoint.
+   - **Not verified: an IPv4 endpoint in mirrored mode.** The lab's
+     endpoints are IPv6 only (DECISIONS.md), so the spike and the W1
+     suite never send an IPv4 WireGuard handshake through mirrored
+     mode. IPv4 is the common case in practice, and the IPv4 loopback
+     case already fails (W1, #112): Windows reflects UDP only to ports a
+     Linux process bound. Test an IPv4 endpoint before relying on kernel
+     WireGuard for IPv4 profiles; the user-space socket fallback stays
+     open until then.
+   - **Loopback endpoints in mirrored mode** (W1 baseline, #112): TCP
+     and UDP to `127.0.0.1` go to Windows (`ip rule` → table 127 →
+     `loopback0`), and Windows sends replies only to ports a Linux
+     process bound, so kernel WireGuard gets none. A profile whose
+     endpoint is a local relay (wstunnel, udp2raw) does not connect.
+     Decision (W2): `vpncell status` warns about such an endpoint; the
+     daemon does not add an `ip rule` for it, because that would change
+     the distro's routing outside the profile namespaces.
 7. **Lifetime.** While Firefox runs, its native messaging relay holds the
    distro. A WSL terminal holds it too. Once neither is running, the
    distro stops and every profile goes down (fail closed: nothing listens
    and nothing is forwarded). For profiles that must stay up without
    either, the companion can add a logon task that keeps one hidden
    `wsl.exe` running, or the user sets `instanceIdleTimeout=-1`. The user
-   chooses; the docs explain both.
+   chooses; the docs explain both. Measured and built in W8 (#118, on
+   `lab-win11`, WSL 3.0.5, mirrored mode):
+   - **Idle stop:** the distro stops **about 18.7 s** after the last
+     Windows process that uses it ends (the same with the daemon, the lab
+     and two tunnels up: `TestWinLifetimeIdle`; after Firefox ended:
+     18.4 s, `TestWinLifetimeFirefox`). Its SOCKS port is free for a
+     Windows process at once. While Firefox runs with the extension, the
+     relay alone holds the distro and the daemon stays up (checked over
+     45 s).
+   - **What does not hold the distro:** daemons and units (systemd
+     services, `vpncelld`, tunnels), login sessions that remain after a
+     `wsl.exe -u <user>` command, and a background process a command left
+     running (`setsid nohup sleep`, tested). One exception was found:
+     `vpncell-lab`, started with `setsid nohup … &` from a
+     `wsl.exe --exec bash -s` session, kept the distro up indefinitely
+     while the same shape with `sleep`, or `systemd-run`, did not. The
+     cause is not pinned down; start long-running programs as services.
+   - **`instanceIdleTimeout=-1`** keeps the distro up, but belongs under
+     **`[general]`** in `%USERPROFILE%\.wslconfig`, not `[wsl2]` (WSL
+     reports `Unknown key 'wsl2.instanceIdleTimeout'` and ignores it). It
+     applies to all distributions and ends only with `wsl --shutdown`.
+   - **Keep-alive** (`vpncell windows-setup --keep-alive`, built): a
+     per-user entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+     (not a Task Scheduler task: it needs no admin and no password, and it
+     shows in Windows' list of startup apps) runs
+     `conhost.exe --headless vpncell-native-wsl.exe --keep-alive`. That mode
+     of the relay runs `wsl.exe -d <distro> --exec /bin/sleep infinity`
+     inside its job object (so nothing outlives it), starts it again with
+     a delay of 2 s growing to 60 s when it ends (`wsl --shutdown`, an
+     update; the distro was back after 12 s), holds a lock so that only one
+     runs, and logs to `keep-alive.log` next to the relay. `--keep-alive`
+     also starts it at once, detached; `--no-keep-alive` and `--remove` delete
+     the entry and stop the running instance (not Firefox's relay, which is the
+     same program without the flag); the distro stops 18 s later.
+   - **Logon, end to end:** with the entry registered and an interactive
+     logon (autologon on `lab-win11`, a reboot), the entry started the
+     keep-alive about one minute after the logon (Windows delays startup
+     apps); the distro was up with no terminal and no Firefox. Without an
+     interactive logon nothing starts it: the keep-alive is for a user who
+     logs on, not a service.
+   - **Scopes and the fd store under WSL's systemd** (§13, checked by
+     `TestWinSystemdFdStoreAndScopes`): `FileDescriptorStoreMax=256` and
+     `FileDescriptorStorePreserve=yes` are in effect; after
+     `systemctl restart vpncelld` the store still holds its 3 descriptors,
+     the SOCKS listener is kept, the daemon takes the adopt path and the
+     profile stays up, and a session's systemd scope and its process
+     survive.
 8. **The Windows companion.** One Go program, `vpncell-native-wsl.exe`,
    plus its manifest. It runs `wsl.exe -d <distro> --exec
    /usr/lib/vpncell/vpncell-native` (distro name from its settings,
    default `Ubuntu`) and copies the two pipes. If `wsl.exe`'s relay turns
    out not to be binary-safe, the fallback is `wslg.exe` or a
    length-preserving framing between the two halves.
+   - **Built (W5, #115):** `internal/wslrelay` (the copy loop, portable) and
+     `cmd/vpncell-native-wsl` (settings, `main`). The settings file
+     `vpncell-native-wsl.json` (`{"distro": "…"}`) sits next to the
+     `.exe`; the name is checked (letters, digits, `-_.`; no leading `-`
+     or `.`) because it goes into `wsl.exe`'s command line. Firefox's two
+     arguments (manifest path, extension id) are ignored.
+   - The relay does not parse frames. It ends when the host's output ends,
+     when Firefox closes stdin (the host's stdin is closed; a host that
+     then stays silent for 30 s is killed), when writing to Firefox fails,
+     or on a start failure. The exit code is the host's.
+   - **`wsl.exe` is binary-safe** (checked on `lab-win11`, WSL 3.0.5):
+     frames from 1 byte to 1 MiB with every byte value come back
+     identical in order, 3 MiB of unrequested host output arrives
+     complete, EOF and exit codes pass through, in both directions. So no
+     fallback framing is needed. `wsl.exe`'s own messages (for example
+     "Nested virtualization is not supported", an unknown `.wslconfig` key)
+     go to its standard error, not to the stream Firefox reads.
+   - **No console window and no leftovers.** Firefox starts the host with
+     `CREATE_NO_WINDOW` and `CREATE_SUSPENDED` inside its own job object
+     ([subprocess_win.worker.js](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/modules/subprocess/subprocess_win.worker.js)),
+     so the console-subsystem relay opens no window; it starts `wsl.exe`
+     with `CREATE_NO_WINDOW` too. The relay puts `wsl.exe` in a job object
+     of its own with `KILL_ON_JOB_CLOSE`, nested in Firefox's. If Firefox
+     kills the relay (`TerminateProcess`), `wsl.exe` dies with it and the
+     host in the distro, which sees its input close, ends (about 10 s for a
+     host that never reads its input; `vpncell-native` exits at EOF). The
+     test fails without the job object (checked with the code disabled).
    - The `.deb` ships the relay, built with `GOOS=windows` for the
-     `.deb`'s CPU architecture, with the same `0.9.N` version. There is no
+     `.deb`'s CPU architecture, with the same `0.9.N` version, as
+     `/usr/lib/vpncell/windows/vpncell-native-wsl.exe`. There is no
      separate Windows package for the WSL2 setup.
    - Per-user setup needs no admin: `vpncell windows-setup`, run inside
      the distro, copies the relay from the `.deb` to
@@ -2722,24 +3105,107 @@ not change:
      name (`$WSL_DISTRO_NAME`) into the relay's settings, and refuses when
      that distro's `/etc/os-release` is not a supported release (Ubuntu
      26.04).
+   - **Built (W6, #116).** Steps: `reg.exe add` of the manifest path as the
+     default value of
+     `HKCU\SOFTWARE\Mozilla\NativeMessagingHosts\vpncell` (Firefox reads
+     both registry views); the relay `.exe`, `vpncell-native-wsl.json` and
+     the manifest `vpncell-native.json` (path = the relay's Windows path)
+     in `%LOCALAPPDATA%\vpncell\`. The relay is not copied again when it
+     is identical (a running relay cannot be replaced on Windows; a
+     different one is written under a temporary name and renamed, and a
+     failure says to close Firefox). `--remove` deletes the key, the three
+     files and the directory (not a directory that holds other files, and
+     not the Mozilla-owned parent key) and is no error when nothing is set
+     up. Refusals, checked before anything is written: not WSL; the caller
+     is in a profile session (asked from the daemon, which finds it from
+     the cgroup; the environment is the fallback); not Ubuntu 26.04; the
+     distro name is unknown or not valid. Windows programs are found in
+     `PATH` or `/mnt/*/Windows/System32` and run from `/mnt/c`: `sudo`
+     drops `PATH`, `WSL_DISTRO_NAME` and `WSL_INTEROP` (the name then
+     comes from `wslpath -w /`), and `cmd.exe` is run with `chcp 65001` so
+     user names with accents read correctly.
    - The Firefox policy (§17.10) needs `HKLM`, so the setup prints one
-     elevated command that adds it, and one that removes it.
+     elevated command that adds it, and one that removes it. Both are one
+     PowerShell line. Firefox reads a registry policy as a tree: for
+     `Preferences` a subkey per preference with `Value` (a DWORD; 0 and 1
+     become booleans, see the Windows note in `Policies.sys.mjs`) and
+     `Status` (`locked`)
+     ([WindowsGPOParser.sys.mjs](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/components/enterprisepolicies/WindowsGPOParser.sys.mjs)).
+     `--strict` adds the HTTPS-First preferences, as
+     `firefox-policy install --strict`. The remove command deletes all
+     preferences vpncell may have added and then the Preferences, Firefox
+     and Mozilla keys if they are empty (a key with other policies stays).
+     Checked on `lab-win11` in an elevated PowerShell: add (twice), read
+     back, remove, in both cases. Firefox itself is not installed there
+     yet, so that Firefox applies the policy is checked with W7.
+   - `vpncell env [--powershell] <profile>` (§17.7, T1) prints the three
+     proxy variables (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, with
+     `socks5h://`) and the T1 warning on standard error, so that standard
+     output can be evaluated: `eval "$(vpncell env work)"` in a POSIX
+     shell, `wsl vpncell env --powershell work | Invoke-Expression` in
+     PowerShell (the SOCKS port is reachable from Windows as in §17.4).
+     Verified on `lab-win11`: the output parses in Windows PowerShell 5.1,
+     and `curl.exe` with the variables exits where a confined WSL shell
+     does, not where a direct connection does.
 
 **What is weaker than on Linux:**
 
 - **The forwarded port on Windows.** In NAT mode `wslrelay.exe` binds
-  `127.0.0.1:<port>` with `SO_REUSEADDR`, not exclusively. A Windows
-  process that binds the port first takes it, and one that binds with
-  `SO_REUSEADDR` too may share it, with "non-deterministic" delivery
-  ([Winsock](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)).
-  - Such a process would receive a container's requests and the SOCKS
-    credentials. This is the Windows port-squatting risk of §17.8, and it
-    exists here even while vpncell runs.
-  - On a one-person machine it needs software already running as that
-    user, which can read the user's browser anyway. On a shared machine
-    it is a real limitation and is documented.
-  - Whether mirrored mode reserves the port exclusively on Windows is not
-    known (open item).
+  `127.0.0.1:<port>` for the distro's listener (§17.4). Measured in W9
+  (`TestWinNATPortTakingWhileRunning`, `TestWinNATPortTakenAcrossRestart`,
+  `TestWinPortTakenAcrossRestart` in NAT mode on `lab-win11`):
+  - **While the distro runs**, a second Windows process cannot take
+    connections away from the daemon. Binding `127.0.0.1:<port>` without
+    options or with `SO_EXCLUSIVEADDRUSE` fails. With `SO_REUSEADDR`, and
+    binding `0.0.0.0` or `[::1]`, succeeds, but all 20 test connections
+    still reached the daemon (the first listener keeps them).
+  - **If the process binds first**, while the distro is stopped, it keeps
+    the port. When the distro starts again the daemon listens in the
+    distro without any conflict (the distro does not see Windows' ports),
+    hands out its SOCKS credentials, and `wslrelay.exe` cannot take the
+    port. **All connections from Windows then go to the squatter**: 20 of
+    20 in the raw test, whatever socket option it used; and with Firefox,
+    a mapped container's requests (10 connections) reached it, with the
+    SOCKS login and the host names. The container's page does not load,
+    so nothing reaches the network, but the squatter has the login and
+    the names. **This is a real limit of NAT mode** and mirrored mode does
+    not have it (next item: there the daemon refuses to listen). The
+    extension cannot tell, because it cannot open a raw connection to
+    check who answers.
+  - **What vpncell does:** `vpncell windows-setup` prints this limit in
+    NAT mode and says to use mirrored mode. The README's Windows section
+    ("Limits on Windows", W10) says the same. On a one-person machine the attack needs software that already
+    runs as that user (it can read the browser anyway); on a shared
+    machine it is a real limitation. A check that the port's owner is the
+    daemon (a nonce through the native channel) is not built; it is a
+    possible hardening if NAT mode matters.
+  - **Mirrored mode reserves the port, in both directions** (W7, #117,
+    `lab-win11`: `TestWinMirroredPortReservation`). While the distro's
+    daemon listens on `127.0.0.1:700`, a Windows process cannot bind
+    `127.0.0.1:700`, `0.0.0.0:700` or `[::1]:700` ("only one usage of each
+    socket address"). Conversely, a process in the distro cannot bind a
+    port that a Windows process holds (`EADDRINUSE`), and a connection
+    from the distro to such a port reaches the Windows process. So a
+    squatter cannot shadow the daemon while the distro runs; the NAT-mode
+    comparison is W9.
+  - A Windows process that takes a profile's port **while the distro is
+    stopped** keeps the daemon from listening on it when the distro
+    starts again. This denies the profile; it does not leak: the daemon
+    logs `SOCKS listen … address already in use` and then refuses to hand
+    out credentials for a port it does not hold (`no SOCKS listener for
+    "<profile>"`), so the extension has nothing to send and the container
+    fails closed. The squatter receives no connection
+    (`TestWinPortTakenAcrossRestart`, which loads pages from the moment the
+    distro may start again). For this the Windows extension drops its
+    cached credentials when the daemon goes away and counts it as up only
+    after it has fetched new ones (`onDaemonUp`, `decide.ts`). Linux keeps
+    the cached ones across a restart (#145), because there the ports are
+    root-only and stay bound in the fd store; on Windows doing the same
+    sent the first requests after `daemon_up` and the credentials to the
+    squatter (post-merge review, 2026-12-16). How soon Windows lets go of a
+    stopped distro's port varies: a squatter could take it at once in some
+    runs and only after 27.6 s in another (mirrored mode keeps the port
+    reserved meanwhile, which is the safe side).
   - The extension's Windows settings (no grace period, a fail-closed
     target nobody can bind) apply as in §17.8.
 - **Access control inside the distro** (`[access]`, the `vpncell` group)
@@ -2847,7 +3313,13 @@ The Linux track adds OpenConnect (#81) and IPsec IKEv2 (#91). They are
 designed in §4.5 and §4.6 (PRs #100 and #101), not here.
 
 - **Windows with WSL2, OpenConnect:** `openconnect` uses a tun device,
-  like OpenVPN, so it should work in the distro as on Linux. Not tested.
+  like OpenVPN, so it works in the distro as on Linux. Tested in W10
+  (#120, 2026-12-16, `lab-win11`, mirrored mode, package `0.9.59`): all
+  26 `TestOpenConnect*` integration tests pass against the local lab
+  (ocserv 1.6.0 with password, certificate and SSO logins, DTLS fallback,
+  split routes, reconnects, crashes; openconnect's fake GlobalProtect, F5,
+  Fortinet and Juniper servers). Not tested: a real vendor gateway, and
+  NAT mode.
 - **Windows with WSL2, IKEv2:** the Linux design needs XFRM interfaces
   (`CONFIG_XFRM_INTERFACE`). Microsoft's WSL kernel
   `linux-msft-wsl-6.18.64.1` (2026-11-23) builds it as a module for arm64
@@ -2855,7 +3327,8 @@ designed in §4.5 and §4.6 (PRs #100 and #101), not here.
   ([config-wsl](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/x86/configs/config-wsl#L1242),
   [config-wsl-arm64](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.18.64.1/arch/arm64/configs/config-wsl-arm64#L1206)).
   So IKEv2 does not work on x64 Windows with Microsoft's kernel. On arm64
-  it may, but that is not tested. When the module is missing, the backend
+  it may, but that is not tested (W10 had no arm64 Windows host, and the
+  `.deb` is amd64 only). When the module is missing, the backend
   fails with a clear message, as in §17.4 item 3. A later WSL kernel may
   add it; check again on the Windows 11 VM (open item, §17.13).
 - **macOS and the native Windows fallback:** neither backend for now.
@@ -2942,11 +3415,24 @@ two extension settings apply with WSL2 too):
   duplicates and survive daemon restarts.
 - The extension uses no grace period on Windows (Linux: 30 s, §9.2). As
   soon as the native host loses the daemon (the pipe, or the control
-  socket in WSL2), mapped containers get the fail-closed proxy.
+  socket in WSL2), mapped containers get the fail-closed proxy. Built in
+  W7 (`DAEMON_GRACE_MS_WINDOWS`); the extension finds out it runs on
+  Windows synchronously, from `navigator.platform` and the user agent,
+  because `runtime.getPlatformInfo()` is asynchronous and the squattable
+  target must never be used in the meantime. On `lab-win11` a container
+  fails in about 0.4 s after `wsl --terminate`.
 - The fail-closed proxy (§9.2, `127.0.0.1:1`) is itself squattable on
-  Windows. It needs a target no user can bind, for example the unspecified
-  address. Which target fails at once on each OS without sending a packet
-  must be checked with captures (open item, §17.13).
+  Windows. **Measured (W7, #117, `lab-win11`, Firefox 161.0.1,
+  `TestFailClosedTargets`):** with squatters listening on `127.0.0.1:1`,
+  `[::1]:1`, `0.0.0.0:1` and a dual-stack `[::]:1`, one failed page load
+  through a SOCKS proxy at `127.0.0.1` or `::1` put 52–77 connections on
+  the squatter, which also received them when it was a wildcard listener.
+  A proxy at `0.0.0.0` or `::` fails at once (`proxyConnectFailure`, 0.2 to
+  1 s), reaches no listener on the machine whatever its address, sends no
+  SYN to that address (decoded from a `pktmon` capture of the adapters) and
+  puts no name on the wire. The extension uses **`0.0.0.0:1` on Windows**
+  (an IPv4 literal, which exists with IPv6 disabled too); Linux and macOS
+  keep `127.0.0.1:1`, a privileged port.
 - Remaining risk, documented: on a machine with several local users,
   another user can take a port while vpncell is stopped or not yet
   started. A later option is an HTTPS proxy (Firefox supports TLS to the
@@ -3013,10 +3499,19 @@ extension and `vpncell-native` are the same code:
   ([onRequest](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/onRequest)).
   Corporate Windows and macOS machines often set a system proxy or PAC
   file. Then a failing vpncell proxy could fall over to the corporate
-  proxy. The Linux tests (§15.4) had no system proxy. A test with a
-  system proxy configured must show that a mapped container never reaches
-  it. This also applies to Linux and should be checked there too (open
-  item).
+  proxy. **This was a real leak, on every platform** (W7, #117):
+  - Windows with a system proxy (WinINet, `network.proxy.type` 5) and
+    vpncell's proxy unreachable: the mapped container loaded a page from
+    the system proxy, which received the host name and the request
+    (`TestWinSystemProxyFallback`).
+  - Linux with a manual proxy in Firefox and the daemon stopped past the
+    grace period: the same (`TestBrowserNoFailoverToBrowserProxy`).
+  - Fix, in the shared extension: every SOCKS answer for a mapped
+    container is `[proxy, null]` (`noFailover` in `decide.ts`), which
+    stops the failover. With it the tests find nothing at the browser's
+    proxy; a working container, containers' normal use and the existing
+    fail-closed tests are unchanged. Default tabs and private windows
+    keep following the browser's proxy settings (direct answers).
 - **Firefox policy for the HTTPS-record lookup** (§12 item 26). The
   `Preferences` policy may lock `network.dns.native_https_query`, because
   `network.` is an allowed prefix
@@ -3196,11 +3691,11 @@ WSL-specific set:
 | vsock blocked | from a profile shell, `socket(AF_VSOCK, …)` fails with `EPERM`; from a normal WSL shell it succeeds |
 | Mirrored mode and kernel WireGuard (first spike) | in mirrored mode, a kernel WireGuard handshake with a lab peer outside the VM completes; a capture in the distro shows the reply arriving (§17.4 item 6) |
 | `resolv.conf` stays private | during a profile session, `/mnt/wsl/resolv.conf` and another distro's `/etc/resolv.conf` are unchanged |
-| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`) |
+| Windows Firefox | geckodriver and Windows Firefox with the extension and the relay: exit/identity per container through the forwarded ports, default tabs direct, distro stopped means fail-closed state and no direct packets (capture on Windows with `pktmon`). Built in `test/winbrowser` (W7): `TestWinContainers`, `TestWinContainerExitIP`, `TestWinDistroStopped`, run on `lab-win11` by `test/lab/win11/browser-test.sh` |
 | Relay framing | native messaging frames of 1 byte to 1 MiB, binary payloads and EOF through `wsl.exe`, both directions |
-| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays |
-| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only) |
-| Port taking (new) | with the distro stopped, another Windows process binds a profile port: the extension shows the fail-closed state and nothing reaches the port; in NAT mode, the same while the distro runs, to measure the `SO_REUSEADDR` risk |
+| Lifetime | Firefox closed and no WSL terminal: the distro stops and the forwarded ports disappear; with the keep-alive task it stays. Built in `test/winbrowser` (W8): `TestWinLifetimeIdle`, `TestWinLifetimeFirefox`, `TestWinLifetimeKeepAlive` (also `wsl --shutdown` and `--no-keep-alive`), `TestWinSystemdFdStoreAndScopes` (daemon restart keeps profiles and sessions: fd store, scopes) |
+| Networking modes | NAT and mirrored: the suite passes in both (IPv6-only endpoints in mirrored mode only). W9: NAT mode on `lab-win11` (`itest.sh` and `browser-test.sh` with `networkingMode=nat`) and on `windows-latest` (CI job `wsl-nat`, `test/ci/wsl-nat.ps1`; no free-vm, no IPv6) |
+| Port taking (new) | with the distro stopped, another Windows process binds a profile port: in mirrored mode the extension shows the fail-closed state and nothing reaches the port (W7: `TestWinDistroStopped`, `TestWinPortTakenAcrossRestart`, `TestWinMirroredPortReservation`). In NAT mode (W9: `TestWinNATPortTakingWhileRunning`, `TestWinNATPortTakenAcrossRestart`, `TestWinPortTakenAcrossRestart`): while the distro runs, no squatter gets a connection; **if it binds first it gets all of them** (§17.8), and the tests assert that measured limit |
 
 **macOS and the native Windows fallback.** The Linux tests map like this.
 "Lab" means in-process WireGuard server peers on their own userspace
@@ -3284,7 +3779,8 @@ The user decided these on 2026-11-29:
    decided with that spike.
 5. **Ubuntu on WSL2 is a supported Linux variant:** the same 26.04
    package, with the WSL changes of §17.4. Mirrored networking mode is
-   supported and tested first; NAT mode follows. This depended on the
+   supported and tested first; NAT mode followed in W9 (#119), with the
+   limits of §17.4 item 6 and §17.8. This depended on the
    first Windows spike: a kernel WireGuard handshake reply must reach
    the distro in mirrored mode (§17.4 item 6). The spike passed on
    2026-11-29, so mirrored mode comes first, with kernel WireGuard.
@@ -3303,26 +3799,33 @@ The user decided these on 2026-11-29:
 
 Open items (to settle during implementation, not decisions):
 
+- WSL2, mirrored mode: kernel WireGuard handshake with an **IPv4**
+  endpoint (§17.4 item 6). The first spike used an IPv6 endpoint only.
+
 - Native Windows throughput (fallback only): 18.5 MB/s on the runner
   over loopback. Measure against a real server; check the RIO bind and
   the UDP buffer sizes.
-- The fail-closed proxy target on Windows (and macOS), checked with
-  captures; and whether a non-admin can bind `127.0.0.1:700` on Windows
-  (no privileged range is documented) (§17.8).
-- System proxy fallback when the vpncell proxy fails (§17.10), on all
-  three platforms.
+- ~~The fail-closed proxy target on Windows, checked with captures~~ Done
+  (W7, #117): `0.0.0.0:1` (§17.8). Still open for macOS: its privileged
+  port 1 is expected to work as on Linux; checked with the macOS track.
+- ~~Whether a non-admin can bind `127.0.0.1:700` on Windows~~ Done (W7): a
+  standard user's token (`administrator: False`, `LogonUser` and
+  impersonation) binds `127.0.0.1:700`, `127.0.0.1:1`, `0.0.0.0:700` and
+  `::1:700`; there is no privileged range (§17.8).
+- ~~System proxy fallback when the vpncell proxy fails (§17.10)~~ Done
+  (W7): it leaked on Windows and on Linux; fixed in the extension (§17.10).
 - ~~WSL2, first spike on the Windows 11 VM: kernel WireGuard handshake
   replies in mirrored mode (§17.4 item 6).~~ Done 2026-11-29: they reach
   the distro (`test/spikes/wslwg`).
-- WSL2: binary safety of the `wsl.exe` relay; interop blocking by hiding
-  `/run/WSL`; whether a session can reach any Windows-side hvsocket
-  listener (the vsock filter is defence in depth); whether mirrored mode
-  reserves forwarded ports exclusively on Windows; scopes and the fd
-  store under WSL's systemd (§17.4).
-- WSL2 backends (§17.6.1): OpenConnect in the distro (untested); IKEv2
+- ~~WSL2: whether mirrored mode reserves forwarded ports exclusively on
+  Windows~~ Done (W7): it does, in both directions (§17.4). ~~Scopes and
+  the fd store under WSL's systemd~~ Done (W8): they work (§17.4 item 7).
+- WSL2 backends (§17.6.1): ~~OpenConnect in the distro~~ done (W10:
+  the lab tests pass in mirrored mode); IKEv2
   needs `CONFIG_XFRM_INTERFACE`, which Microsoft's x64 WSL kernel does
-  not build. Check again on the Windows 11 VM, and arm64 when possible.
+  not build. Check again on the Windows 11 VM, and arm64 when possible
+  (W10: there is no arm64 Windows host, so arm64 is still not tested).
 - `socks.errCode` maps Linux errnos; with gVisor errors (macOS, native
   Windows) it needs its own mapping (deferred from #80).
-- README: a per-OS support matrix, written when a platform ships, not
-  before.
+- ~~README: a per-OS support matrix, written when a platform ships~~ Done
+  (W10, #120): README "Supported platforms".

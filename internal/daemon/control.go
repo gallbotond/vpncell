@@ -129,6 +129,9 @@ func (d *Daemon) handle(c *caller, conn *control.Conn, req *control.Request, fil
 			return nil, err
 		}
 		if err := d.up(p, rt); err != nil {
+			if ce, ok := err.(*control.Error); ok {
+				return nil, ce
+			}
 			return nil, control.Errorf(control.ErrInternal, "bring up %s: %v", p.Name, err)
 		}
 		return &control.Response{Type: "ok", Message: "profile " + p.Name + " is " + rt.getState(),
@@ -158,6 +161,10 @@ func (d *Daemon) handle(c *caller, conn *control.Conn, req *control.Request, fil
 		return d.handleExec(c, conn, req, files)
 	case "socks":
 		return d.handleSocks(c, req.Profile)
+	case "login":
+		return d.handleLogin(c, req)
+	case "tunnel_secret":
+		return d.handleTunnelSecret(c, req.Profile)
 	case "subscribe":
 		d.handleSubscribe(c, conn)
 		return nil, nil
@@ -318,6 +325,20 @@ func (d *Daemon) profileStatus(c *caller, p *profile.Profile) control.ProfileSta
 	if ps.State != backend.StateDown {
 		describeReach(&ps, p, st, servers)
 		ps.Warnings = identityWarnings(p, false)
+		if d.wsl.on {
+			ps.Warnings = append(ps.Warnings, wslEndpointWarnings(d.wsl.mode, st.Endpoints)...)
+		}
+	}
+	if p.Backend == profile.BackendOpenConnect {
+		if !st.LoginExpires.IsZero() && ps.State != backend.StateDown {
+			ps.LoginExpires = st.LoginExpires.Unix()
+		}
+		if l := d.logins.get(p.Name); l != nil && needsLogin(p) {
+			ps.LoginUser = l.user
+		}
+		if ps.State == backend.StateLoginNeeded {
+			ps.LoginCommand = loginCommand(p.Name)
+		}
 	}
 	ps.SocksPort = d.socksPort(p)
 	ps.Sessions = d.redactSessions(c, d.sessions.list(p.Name))
@@ -384,6 +405,10 @@ func describeReach(ps *control.ProfileStatus, p *profile.Profile, st backend.Sta
 		ps.Routes = append(ps.Routes, r.String())
 	}
 	ps.RoutesSource, ps.RedirectGateway = st.RoutesSource, st.RedirectGateway
+	for _, r := range st.ExcludedRoutes {
+		ps.ExcludedRoutes = append(ps.ExcludedRoutes, r.String())
+	}
+	ps.SplitDNS = st.SplitDNS
 	ps.SplitTunnel = !reach.Default4(routes)
 	ps.Reaches = reach.Describe(routes)
 	if ps.SplitTunnel {

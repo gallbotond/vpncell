@@ -7,6 +7,12 @@
 //
 //	VPNCELL_TEST_INSTALLED=1  test the installed .deb instead of the dev build
 //	VPNCELL_TEST_VM=0         skip profiles against the test VM
+//	VPNCELL_TEST_IK=0         no IKEv2 lab responders (they need charon-systemd and
+//	                          vpncell's strongswan.conf; also off on a host that
+//	                          lacks them, and in the WSL2 distro)
+//	VPNCELL_TEST_OC=0         no OpenConnect lab gateways (they need ocserv,
+//	                          openconnect, openssl and oathtool; for hosts
+//	                          that have none, e.g. the WSL2 distro)
 //	VPNCELL_TEST_VM_ENDPOINT  the VM's address (default: the Endpoint host
 //	                          in vm-wg.conf); it is also the expected exit IP
 package integration
@@ -20,6 +26,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +44,7 @@ var (
 	theLab    *lab.Lab
 	installed = os.Getenv("VPNCELL_TEST_INSTALLED") == "1"
 	useVM     = os.Getenv("VPNCELL_TEST_VM") != "0"
+	useOC     = os.Getenv("VPNCELL_TEST_OC") != "0"
 	// VM endpoint and expected exit address (DESIGN.md §15.1); set in
 	// setup from VPNCELL_TEST_VM_ENDPOINT or vm-wg.conf.
 	vmEndpoint string
@@ -118,6 +126,11 @@ const (
 // it to the main goroutine.
 
 func TestMain(m *testing.M) {
+	// Helper mode (see rawRequestMain): the test binary sends one control
+	// request as whoever runs it, and prints the reply.
+	if os.Getenv(rawReqEnv) != "" {
+		os.Exit(rawRequestMain())
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "integration tests must run as root (make itest)")
 		os.Exit(2)
@@ -173,6 +186,10 @@ func setup() error {
 		sh("systemctl clean --what=fdstore vpncelld 2>/dev/null")
 	}
 	sh("systemctl stop 'vpncell-openvpn@t-*' 'vpncell-openvpn@vm-*' 'vpncell-openconnect@t-*' 'vpncell-openconnect@vm-*' 2>/dev/null")
+	if !otherIKEv2Profiles() {
+		// Leftovers of an earlier run: charon with test connections.
+		sh("systemctl stop vpncell-charon.service 2>/dev/null")
+	}
 	sh(`for n in /run/netns/vpncell-t-* /run/netns/vpncell-vm-*; do [ -e "$n" ] && umount -l "$n"; rm -f "$n"; done; rm -rf /run/vpncell/profiles/t-* /run/vpncell/profiles/vm-*`)
 	sh("rm -f /etc/vpncell/profiles.d/t-*.toml /etc/vpncell/profiles.d/vm-*.toml; rm -rf /etc/vpncell/secrets/t-* /etc/vpncell/secrets/vm-*")
 	if out, err := sh("systemctl start vpncelld"); err != nil {
@@ -191,8 +208,18 @@ func setup() error {
 	if err := setupOpenVPNLab(); err != nil {
 		return err
 	}
-	if err := setupOpenConnectLab(); err != nil {
-		return err
+	if useOC {
+		if err := setupOpenConnectLab(); err != nil {
+			return err
+		}
+	}
+	if ikOff, ikBroken = ikOffReason(); ikOff == "" {
+		useIK = true
+		if err := setupIKEv2Lab(); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "IKEv2 lab off:", ikOff)
 	}
 	if useVM {
 		if _, err := os.Stat(filepath.Join(vmConfigs, "vm-wg.conf")); err != nil {
@@ -208,6 +235,11 @@ func setup() error {
 		}
 		if err := setupOpenVPNVM(); err != nil {
 			return err
+		}
+		if useOC {
+			if err := setupOpenConnectVM(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -234,6 +266,9 @@ func teardown() {
 	if theLab != nil {
 		theLab.Close()
 	}
+	if vmOCDir != "" {
+		os.RemoveAll(vmOCDir)
+	}
 	sh("rm -f /etc/vpncell/profiles.d/t-*.toml /etc/vpncell/profiles.d/vm-*.toml; rm -rf /etc/vpncell/secrets/t-* /etc/vpncell/secrets/vm-*")
 	run("", cliPath, "reload")
 	if os.Getenv("VPNCELL_TEST_KEEP_DAEMON") == "" && !daemonWasActive {
@@ -243,6 +278,22 @@ func teardown() {
 
 // daemonWasActive: the daemon ran before the tests; it keeps running after.
 var daemonWasActive bool
+
+// otherIKEv2Profiles reports whether a profile other than the test ones uses
+// the IKEv2 backend (then its charon is not ours to stop).
+func otherIKEv2Profiles() bool {
+	ms, _ := filepath.Glob("/etc/vpncell/profiles.d/*.toml")
+	for _, m := range ms {
+		b := filepath.Base(m)
+		if strings.HasPrefix(b, "t-") || strings.HasPrefix(b, "vm-") {
+			continue
+		}
+		if data, err := os.ReadFile(m); err == nil && regexp.MustCompile(`(?m)^backend\s*=\s*"ikev2"`).Match(data) {
+			return true
+		}
+	}
+	return false
+}
 
 // otherProfiles reports whether profiles other than the test ones exist.
 func otherProfiles() bool {
@@ -383,7 +434,14 @@ type profileSet struct {
 
 func labSets() []profileSet {
 	sets := []profileSet{{"wireguard", "t-wg1", "t-wg2", "wg1", "wg2"}}
-	return append(sets, openVPNLabSets()...)
+	sets = append(sets, openVPNLabSets()...)
+	if useOC {
+		sets = append(sets, openConnectLabSets()...)
+	}
+	if useIK {
+		sets = append(sets, ikLabSets()...)
+	}
+	return sets
 }
 
 // vmProfiles are the profiles against the real test VM.
@@ -414,7 +472,7 @@ func tunnelIf(t testing.TB, profile string) string {
 		f := strings.Fields(line)
 		if len(f) > 1 {
 			n := strings.TrimSuffix(strings.Split(f[1], "@")[0], ":")
-			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") || strings.HasPrefix(n, "vpnoc") {
+			if strings.HasPrefix(n, "vpnwg") || strings.HasPrefix(n, "vpntun") || strings.HasPrefix(n, "vpnoc") || strings.HasPrefix(n, "vpnik") {
 				return n
 			}
 		}
@@ -441,5 +499,12 @@ func stressProfiles() [][2]string {
 	for i := 1; i <= labWGServers; i++ {
 		out = append(out, [2]string{fmt.Sprintf("t-wg%d", i), fmt.Sprintf("wg%d", i)})
 	}
-	return append(out, openVPNStressProfiles()...)
+	out = append(out, openVPNStressProfiles()...)
+	if useOC {
+		out = append(out, [2]string{"t-oc1", ocGW1}, [2]string{"t-oc2", ocGW2})
+	}
+	if useIK {
+		out = append(out, [2]string{"t-ik1", ikGW1}, [2]string{"t-ik2", ikGW2})
+	}
+	return out
 }

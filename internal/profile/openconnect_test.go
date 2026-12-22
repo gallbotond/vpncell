@@ -46,10 +46,14 @@ func TestOpenConnectProfile(t *testing.T) {
 		{"user", `"-x"`},
 		{"user", `"a\nb"`},
 		{"password_file", `"relative/path"`},
-		{"protocol", `"gp"`},
+		{"protocol", `"ipsec"`},
+		{"protocol", `"GP"`},
+		{"protocol", `"juniper"`},
+		{"protocol", `"--script=x"`},
 		{"reconnect_timeout", `5`},
 		{"allowed_hosts", `["https://x"]`},
-		{"cert", `"/x.pem"`},
+		{"cert", `"relative.pem"`},
+		{"key", `"/k.pem"`},
 	} {
 		text := ocProfile("")
 		lines := strings.Split(text, "\n")
@@ -70,6 +74,24 @@ func TestOpenConnectProfile(t *testing.T) {
 	text := strings.Replace(ocProfile(""), `user = "alice"`, "", 1)
 	if _, err := Parse("x", []byte(text)); err == nil {
 		t.Error("password-file without user accepted")
+	}
+}
+
+func TestOpenConnectSSOProfile(t *testing.T) {
+	text := `backend = "openconnect"
+[openconnect]
+gateway = "https://vpn.example.com/"
+server_cert = ["` + pinA + `"]
+login = "sso"
+`
+	p, err := Parse("x", []byte(text))
+	if err != nil || p.OpenConnect.Login != LoginSSO {
+		t.Fatalf("sso profile: %v", err)
+	}
+	for _, extra := range []string{"password_file = \"/etc/vpncell/secrets/x/password\"\n", "cert = \"/c.pem\"\nkey = \"/k.pem\"\n"} {
+		if _, err := Parse("x", []byte(text+extra)); err == nil {
+			t.Errorf("sso with %q accepted", extra)
+		}
 	}
 }
 
@@ -103,4 +125,24 @@ func FuzzCheckGatewayURL(f *testing.F) {
 			t.Fatalf("accepted %q without a host", s)
 		}
 	})
+}
+
+// Every protocol is accepted (OC8), sso only with anyconnect.
+func TestOpenConnectProtocols(t *testing.T) {
+	for _, pr := range Protocols {
+		p, err := Parse("x", []byte(ocProfile(`protocol = "`+pr+`"`)))
+		if err != nil || p.OpenConnect.Protocol != pr {
+			t.Errorf("%s: %v", pr, err)
+			continue
+		}
+		sso := strings.Replace(ocProfile(`protocol = "`+pr+`"`), `login = "password-file"`, `login = "sso"`, 1)
+		sso = strings.Replace(sso, `password_file = "/etc/vpncell/secrets/x/password"`, "", 1)
+		_, err = Parse("x", []byte(sso))
+		if (err == nil) != (pr == ProtocolAnyConnect) {
+			t.Errorf("sso with %s: %v", pr, err)
+		}
+	}
+	if got := ProtocolList(); got != "anyconnect, gp, pulse, nc, f5, fortinet, array" {
+		t.Errorf("list: %s", got)
+	}
 }

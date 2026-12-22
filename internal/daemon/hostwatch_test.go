@@ -190,3 +190,53 @@ func TestWatchErrorQuietAfterDone(t *testing.T) {
 		t.Fatalf("log:\n%s", s)
 	}
 }
+
+// An IPv6 link-local address or fe80::/64 route that comes and goes with a
+// link (charon's XFRM interface probe) is no host network change.
+func TestWatchersIgnoreLinkLocal(t *testing.T) {
+	oldAddrSub, oldList, oldRouteSub := addrSubscribe, addrList, routeSubscribe
+	t.Cleanup(func() { addrSubscribe, addrList, routeSubscribe = oldAddrSub, oldList, oldRouteSub })
+	addrList = func() ([]netlink.Addr, error) { return nil, nil }
+	addrCh := make(chan chan<- netlink.AddrUpdate, 1)
+	addrSubscribe = func(ch chan<- netlink.AddrUpdate, done <-chan struct{}, cb func(error)) error {
+		addrCh <- ch
+		return nil
+	}
+	routeCh := make(chan chan<- netlink.RouteUpdate, 1)
+	routeSubscribe = func(ch chan<- netlink.RouteUpdate, done <-chan struct{}, cb func(error)) error {
+		routeCh <- ch
+		return nil
+	}
+	var notified atomic.Int32
+	log := slog.New(slog.NewTextHandler(&syncBuf{}, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go keepSubscribed(ctx, log, "address", watchAddrs(log, func() { notified.Add(1) }))
+	go keepSubscribed(ctx, log, "route", watchRoutes(log, func() { notified.Add(1) }))
+	ac, rc := <-addrCh, <-routeCh
+	_, ll, _ := net.ParseCIDR("fe80::ecde:2d57:bb91:e99f/64")
+	ll.IP = net.ParseIP("fe80::ecde:2d57:bb91:e99f")
+	_, global, _ := net.ParseCIDR("2a02:db8::5/64")
+	global.IP = net.ParseIP("2a02:db8::5")
+	_, v4, _ := net.ParseCIDR("192.0.2.5/24")
+	v4.IP = net.ParseIP("192.0.2.5")
+	_, llRoute, _ := net.ParseCIDR("fe80::/64")
+	_, v6Route, _ := net.ParseCIDR("2a02:db8::/64")
+
+	ac <- netlink.AddrUpdate{LinkAddress: *ll, LinkIndex: 9, NewAddr: true}
+	ac <- netlink.AddrUpdate{LinkAddress: *ll, LinkIndex: 9, NewAddr: false}
+	rc <- netlink.RouteUpdate{Route: netlink.Route{Table: 254, Dst: llRoute}}
+	time.Sleep(50 * time.Millisecond)
+	if n := notified.Load(); n != 0 {
+		t.Fatalf("link-local changes caused %d notifications", n)
+	}
+	// Other changes still do.
+	ac <- netlink.AddrUpdate{LinkAddress: *global, LinkIndex: 2, NewAddr: true}
+	waitUntil(t, "a global IPv6 address", func() bool { return notified.Load() == 1 })
+	ac <- netlink.AddrUpdate{LinkAddress: *v4, LinkIndex: 2, NewAddr: true}
+	waitUntil(t, "an IPv4 address", func() bool { return notified.Load() == 2 })
+	rc <- netlink.RouteUpdate{Route: netlink.Route{Table: 254, Dst: v6Route}}
+	waitUntil(t, "a global route", func() bool { return notified.Load() == 3 })
+	rc <- netlink.RouteUpdate{Route: netlink.Route{Table: 254}} // a default route has no Dst
+	waitUntil(t, "a default route", func() bool { return notified.Load() == 4 })
+}

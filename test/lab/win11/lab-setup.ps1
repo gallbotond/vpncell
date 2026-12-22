@@ -20,6 +20,15 @@ Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Profile Any -RemoteAddress Lo
 $ak = 'C:\ProgramData\ssh\administrators_authorized_keys'
 Copy-Item -Path (Join-Path $PSScriptRoot 'authorized_keys') -Destination $ak -Force
 icacls.exe $ak /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
+# Key login only: the Windows OpenSSH default allows passwords, and `vpncell` is a local administrator.
+$sc = 'C:\ProgramData\ssh\sshd_config'
+if (-not (Test-Path $sc)) { Start-Service sshd; Start-Sleep 2 }  # the service writes the default file on first start
+$cfg = Get-Content $sc | Where-Object { $_ -notmatch '^\s*#?\s*(PasswordAuthentication|KbdInteractiveAuthentication)\s' }
+# Global options must come before the first Match block.
+$i = [array]::FindIndex([string[]]$cfg, [Predicate[string]]{ param($l) $l -match '^\s*Match\s' })
+$opts = @('PasswordAuthentication no', 'KbdInteractiveAuthentication no')
+if ($i -lt 0) { $cfg = $cfg + $opts } else { $cfg = $cfg[0..($i-1)] + $opts + $cfg[$i..($cfg.Count-1)] }
+Set-Content -Path $sc -Value $cfg -Encoding ascii
 New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -PropertyType String -Force
 Restart-Service sshd
 

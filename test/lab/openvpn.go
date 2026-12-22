@@ -27,6 +27,37 @@ type pki struct {
 	crl             []byte
 }
 
+// clientFor issues another client certificate from the CA, with CN cn.
+func (p *pki) clientFor(cn string) (cert, key []byte, err error) {
+	cb, _ := pem.Decode(p.caCert)
+	kb, _ := pem.Decode(p.caKey)
+	if cb == nil || kb == nil {
+		return nil, nil, fmt.Errorf("lab CA missing")
+	}
+	ca, err := x509.ParseCertificate(cb.Bytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	caKey, err := x509.ParseECPrivateKey(kb.Bytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	now := time.Now().Add(-time.Hour)
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	t := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: cn},
+		NotBefore: now, NotAfter: now.Add(10 * 365 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyAgreement, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, t, ca, &k.PublicKey, caKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	kd, _ := x509.MarshalPKCS8PrivateKey(k)
+	return pemBlock("CERTIFICATE", der), pemBlock("PRIVATE KEY", kd), nil
+}
+
 func pemBlock(typ string, der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der})
 }

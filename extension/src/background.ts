@@ -3,24 +3,40 @@
 // proxy.onRequest answers only from the in-memory cache below. The cache is
 // filled from vpncelld through the native messaging host and refreshed on
 // daemon events and on a timer; never per request.
-import { NATIVE_HOST, REFRESH_MS, DAEMON_GRACE_MS, PRODUCT } from "./constants.js";
+import { NATIVE_HOST, REFRESH_MS, PRODUCT } from "./constants.js";
 import {
   State,
-  ProfileView,
   decideWithReason,
-  FAIL_CLOSED,
+  failClosedFor,
+  graceMsFor,
+  noFailover,
+  ProxyAnswer,
+  isWindowsPlatform,
   DIRECT,
   isMappableContainer,
   isLoopbackHost,
   ProxyResult,
   TunnelProblem,
-  problemFromStatus,
-  reachFromStatus,
   ReachView,
+  applyStatus,
+  onDaemonUp,
+  onDaemonDown,
+  markUp,
+  LoginView,
+  loginFromStatus,
+  loginReasonFromEvent,
+  loginCommandFor,
 } from "./decide.js";
 import { badgeFor, blockedReason } from "./view.js";
 
-const st: State = { ready: false, mapping: {}, profiles: {}, daemonUp: false, daemonDownSince: Date.now() };
+const st: State = {
+  ready: false,
+  mapping: {},
+  profiles: {},
+  daemonUp: false,
+  daemonDownSince: Date.now(),
+  windows: isWindowsPlatform(navigator.platform, navigator.userAgent),
+};
 
 // ---- native messaging ----
 
@@ -84,9 +100,9 @@ function onNative(msg: any): void {
   if (!ev) return;
   switch (ev.kind) {
     case "daemon_up":
-      st.daemonUp = true;
-      st.daemonDownSince = 0;
-      // A new daemon may have new credentials (after a reboot).
+      // A new daemon may have new credentials (after a reboot). On Windows
+      // the daemon counts as up only once they are fetched (onDaemonUp).
+      onDaemonUp(st);
       refreshCredentials().catch(() => {});
       break;
     case "daemon_down":
@@ -94,7 +110,15 @@ function onNative(msg: any): void {
       firstContact();
       break;
     case "profile_changed":
-      if (ev.profile && st.profiles[ev.profile] && ev.state) st.profiles[ev.profile].state = ev.state;
+      if (ev.profile && st.profiles[ev.profile] && ev.state) {
+        const p = st.profiles[ev.profile];
+        p.state = ev.state;
+        // login-needed: keep the event's reason (status has none) until the
+        // refresh below brings the command.
+        const reason = loginReasonFromEvent(ev);
+        const command = p.login?.command ?? loginCommandFor(ev.profile);
+        p.login = ev.state === "login-needed" && command ? { command, reason } : undefined;
+      }
       scheduleRefresh(200);
       break;
     case "credentials_changed":
@@ -104,12 +128,9 @@ function onNative(msg: any): void {
 }
 
 function markDaemonDown(): void {
-  if (st.daemonUp || st.daemonDownSince === 0) {
-    st.daemonUp = false;
-    st.daemonDownSince = Date.now();
-  }
+  onDaemonDown(st, Date.now());
   updateBadge();
-  setTimeout(updateBadge, DAEMON_GRACE_MS + 500);
+  setTimeout(updateBadge, graceMsFor(st) + 500);
 }
 
 // ---- cache refresh ----
@@ -123,7 +144,11 @@ function scheduleRefresh(delay: number): void {
   }, delay) as unknown as number;
 }
 
-async function refresh(): Promise<void> {
+// refetch: fetch every profile's credentials again. Otherwise only unknown
+// ones and those whose port moved (credentials change only when the daemon
+// restarted after a reboot, or the port changed).
+async function refresh(refetch = false): Promise<void> {
+  const conn = port;
   let status: any[];
   try {
     status = (await call("status")) ?? [];
@@ -131,34 +156,22 @@ async function refresh(): Promise<void> {
     updateBadge();
     return;
   }
-  const seen = new Set<string>();
-  for (const s of status) {
-    seen.add(s.name);
-    const old = st.profiles[s.name];
-    const v: ProfileView = { state: s.state, autostart: s.autostart, exitIP: s.exit_ip || undefined, socks: old?.socks, problem: problemFromStatus(s), reach: reachFromStatus(s) };
-    st.profiles[s.name] = v;
-    // Credentials change only when the daemon restarted after a reboot or
-    // the port changed; fetch them when unknown or when the port moved.
-    if (!v.socks || v.socks.port !== s.socks_port) {
-      try {
-        const c = await call("socks", s.name);
-        v.socks = { host: c.host, port: c.port, username: c.username, password: c.password };
-      } catch {
-        v.socks = undefined;
-      }
-    }
+  await applyStatus(st, status, refetch, (name) => call("socks", name));
+  // The native host may have gone away while the credentials were fetched
+  // (markDaemonDown); that must not be undone here.
+  if (port !== conn || port === null) {
+    updateBadge();
+    return;
   }
-  for (const name of Object.keys(st.profiles)) if (!seen.has(name)) delete st.profiles[name];
-  st.daemonUp = true;
-  st.daemonDownSince = 0;
+  markUp(st);
   firstContact();
   updateBadge();
 }
 
 async function refreshCredentials(): Promise<void> {
-  // After a daemon event saying credentials changed, drop all and refetch.
-  for (const v of Object.values(st.profiles)) v.socks = undefined;
-  await refresh();
+  // After "daemon_up" or "credentials_changed": refetch all. The old
+  // credentials stay in use until the new ones arrive (applyStatus).
+  await refresh(true);
 }
 
 // ---- failure reporting ----
@@ -175,7 +188,10 @@ function problems(): Map<string, string> {
   return out;
 }
 
-const describe = blockedReason;
+// Why a mapped profile is blocked; a login-needed one names its command.
+function describe(reason: string, profile?: string): string {
+  return blockedReason(reason, profile ? st.profiles[profile]?.login?.command : undefined);
+}
 
 // The toolbar badge is per tab (issue #37): it shows the tunnel state of
 // the tab's own container (badgeFor). The default title lists blocked
@@ -213,7 +229,7 @@ browser.tabs.onCreated.addListener((tab) => setTabBadge(tab));
 
 function updateBadge(): void {
   const p = problems();
-  const lines = [...p].map(([prof, why]) => `${prof}: ${describe(why)}`);
+  const lines = [...p].map(([prof, why]) => `${prof}: ${describe(why, prof)}`);
   defaultTitle = lines.length ? `${PRODUCT}: blocked\n${lines.join("\n")}` : PRODUCT;
   browser.browserAction.setTitle({ title: defaultTitle }).catch(() => {});
   scheduleTabBadges();
@@ -224,7 +240,7 @@ function updateBadge(): void {
       .create(`vpncell-${prof}`, {
         type: "basic",
         title: `${PRODUCT}: ${prof} blocked`,
-        message: `Tabs in containers mapped to "${prof}" cannot connect: ${describe(why)}. They never fall back to a direct connection.`,
+        message: `Tabs in containers mapped to "${prof}" cannot connect: ${describe(why, prof)}. They never fall back to a direct connection.`,
       })
       .catch(() => {});
   }
@@ -236,21 +252,21 @@ function updateBadge(): void {
 let initDone: () => void = () => {};
 const initP = new Promise<void>((r) => (initDone = r));
 
-function answer(details: browser.proxy._OnRequestDetails): ProxyResult {
+function answer(details: browser.proxy._OnRequestDetails): ProxyAnswer {
   const [r, reason] = decideWithReason(
     { cookieStoreId: details.cookieStoreId, incognito: details.incognito },
     st,
     Date.now(),
   );
   if (reason !== "proxied" && reason !== "direct") updateBadge();
-  return r;
+  return noFailover(r);
 }
 
-function safeFallback(details: { cookieStoreId?: string; incognito?: boolean }): ProxyResult {
+function safeFallback(details: { cookieStoreId?: string; incognito?: boolean }): ProxyAnswer {
   try {
-    return !details.incognito && isMappableContainer(details.cookieStoreId) ? FAIL_CLOSED : DIRECT;
+    return !details.incognito && isMappableContainer(details.cookieStoreId) ? noFailover(failClosedFor(st)) : DIRECT;
   } catch {
-    return FAIL_CLOSED;
+    return noFailover(failClosedFor(st));
   }
 }
 
@@ -266,12 +282,12 @@ browser.proxy.onRequest.addListener(
         return Promise.race([initP, timeout]).then(
           () => {
             try {
-              return st.ready ? answer(details) : FAIL_CLOSED;
+              return st.ready ? answer(details) : noFailover(failClosedFor(st));
             } catch {
-              return FAIL_CLOSED;
+              return noFailover(failClosedFor(st));
             }
           },
-          () => FAIL_CLOSED,
+          () => noFailover(failClosedFor(st)),
         );
       }
       return answer(details);
@@ -346,10 +362,12 @@ browser.runtime.onMessage.addListener(async (msg: any, sender) => {
       try {
         containers = await browser.contextualIdentities.query({});
       } catch {}
-      const profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView }> = {};
-      for (const [n, p] of Object.entries(st.profiles)) profiles[n] = { state: p.state, autostart: p.autostart, exitIP: p.exitIP, problem: p.problem, reach: p.reach };
+      const profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView; login?: LoginView }> = {};
+      for (const [n, p] of Object.entries(st.profiles)) profiles[n] = { state: p.state, autostart: p.autostart, exitIP: p.exitIP, problem: p.problem, reach: p.reach, login: p.login };
       const prob: Record<string, string> = {};
-      for (const [k, v] of problems()) prob[k] = describe(v);
+      // login-needed is shown by the profile's login box, not as a block; any
+      // other reason the container is blocked for still shows.
+      for (const [k, v] of problems()) if (v !== "login-needed") prob[k] = describe(v, k);
       return {
         containers: containers.map((c) => ({ id: c.cookieStoreId, name: c.name, color: c.colorCode, icon: c.icon, iconUrl: c.iconUrl })),
         mapping: st.mapping,

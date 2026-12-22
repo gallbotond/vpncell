@@ -1,11 +1,11 @@
 // Popup: the profiles (state, exit IP, Up/Down, which containers use them)
 // and the containers (which profile each uses).
-import { describeProblem, describeReach, ReachView, TunnelProblem } from "./decide.js";
-import { CONTAINERS_NOTE, containerIcon, exitIPView, headerView, orderContainers, profileOrder, profileUsers, thisTab } from "./view.js";
+import { describeProblem, describeReach, LoginView, loginWhy, ReachView, TunnelProblem } from "./decide.js";
+import { CONTAINERS_NOTE, containerIcon, exitIPView, headerView, orderContainers, pillView, profileOrder, profileUsers, thisTab } from "./view.js";
 interface PopupState {
   containers: { id: string; name: string; color: string; icon: string; iconUrl?: string }[];
   mapping: Record<string, string>;
-  profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView }>;
+  profiles: Record<string, { state: string; autostart: string; exitIP?: string; problem?: TunnelProblem; reach?: ReachView; login?: LoginView }>;
   daemonUp: boolean;
   problems: Record<string, string>;
 }
@@ -46,16 +46,44 @@ function icon(c: { color: string; iconUrl?: string }): HTMLElement {
 }
 
 function pill(state: string, blocked: string | undefined): HTMLElement {
-  if (blocked) return el("span", { class: "pill bad" }, "blocked");
-  const word = state.split(":")[0];
-  const cls = word === "up" ? "up" : word === "down" ? "down" : word === "connecting" ? "connecting" : "bad";
-  return el("span", { class: `pill ${cls}` }, word);
+  const v = pillView(state, blocked);
+  return el("span", { class: `pill ${v.cls}` }, v.text);
+}
+
+// A profile that waits for a login (OpenConnect interactive/sso, OC7): why,
+// and the exact command to run in a terminal. The extension cannot run it
+// (a login button is a separate design question).
+function loginBox(l: LoginView): HTMLElement {
+  const box = el("div", { class: "login" });
+  box.append(el("div", { class: "why-login" }, loginWhy(l.reason)), el("div", { class: "hint" }, "Run this in a terminal, then the profile comes up:"));
+  const row = el("div", { class: "cmdrow" });
+  const code = el("code", { class: "cmd" }, l.command);
+  const copy = el("button", { class: "copy", title: "Copy the command" }, "Copy");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(l.command);
+      copy.textContent = "Copied";
+    } catch {
+      // No clipboard access: select the text so Ctrl+C works.
+      const r = document.createRange();
+      r.selectNodeContents(code);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+      copy.textContent = "Select + Ctrl+C";
+    }
+  });
+  row.append(code, copy);
+  box.append(row);
+  return box;
 }
 
 // One card per profile (issue #34): state, why, reach, Up/Down, and the
 // containers that use it. The tunnel details show once per profile.
 function profileCard(s: PopupState, n: string, users: string[]): HTMLElement {
   const p = s.profiles[n];
+  // A login-needed profile is not "blocked" (the background leaves that reason
+  // out); another reason, such as no SOCKS credentials, still shows.
   const blocked = s.problems[n];
   const card = el("div", { class: "card", "data-profile": n });
   const head = el("div", { class: "head" });
@@ -79,6 +107,7 @@ function profileCard(s: PopupState, n: string, users: string[]): HTMLElement {
   card.append(head);
   if (ip?.text) card.append(el("div", { class: "exitip" }, ip.text));
   if (blocked) card.append(el("div", { class: "why" }, blocked));
+  if (p.state === "login-needed" && p.login) card.append(loginBox(p.login));
   // Why the tunnel is not connected (issue #14).
   const why = blocked ? null : describeProblem(p.problem);
   if (why) {

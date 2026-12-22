@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -185,6 +186,83 @@ func TestBrowserFailClosed(t *testing.T) {
 		// Back up: the container works again without user action.
 		sh("systemctl start vpncelld")
 		waitFor(t, 60*time.Second, "container works again", func() bool { return b.load(ca, false, "http://10.99.0.10/", 10*time.Second).ok })
+	})
+}
+
+// A mapped container whose profile cannot be reached must not leave through
+// a proxy that the browser itself is configured with (a corporate proxy, a
+// PAC file, a manual proxy): Firefox fails a request over to the
+// browser-defined proxy unless the extension's answer ends in null (MDN,
+// proxy.onRequest). Found on Windows with a system proxy (test/winbrowser,
+// TestWinSystemProxyFallback; DESIGN.md §17.10); the extension is shared, so
+// it is checked here too.
+func TestBrowserNoFailoverToBrowserProxy(t *testing.T) {
+	forEachBrowser(t, func(t *testing.T, k browserKind) {
+		var mu sync.Mutex
+		var seen []string
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen = append(seen, r.Method+" "+r.URL.String())
+			mu.Unlock()
+			io.WriteString(w, "BROWSER-PROXY")
+		}))
+		mine := func(marks ...string) []string {
+			mu.Lock()
+			defer mu.Unlock()
+			var out []string
+			for _, r := range seen {
+				for _, m := range marks {
+					if strings.Contains(r, m) {
+						out = append(out, r)
+						break
+					}
+				}
+			}
+			return out
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		s := labSets()[0]
+		b, ca, _ := mappedBrowser(t, k, s, map[string]any{
+			"network.proxy.type":                 1,
+			"network.proxy.http":                 "127.0.0.1",
+			"network.proxy.http_port":            port,
+			"network.proxy.share_proxy_settings": true,
+			"network.proxy.no_proxies_on":        "",
+			// http:// stays http://, so that the stand-in proxy can answer.
+			"dom.security.https_first":            false,
+			"dom.security.https_first_schemeless": false,
+		})
+		// Control: the default tab uses the browser's proxy, and a working
+		// mapped container does not.
+		m0 := marker()
+		if r := b.load(0, false, "http://"+m0+".example.com/", 20*time.Second); !r.ok || !strings.Contains(r.text, "BROWSER-PROXY") {
+			t.Fatalf("control: the default tab does not use the browser's proxy: %+v", r)
+		}
+		m1 := marker()
+		if r := b.load(ca, false, "http://10.99.0.10/", 20*time.Second); !r.ok || !strings.Contains(r.text, "lab-server "+s.sa) {
+			t.Fatalf("baseline: %+v", r)
+		}
+		b.load(ca, false, "http://"+m1+".example.com/", 15*time.Second)
+		if got := mine(m1, "10.99.0.10"); len(got) != 0 {
+			t.Errorf("a working mapped container went through the browser's proxy: %v", got)
+		}
+		// The daemon stops, and the grace period passes: the extension's
+		// answer is the fail-closed proxy, which is refused at once.
+		if out, err := sh("systemctl stop vpncelld"); err != nil {
+			t.Fatalf("stop: %v %s", err, out)
+		}
+		defer sh("systemctl start vpncelld")
+		time.Sleep(32 * time.Second)
+		m2 := marker()
+		r := b.load(ca, false, "http://"+m2+".example.com/?"+m2, 20*time.Second)
+		if got := mine(m2); r.ok || len(got) != 0 {
+			t.Errorf("a fail-closed container reached the browser's proxy: %+v %v", r, got)
+		}
 	})
 }
 

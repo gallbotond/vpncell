@@ -21,6 +21,7 @@ type OCInput struct {
 	Login            string
 	Password         string // content of --password-file
 	HasPasswordFile  bool
+	Cert, Key        []byte // contents of --cert and --key
 	NoDTLS           bool
 	ReconnectTimeout int
 }
@@ -39,6 +40,8 @@ type OCConfig struct {
 	Password         string
 	DTLS             bool
 	ReconnectTimeout int
+	// ClientCert: a checked client certificate (any login may have one).
+	ClientCert *ClientCert
 }
 
 // ParseOpenConnect checks an OpenConnect import. It never puts the
@@ -54,8 +57,8 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 	if c.Protocol == "" {
 		c.Protocol = profile.ProtocolAnyConnect
 	}
-	if c.Protocol != profile.ProtocolAnyConnect {
-		rej = append(rej, fmt.Sprintf("--protocol %q is not supported (supported: %s)", printable(c.Protocol), profile.ProtocolAnyConnect))
+	if !profile.ValidProtocol(c.Protocol) {
+		rej = append(rej, fmt.Sprintf("--protocol %q is not supported (supported: %s)", printable(c.Protocol), profile.ProtocolList()))
 	}
 	if len(in.ServerCert) == 0 {
 		rej = append(rej, "no server certificate pin (--servercert pin-sha256:…)")
@@ -102,8 +105,19 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 			rej = append(rej, "gateway user: "+err.Error())
 		}
 	}
+	if len(in.Cert) > 0 {
+		cc, err := CheckClientCert(in.Cert, in.Key)
+		if err != nil {
+			rej = append(rej, "--cert: "+err.Error())
+		}
+		c.ClientCert = cc
+	} else if len(in.Key) > 0 {
+		rej = append(rej, "--key needs --cert")
+	}
 	if c.Login == "" && in.HasPasswordFile {
 		c.Login = profile.LoginPasswordFile
+	} else if c.Login == "" && len(in.Cert) > 0 {
+		c.Login = profile.LoginCertificate
 	}
 	switch c.Login {
 	case profile.LoginPasswordFile:
@@ -118,10 +132,28 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 			rej = append(rej, "--password-file: "+err.Error())
 		}
 		c.Password = pw
+	case profile.LoginCertificate:
+		if len(in.Cert) == 0 {
+			rej = append(rej, "login certificate needs --cert")
+		}
+		if in.HasPasswordFile {
+			rej = append(rej, "--password-file is for login password-file (a certificate can go with it: omit --login)")
+		}
+	case profile.LoginInteractive, profile.LoginSSO:
+		if c.Login == profile.LoginSSO && profile.ValidProtocol(c.Protocol) && !profile.SSOSupported(c.Protocol) {
+			rej = append(rej, fmt.Sprintf("--login sso works only with --protocol %s (the %s protocol's single sign-on does not use openconnect's --external-browser); use --login interactive", profile.ProtocolAnyConnect, c.Protocol))
+		}
+		// The user logs in with `vpncell login` (password and one-time
+		// code in the terminal, or single sign-on in their browser);
+		// nothing secret is stored.
+		if in.HasPasswordFile || len(in.Cert) > 0 {
+			rej = append(rej, "--login "+c.Login+" stores no password or certificate: the user logs in with vpncell login")
+		}
 	case "":
-		rej = append(rej, "no login method: give --password-file")
+		rej = append(rej, "no login method: give --password-file, --cert, --login interactive or --login sso")
 	default:
-		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s)", printable(c.Login), profile.LoginPasswordFile))
+		rej = append(rej, fmt.Sprintf("login %q is not supported by this version (supported: %s, %s, %s, %s)", printable(c.Login),
+			profile.LoginPasswordFile, profile.LoginCertificate, profile.LoginInteractive, profile.LoginSSO))
 	}
 	if c.ReconnectTimeout != 0 && (c.ReconnectTimeout < 10 || c.ReconnectTimeout > 86400) {
 		rej = append(rej, fmt.Sprintf("--reconnect-timeout %d out of range (10–86400 s)", c.ReconnectTimeout))
@@ -137,6 +169,12 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 		rep.Kept = append(rep.Kept, "allowed host "+h)
 	}
 	rep.Kept = append(rep.Kept, "login "+c.Login)
+	if c.Login == profile.LoginInteractive {
+		rep.Warnings = append(rep.Warnings, "users log in with: vpncell login NAME (vpncell up, shell and run ask for the login in a terminal)")
+	}
+	if c.Login == profile.LoginSSO {
+		rep.Warnings = append(rep.Warnings, "users log in with: vpncell login NAME; the login page opens in their own browser (set VPNCELL_BROWSER to choose it); gateways that need an embedded browser are not supported")
+	}
 	if c.User != "" {
 		rep.Kept = append(rep.Kept, "gateway user "+c.User)
 	}
@@ -145,6 +183,13 @@ func ParseOpenConnect(in OCInput) (*OCConfig, *Report, error) {
 	}
 	if c.Login == profile.LoginPasswordFile {
 		rep.Kept = append(rep.Kept, "password (stored root-only, never shown)")
+	}
+	if cc := c.ClientCert; cc != nil {
+		from := ""
+		if cc.FromP12 {
+			from = ", converted from PKCS#12"
+		}
+		rep.Kept = append(rep.Kept, fmt.Sprintf("client certificate %s (valid until %s%s; key stored root-only)", cc.Subject, cc.NotAfter, from))
 	}
 	if !c.DTLS {
 		rep.Kept = append(rep.Kept, "DTLS off (TLS only)")

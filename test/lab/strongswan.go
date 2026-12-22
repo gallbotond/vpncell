@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"math/big"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -412,3 +413,47 @@ func InNS(name string, fn func() error) error { return inNS(name, fn) }
 
 // ViciMessage is govici's message type, for callers of Msg and Call.
 type ViciMessage = vici.Message
+
+// IKEPorts are the responder's IKE ports: UDP 500, and 4500 for NAT
+// traversal and ESP in UDP.
+var IKEPorts = []int{500, 4500}
+
+// RelayIKE makes the responder reachable from the real host namespace
+// (DESIGN.md §4.6.10 item 6): vpncell's charon runs there, and the lab has
+// no veth into it (that would add host routes). A UDP relay in the test
+// process listens on UDP 500 and 4500 of the host loopback address
+// 127.0.99.<index> and forwards each client's datagrams to the responder
+// from the "host side" lab namespace, so the responder sees a client at
+// IKEHostAddr. The relay changes the source address and port, so charon
+// detects NAT, moves to port 4500 and uses ESP in UDP (`encap espinudp`);
+// raw ESP is not tested here (the free-vm tests of IK4 cover it). No
+// address and no route is added to the host namespace. It sets
+// s.HostGateway to the address vpncell's profile uses as server.
+func (s *Server) RelayIKE() error {
+	if s.Kind != "strongswan" {
+		return fmt.Errorf("%s is not a strongSwan lab server", s.Name)
+	}
+	if len(s.relay) > 0 {
+		return nil
+	}
+	addr := fmt.Sprintf("127.0.99.%d", s.Index)
+	for _, port := range IKEPorts {
+		f, err := newForwarder(s.Name+"-h", net.JoinHostPort(addr, fmt.Sprint(port)), net.JoinHostPort(IKEServerAddr, fmt.Sprint(port)), false, true)
+		if err != nil {
+			s.StopIKERelay()
+			return fmt.Errorf("strongSwan lab server %s: UDP relay on %s:%d in the host namespace: %w (another service on that port?)", s.Name, addr, port, err)
+		}
+		s.relay = append(s.relay, f)
+	}
+	s.HostGateway = addr
+	return nil
+}
+
+// StopIKERelay stops the relay: the responder becomes unreachable from the
+// host namespace (the tunnel's SAs and the responder stay).
+func (s *Server) StopIKERelay() {
+	for _, f := range s.relay {
+		f.Close()
+	}
+	s.relay = nil
+}

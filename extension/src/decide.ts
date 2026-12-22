@@ -1,6 +1,12 @@
 // The proxy decision for one request. Pure, so it can be unit-tested; the
 // background page calls it from proxy.onRequest with its in-memory cache.
-import { DAEMON_GRACE_MS, FAIL_CLOSED_PORT } from "./constants.js";
+import {
+  DAEMON_GRACE_MS,
+  DAEMON_GRACE_MS_WINDOWS,
+  FAIL_CLOSED_HOST,
+  FAIL_CLOSED_HOST_WINDOWS,
+  FAIL_CLOSED_PORT,
+} from "./constants.js";
 
 export interface SocksDetails {
   host: string;
@@ -10,12 +16,61 @@ export interface SocksDetails {
 }
 
 export interface ProfileView {
-  state: string; // down | connecting | up | failed: ...
+  state: string; // down | connecting | up | login-needed | failed: ...
   autostart: string; // boot | on-use | manual
   socks?: SocksDetails;
   exitIP?: string;
   problem?: TunnelProblem;
   reach?: ReachView;
+  login?: LoginView;
+}
+
+// OpenConnect interactive/sso profiles in state "login-needed" (DESIGN.md
+// §4.5.5, §11, OC7): the command that logs in, from `status` login_command,
+// and why, from the profile_changed event's reason (no-login,
+// cookie-rejected, expired; `status` does not carry it).
+export const LOGIN_NEEDED = "login-needed";
+
+export interface LoginView {
+  command: string; // e.g. "vpncell login work"
+  reason?: string;
+}
+
+// A profile name the daemon accepts is safe to show in a command; anything
+// else is not made into one.
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// The command for a profile name, only for a plain name.
+export function loginCommandFor(name: unknown): string | undefined {
+  return typeof name === "string" && SAFE_NAME.test(name) ? `vpncell login ${name}` : undefined;
+}
+
+// The login view for a status entry; `old` is the profile's previous view,
+// whose event reason is kept while the state stays login-needed.
+export function loginFromStatus(s: any, old?: LoginView): LoginView | undefined {
+  if (!s || s.state !== LOGIN_NEEDED) return undefined;
+  let command = typeof s.login_command === "string" ? s.login_command.trim() : "";
+  // An older or odd daemon: the command is fixed by the design.
+  if (!command) command = loginCommandFor(s.name) ?? "";
+  if (!command) return undefined;
+  return { command, reason: old?.reason };
+}
+
+// The reason from a profile_changed event, kept for the popup.
+export function loginReasonFromEvent(ev: { state?: string; reason?: string }): string | undefined {
+  return ev.state === LOGIN_NEEDED && typeof ev.reason === "string" && ev.reason ? ev.reason : undefined;
+}
+
+// One line saying why a login is needed.
+export function loginWhy(reason: string | undefined): string {
+  switch (reason) {
+    case "expired":
+      return "The login has expired.";
+    case "cookie-rejected":
+      return "The gateway ended the login.";
+    default:
+      return "A login is needed before this profile can connect.";
+  }
 }
 
 // What a profile reaches through its tunnel (issue #15).
@@ -117,6 +172,91 @@ export interface State {
   profiles: Record<string, ProfileView>;
   daemonUp: boolean;
   daemonDownSince: number; // ms epoch, 0 if up
+  // Running on Windows: no grace period and another fail-closed target
+  // (constants.ts). Unset means Linux or macOS.
+  windows?: boolean;
+}
+
+/** Windows Firefox, from the values of navigator.platform and
+ * navigator.userAgent (both available synchronously: the proxy listener must
+ * never run with the wrong fail-closed target, and browser.runtime.
+ * getPlatformInfo() is asynchronous). */
+export function isWindowsPlatform(platform: string, userAgent: string): boolean {
+  return /^win/i.test(platform) || /\bWindows\b/.test(userAgent);
+}
+
+/**
+ * Updates the cached profiles from a `status` reply. Credentials are fetched
+ * (fetchSocks) for profiles that have none, whose port moved, or all of them
+ * when refetch is set (after "daemon_up" or "credentials_changed"). Until a
+ * fetch returns, the old credentials stay in use: replacing them only when
+ * the new ones arrive means a request made meanwhile is never failed closed
+ * for "no credentials" (#145). The old ones are still right after a daemon
+ * restart; when they are not (after a reboot), the proxy refuses them,
+ * which also fails closed. A failed fetch removes the credentials.
+ */
+export async function applyStatus(
+  st: State,
+  status: any[],
+  refetch: boolean,
+  fetchSocks: (profile: string) => Promise<SocksDetails>,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const s of status) {
+    seen.add(s.name);
+    const old = st.profiles[s.name];
+    const v: ProfileView = { state: s.state, autostart: s.autostart, exitIP: s.exit_ip || undefined, socks: old?.socks, problem: problemFromStatus(s), reach: reachFromStatus(s), login: loginFromStatus(s, old?.login) };
+    st.profiles[s.name] = v;
+    if (refetch || !v.socks || v.socks.port !== s.socks_port) {
+      try {
+        const c = await fetchSocks(s.name);
+        v.socks = { host: c.host, port: c.port, username: c.username, password: c.password };
+      } catch {
+        v.socks = undefined;
+      }
+    }
+  }
+  for (const name of Object.keys(st.profiles)) if (!seen.has(name)) delete st.profiles[name];
+}
+
+/**
+ * What a "daemon_up" event changes. On Linux and macOS the daemon counts as
+ * up at once, and the cached credentials stay in use while refresh() fetches
+ * them again (#145): the SOCKS ports (700-799) are root-only and stay bound
+ * in systemd's fd store across a restart, so nobody else holds them.
+ *
+ * On Windows any process can bind 127.0.0.1:<port> while the distro is down
+ * (DESIGN.md §17.4), and the daemon then fails to listen there. Sending a
+ * mapped container to the cached port would give that process the requests
+ * and the profile's SOCKS credentials. So the cached credentials are dropped,
+ * and the daemon counts as up only when refresh() has fetched new ones
+ * (markUp); until then a mapped container fails closed.
+ */
+export function onDaemonUp(st: State): void {
+  if (st.windows) {
+    forgetCredentials(st);
+    return;
+  }
+  markUp(st);
+}
+
+/** Called when the daemon or the native host goes away. On Windows the
+ * cached credentials are dropped (see onDaemonUp). */
+export function onDaemonDown(st: State, now: number): void {
+  if (st.daemonUp || st.daemonDownSince === 0) {
+    st.daemonUp = false;
+    st.daemonDownSince = now;
+  }
+  if (st.windows) forgetCredentials(st);
+}
+
+export function markUp(st: State): void {
+  st.daemonUp = true;
+  st.daemonDownSince = 0;
+}
+
+function forgetCredentials(st: State): void {
+  for (const p of Object.values(st.profiles)) p.socks = undefined;
 }
 
 export type ProxyResult =
@@ -135,12 +275,36 @@ export const DIRECT: ProxyResult = { type: "direct" };
 
 export const FAIL_CLOSED: ProxyResult = {
   type: "socks",
-  host: "127.0.0.1",
+  host: FAIL_CLOSED_HOST,
   port: FAIL_CLOSED_PORT,
   username: "-",
   password: "-",
   proxyDNS: true,
 };
+
+/** The fail-closed proxy of Windows (see FAIL_CLOSED_HOST_WINDOWS). */
+export const FAIL_CLOSED_WINDOWS: ProxyResult = { ...FAIL_CLOSED, host: FAIL_CLOSED_HOST_WINDOWS };
+
+export function failClosedFor(st: State): ProxyResult {
+  return st.windows ? FAIL_CLOSED_WINDOWS : FAIL_CLOSED;
+}
+
+export function graceMsFor(st: State): number {
+  return st.windows ? DAEMON_GRACE_MS_WINDOWS : DAEMON_GRACE_MS;
+}
+
+/** What proxy.onRequest returns: one proxy, or an array of failovers. */
+export type ProxyAnswer = ProxyResult | (ProxyResult | null)[];
+
+/** Ends a SOCKS answer with `null`. Without it Firefox fails a request over to
+ * the browser-defined proxy when the first one is unreachable (MDN,
+ * proxy.onRequest): a system proxy, a PAC file or a manual proxy, for
+ * example a corporate proxy. A mapped container whose profile fails must
+ * fail, not leave through that proxy outside the VPN (DESIGN.md §17.10;
+ * found by test/winbrowser, TestWinSystemProxyFallback). */
+export function noFailover(r: ProxyResult): ProxyAnswer {
+  return r.type === "socks" ? [r, null] : r;
+}
 
 export interface RequestView {
   cookieStoreId?: string;
@@ -152,7 +316,7 @@ export function isMappableContainer(id: string | undefined): boolean {
   return !!id && id.startsWith("firefox-container-");
 }
 
-export type Reason = "direct" | "proxied" | "not-ready" | "unknown-profile" | "daemon-down" | "no-credentials" | "profile-down";
+export type Reason = "direct" | "proxied" | "not-ready" | "unknown-profile" | "daemon-down" | "no-credentials" | "profile-down" | "login-needed";
 
 export function decideWithReason(req: RequestView, st: State, now: number): [ProxyResult, Reason, string?] {
   // Private windows and default tabs always connect directly.
@@ -162,12 +326,18 @@ export function decideWithReason(req: RequestView, st: State, now: number): [Pro
   const profile = st.mapping[id!];
   if (!profile) return [DIRECT, "direct"];
   // From here on the container is mapped: never direct.
-  if (!st.ready) return [FAIL_CLOSED, "not-ready", profile];
+  const closed = failClosedFor(st);
+  if (!st.ready) return [closed, "not-ready", profile];
   const p = st.profiles[profile];
-  if (!p) return [FAIL_CLOSED, "unknown-profile", profile];
-  if (!st.daemonUp && now - st.daemonDownSince > DAEMON_GRACE_MS) return [FAIL_CLOSED, "daemon-down", profile];
-  if (!p.socks) return [FAIL_CLOSED, "no-credentials", profile];
-  if (p.state === "down" && p.autostart === "manual") return [FAIL_CLOSED, "profile-down", profile];
+  if (!p) return [closed, "unknown-profile", profile];
+  const grace = graceMsFor(st);
+  if (!st.daemonUp && (grace === 0 || now - st.daemonDownSince > grace)) return [closed, "daemon-down", profile];
+  if (!p.socks) return [closed, "no-credentials", profile];
+  // OpenConnect: nothing can connect until the user logs in (the namespace
+  // has no tunnel, so the proxy would only fail). Fail closed here, so the
+  // badge and popup say what to do.
+  if (p.state === LOGIN_NEEDED) return [closed, "login-needed", profile];
+  if (p.state === "down" && p.autostart === "manual") return [closed, "profile-down", profile];
   return [
     {
       type: "socks",

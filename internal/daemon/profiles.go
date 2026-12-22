@@ -61,8 +61,23 @@ func (d *Daemon) upLocked(p *profile.Profile, rt *rtProfile) error {
 	setDesired(p.Name, true)
 	if s := rt.getState(); s == backend.StateUp || s == backend.StateConnecting {
 		if ok, _ := b.Adopt(d.ctx, p, ifn); ok {
-			return nil
+			// An interactive profile whose unit already ended (the state
+			// has not caught up yet) must start again with a login that
+			// was just given: adopting would throw it away.
+			if st, _ := b.Status(d.ctx, p, ifn); !(needsLogin(p) && st.Terminal) {
+				return nil
+			}
 		}
+	}
+	if needsLogin(p) && d.logins.get(p.Name) == nil {
+		// No cookie: login-needed without starting the unit (§4.5.7). A
+		// unit that still runs (adopted after a daemon restart) keeps its
+		// own cookie and was handled above.
+		return d.upNeedsLogin(p, rt, ifn)
+	}
+	if err := d.wslModuleError(p); err != nil {
+		d.setState(p.Name, rt, "failed: "+err.Error(), err.Error())
+		return err
 	}
 	d.setState(p.Name, rt, backend.StateConnecting, "")
 	if _, err := netns.Create(p.Name); err != nil {
@@ -224,6 +239,11 @@ func (d *Daemon) downLocked(p *profile.Profile, rt *rtProfile, force, kill bool)
 		ifn, _ = d.ifname(p)
 	}
 	err := d.backends[p.Backend].Down(d.ctx, p, ifn)
+	// `down` ends the session at the gateway; a login a user ran is
+	// needed again (§4.5.11 item 2).
+	if d.logins.forget(p.Name) {
+		d.log.Info("login forgotten", "profile", p.Name)
+	}
 	d.mu.Lock()
 	f := rt.factory
 	rt.factory = nil
@@ -277,6 +297,12 @@ func (d *Daemon) refreshStatus(p *profile.Profile, rt *rtProfile) backend.Status
 	}
 	routesChanged := rt.noteRoutes(st)
 	rt.mu.Unlock()
+	loginReason := d.adjustLoginStatus(p, &st)
+	if loginReason != "" {
+		rt.mu.Lock()
+		rt.status = st
+		rt.mu.Unlock()
+	}
 	if routesChanged {
 		// What the tunnel carries (issue #15): OpenVPN's pushed routes and
 		// redirect-gateway, WireGuard's AllowedIPs.
@@ -294,6 +320,13 @@ func (d *Daemon) refreshStatus(p *profile.Profile, rt *rtProfile) backend.Status
 		if err := d.writeDNSFiles(p, st.PushedDNS, st.PushedSearch); err != nil {
 			d.log.Warn("write DNS files", "profile", p.Name, "err", err)
 		}
+	}
+	if st.State == backend.StateLoginNeeded {
+		if loginReason == "" {
+			loginReason = "no-login"
+		}
+		d.setLoginNeeded(p, rt, loginReason)
+		return st
 	}
 	d.setState(p.Name, rt, st.State, "")
 	return st
@@ -357,6 +390,12 @@ func (d *Daemon) watchHostNetwork() {
 	go keepSubscribed(d.ctx, d.log, "address", watchAddrs(d.log, notify))
 	go keepSubscribed(d.ctx, d.log, "route", watchRoutes(d.log, notify))
 	go d.watchSleep(notify)
+	if d.wsl.on {
+		go watchClockJump(d.ctx, func(jump time.Duration) {
+			d.log.Info("wall clock jumped; treating it as a resume (WSL2)", "jump", jump.Round(time.Second))
+			notify()
+		})
+	}
 	for {
 		select {
 		case <-d.ctx.Done():
@@ -415,6 +454,17 @@ func watchError(log *slog.Logger, what string, done <-chan struct{}) func(error)
 	}
 }
 
+// isLinkLocal6 reports whether ip is an IPv6 link-local address (fe80::/10).
+// A link's own link-local address and fe80::/64 route appear and go with
+// every link that comes up or goes away, among them the transient links
+// charon's kernel-netlink plugin makes to probe for XFRM interface support
+// when vpncell's charon starts. They say nothing about how the host reaches
+// a VPN gateway, so they are no host network change: reacting to them
+// reconnected the user's other VPN profiles at every IKEv2 start.
+func isLinkLocal6(ip net.IP) bool {
+	return len(ip) > 0 && ip.To4() == nil && ip.IsLinkLocalUnicast()
+}
+
 // watchAddrs returns a keepSubscribed function that calls notify when a host
 // address appears or goes away.
 func watchAddrs(log *slog.Logger, notify func()) func(done <-chan struct{}, resumed bool) error {
@@ -434,6 +484,9 @@ func watchAddrs(log *slog.Logger, notify func()) func(done <-chan struct{}, resu
 			notify() // changes may have been missed while unsubscribed
 		}
 		for u := range ch {
+			if isLinkLocal6(u.LinkAddress.IP) {
+				continue
+			}
 			if seen.changed(u) {
 				notify()
 			}
@@ -454,7 +507,11 @@ func watchRoutes(log *slog.Logger, notify func()) func(done <-chan struct{}, res
 			notify()
 		}
 		for u := range ch {
-			// Ignore our own tunnel devices' short host-side life.
+			// A link's own fe80::/64 route comes with every link that
+			// comes up (see isLinkLocal6).
+			if u.Dst != nil && isLinkLocal6(u.Dst.IP) {
+				continue
+			}
 			if u.Table == 254 || u.Table == 0 {
 				notify()
 			}
@@ -536,7 +593,7 @@ func removeHostLinks(log *slog.Logger) {
 	}
 	for _, l := range links {
 		n := l.Attrs().Name
-		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) || strings.HasPrefix(n, brand.OcIfPrefix) {
+		if strings.HasPrefix(n, brand.WGIfPrefix) || strings.HasPrefix(n, brand.TunIfPrefix) || strings.HasPrefix(n, brand.OcIfPrefix) || strings.HasPrefix(n, brand.IkIfPrefix) {
 			log.Info("removing stale host link", "link", n)
 			netlink.LinkDel(l)
 		}

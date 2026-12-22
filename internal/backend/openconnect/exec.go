@@ -25,6 +25,10 @@ import (
 // Binary is openconnect (Ubuntu's package; `Recommends: openconnect`).
 var Binary = "/usr/sbin/openconnect"
 
+// ErrSecretDenied: vpncelld refused tunnel_secret (not this unit's cgroup,
+// or not root): a setup problem, not a missing login.
+var ErrSecretDenied = errors.New("tunnel_secret denied")
+
 // ErrNotInstalled is returned when openconnect is missing (DESIGN.md
 // §4.5.11 item 8).
 var ErrNotInstalled = errors.New("openconnect is not installed; install it with: sudo apt install openconnect")
@@ -41,6 +45,9 @@ type ExecDeps struct {
 	Ifname func(profile string) (string, error)
 	// Hook is the vpncelld binary openconnect runs as its script.
 	Hook string
+	// TunnelSecret asks the daemon for the cookie of a login a user ran
+	// (interactive, sso): found is false when it holds none.
+	TunnelSecret func(profile string) (c ocauth.Checked, found bool, err error)
 }
 
 // childEnv is the environment of openconnect and, through it, the hook:
@@ -69,10 +76,23 @@ func LoginArgs(o *profile.OpenConnect) []string {
 	if o.User != "" {
 		a = append(a, "--user="+o.User)
 	}
+	a = append(a, certArgs(o)...)
 	if o.Login == profile.LoginPasswordFile {
 		a = append(a, "--passwd-on-stdin")
 	}
 	return append(a, "--", o.Gateway)
+}
+
+// certArgs: the client certificate and key (PEM, DESIGN.md §10.2), if any.
+func certArgs(o *profile.OpenConnect) []string {
+	var a []string
+	if o.Cert != "" {
+		a = append(a, "--certificate="+o.Cert)
+	}
+	if o.Key != "" {
+		a = append(a, "--sslkey="+o.Key)
+	}
+	return a
 }
 
 // safeHookPath: openconnect runs --script through /bin/sh -c, so the path
@@ -94,6 +114,9 @@ func TunnelArgs(name string, o *profile.OpenConnect, ifname, hook string, c ocau
 	for _, pin := range o.ServerCert {
 		a = append(a, "--servercert="+pin)
 	}
+	// The gateway may check the client certificate on the tunnel's
+	// connection too.
+	a = append(a, certArgs(o)...)
 	if !o.DTLSEnabled() {
 		a = append(a, "--no-dtls")
 	}
@@ -281,17 +304,46 @@ func run(name string, deps ExecDeps) (reason string, code int) {
 	o := &p.OpenConnect
 	var checked ocauth.Checked
 	switch o.Login {
-	case profile.LoginPasswordFile:
-		pw, err := readPassword(o.PasswordFile)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "oc-exec: password file:", err)
-			return ReasonProfile, ExitProfile
+	case profile.LoginPasswordFile, profile.LoginCertificate:
+		pw := ""
+		if o.Login == profile.LoginPasswordFile {
+			if pw, err = readPassword(o.PasswordFile); err != nil {
+				fmt.Fprintln(os.Stderr, "oc-exec: password file:", err)
+				return ReasonProfile, ExitProfile
+			}
 		}
 		checked, reason, code = login(o, pw)
 		pw = ""
 		if code != 0 {
 			return reason, code
 		}
+	case profile.LoginInteractive, profile.LoginSSO:
+		// The user logged in; the daemon holds the cookie in memory and
+		// gives it to this unit only (DESIGN.md §4.5.3 step 2).
+		if deps.TunnelSecret == nil {
+			fmt.Fprintln(os.Stderr, "oc-exec: no way to ask vpncelld for the login")
+			return ReasonProfile, ExitProfile
+		}
+		c, found, err := deps.TunnelSecret(name)
+		switch {
+		case errors.Is(err, ErrSecretDenied):
+			fmt.Fprintln(os.Stderr, "oc-exec: vpncelld refused to hand out the login:", err)
+			return ReasonProfile, ExitProfile
+		case err != nil:
+			fmt.Fprintln(os.Stderr, "oc-exec: ask vpncelld for the login:", err)
+			return ReasonLost, ExitRetry
+		case !found:
+			fmt.Fprintf(os.Stderr, "oc-exec: no login held; run: vpncell login %s\n", name)
+			return ReasonLoginNeeded, ExitLoginNeeded
+		}
+		// The login was checked against the profile as it was then; the
+		// profile may have been edited since (vpncell reload).
+		chk, cerr := ocauth.Check(o, ocauth.Result{Cookie: c.Cookie, ConnectURL: c.ConnectURL, Resolve: c.Resolve})
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "oc-exec: the held login does not fit the profile any more:", cerr)
+			return ReasonLoginNeeded, ExitLoginNeeded
+		}
+		checked = chk
 	default:
 		fmt.Fprintf(os.Stderr, "oc-exec: login %q is not supported\n", o.Login)
 		return ReasonProfile, ExitProfile
@@ -320,7 +372,9 @@ func readPassword(path string) (string, error) {
 func login(o *profile.OpenConnect, password string) (ocauth.Checked, string, int) {
 	cmd := exec.Command(Binary, LoginArgs(o)...)
 	cmd.Env = childEnv()
-	cmd.Stdin = strings.NewReader(password + "\n")
+	if o.Login == profile.LoginPasswordFile {
+		cmd.Stdin = strings.NewReader(password + "\n")
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &limitWriter{w: &out, n: 64 << 10}
 	stderr, err := cmd.StderrPipe()
@@ -329,7 +383,11 @@ func login(o *profile.OpenConnect, password string) (ocauth.Checked, string, int
 		return ocauth.Checked{}, ReasonUnreachable, ExitRetry
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
-	fmt.Fprintf(os.Stderr, "oc-exec: logging in to %s as %s\n", o.Gateway, o.User)
+	who := o.User
+	if who == "" {
+		who = "(certificate)"
+	}
+	fmt.Fprintf(os.Stderr, "oc-exec: logging in to %s as %s\n", o.Gateway, who)
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, "oc-exec: start openconnect:", err)
 		return ocauth.Checked{}, ReasonProfile, ExitProfile
