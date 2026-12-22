@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,8 +128,33 @@ type Result struct {
 	// read (the caller needs --auth-file).
 	NeedsAuth bool
 	AuthWhy   string
+	// Owners are the users a private connection belongs to
+	// (connection.permissions), who may change its file paths; empty for a
+	// system-wide connection. The caller decides from it with whose rights it
+	// reads Files and the OpenConnect certificate and key (issue #134).
+	Owners []string
 	// OpenConnect: the mapped connection (Config is empty).
 	OpenConnect *OpenConnect
+}
+
+// Owners returns the users in a connection's permissions ("user:NAME:" or
+// "user:NAME"), sorted and without duplicates. Other entries are an error:
+// vpncell cannot tell who may change such a connection.
+func Owners(s Settings) ([]string, error) {
+	perms, _ := s["connection"]["permissions"].Value().([]string)
+	var out []string
+	for _, p := range perms {
+		rest, ok := strings.CutPrefix(p, "user:")
+		name, _, _ := strings.Cut(rest, ":")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("unknown permission entry %q", p)
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // Read builds the import for connection c. Secrets (an OpenVPN password,
@@ -147,7 +173,11 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
 		}
-		r := &Result{Kind: "openvpn", Config: cfg.Text, Files: cfg.Files,
+		owners, err := Owners(s)
+		if err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
+		}
+		r := &Result{Kind: "openvpn", Config: cfg.Text, Files: cfg.Files, Owners: owners,
 			Summary: fmt.Sprintf("OpenVPN, %s, %d files", data["connection-type"], len(cfg.Files))}
 		if cfg.NeedsPassword {
 			r.NeedsAuth = true
@@ -182,11 +212,15 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
 		}
+		owners, err := Owners(s)
+		if err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
+		}
 		proto := oc.Protocol
 		if proto == "" {
 			proto = "anyconnect"
 		}
-		return &Result{Kind: "openconnect", OpenConnect: oc, Summary: fmt.Sprintf("OpenConnect, %s, %s login", safeText(proto), oc.Login)}, nil
+		return &Result{Kind: "openconnect", OpenConnect: oc, Owners: owners, Summary: fmt.Sprintf("OpenConnect, %s, %s login", safeText(proto), oc.Login)}, nil
 	case "wireguard":
 		wg, err := wireGuardFromSettings(s)
 		if err != nil {

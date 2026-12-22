@@ -86,7 +86,62 @@ func TestWithNM(t *testing.T) {
 	}
 }
 
+// Issue #134: the certificate and key a NetworkManager connection names are
+// read as whoever could choose their paths; --cert and --key as root (here:
+// the test's user). The owner does not exist, so reading as them fails
+// without needing root.
+func TestImportNMOpenConnectReaders(t *testing.T) {
+	const noUser = "vpncell-no-such-user"
+	dir := t.TempDir()
+	file := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("not a certificate"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	nmCert, nmKey, ownCert, ownKey := file("nm.pem"), file("nm.key"), file("own.pem"), file("own.key")
+	c := nmimport.Connection{ID: "corp", UUID: "u"}
+	for _, tc := range []struct {
+		name   string
+		owners []string
+		sudo   string
+		args   []string
+		want   string // path that could not be read as noUser; "" if none
+	}{
+		{"private", []string{noUser}, "", nil, nmCert},
+		{"system-wide with sudo", nil, noUser, nil, nmCert},
+		{"system-wide without SUDO_USER", nil, "", nil, ""},
+		{"own certificate and key", []string{noUser}, noUser, []string{"--cert", ownCert, "--key", ownKey}, ""},
+		{"own key, connection's certificate", []string{noUser}, "", []string{"--key", ownKey}, nmCert},
+	} {
+		t.Setenv("SUDO_USER", tc.sudo)
+		fs := flag.NewFlagSet("import", flag.ContinueOnError)
+		oc := addOCFlags(fs)
+		if _, err := parseInterspersed(fs, tc.args); err != nil {
+			t.Fatal(err)
+		}
+		r := &nmimport.Result{Kind: "openconnect", Summary: "s", Owners: tc.owners,
+			OpenConnect: &nmimport.OpenConnect{URL: "https://vpn.example.com", Login: "certificate", Cert: nmCert, Key: nmKey}}
+		_, err := buildImportNMOpenConnect("p", c, r, oc)
+		if err == nil {
+			t.Errorf("%s: a file that is not a certificate was accepted", tc.name)
+			continue
+		}
+		refused := strings.Contains(err.Error(), noUser+" cannot read ")
+		if tc.want == "" && refused || tc.want != "" && !strings.Contains(err.Error(), noUser+" cannot read "+tc.want) {
+			t.Errorf("%s: %v (want unreadable: %q)", tc.name, err, tc.want)
+		}
+	}
+	// The key is read as the owner too, also next to a readable certificate.
+	o := ocFlags{url: "https://vpn.example.com", login: "certificate", cert: ownCert, key: nmKey, nmKey: true, nmReaders: []string{noUser}}
+	if _, err := o.build("p"); err == nil || !strings.Contains(err.Error(), noUser+" cannot read "+nmKey) {
+		t.Errorf("connection's key: %v", err)
+	}
+}
+
 func TestBuildImportNMOpenConnect(t *testing.T) {
+	t.Setenv("SUDO_USER", "") // read the test's files directly, also under sudo
 	dir := t.TempDir()
 	certFile := filepath.Join(dir, "cert.pem")
 	if err := os.WriteFile(certFile, []byte("not a certificate"), 0o600); err != nil {

@@ -1782,9 +1782,9 @@ sudo vpncell import NAME --openconnect URL [--protocol anyconnect|gp|pulse|nc|f5
   `host/path` or an `https://` URL; the path stays) → `--openconnect`;
   `protocol` → `--protocol` (passed on; the importer applies its rules, §4.5.12); `disable_udp` → `--no-dtls`;
   `usercert` and `userkey` (PEM or PKCS#12; a `file://` prefix is dropped)
-  → `--cert`/`--key` (read as root from paths the connection's owner chose:
-  the CLI prints each path, resolves symlinks and refuses anything inside
-  `/etc/vpncell`), and then `login = "certificate"`; without a
+  → `--cert`/`--key` (read as whoever could choose the paths, DECISIONS.md
+  "Files an import reads": the CLI prints each path, resolves symlinks and
+  refuses anything inside `/etc/vpncell`), and then `login = "certificate"`; without a
   `usercert`, `login = "interactive"` (nothing secret is stored; `--login
   sso` or `--password-file` override it). The login form's remembered
   answers `form:<id>:username` and `form:<id>:group_list` → `--login-user`
@@ -2116,7 +2116,8 @@ daemon, and from the daemon only to its own unit).
     import would send: OpenVPN `vpn.data` is mapped key by key to
     directives (`internal/nmimport`; unknown keys fail the import), with
     fixed file names (`ca.pem`, …) whose contents come from NetworkManager's
-    paths; WireGuard settings become a wg-quick file. The daemon's import
+    paths, read as whoever could choose them (#134, DECISIONS.md "Files an
+    import reads"); WireGuard settings become a wg-quick file. The daemon's import
     is unchanged, so the allowlist and report are the same as for files.
 41. **Popup exit IP** (#36). The exit IP column is gone: the IP shows under
     the state pill when the daemon probed one (`[status] exit_ip_url`);

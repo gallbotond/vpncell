@@ -76,8 +76,17 @@ func TestImportFromNMOpenConnect(t *testing.T) {
 
 	t.Run("certificate", func(t *testing.T) {
 		const conn, p = "t-nmoc", "t-fromnmoc"
+		// The lab's files are root-only; the connection's must be readable
+		// by the user running sudo (issue #134), so it names copies.
+		dir := t.TempDir()
+		cert, key := filepath.Join(dir, "client.pem"), filepath.Join(dir, "client.key")
+		for src, dst := range map[string]string{s.ClientCert: cert, s.ClientKey: key} {
+			if err := os.WriteFile(dst, []byte(mustRead(t, src)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		nmOpenConnectConnection(t, conn, map[string]string{
-			"gateway": s.URL, "authtype": "cert", "protocol": "anyconnect", "usercert": s.ClientCert, "userkey": s.ClientKey,
+			"gateway": s.URL, "authtype": "cert", "protocol": "anyconnect", "usercert": cert, "userkey": key,
 			"cacert": s.ClientCert, "mtu": "1300", "prevent_invalid_cert": "yes", "stoken_source": "disabled", "enable_csd_trojan": "no",
 		}, map[string]string{"cookie": cookie, "form:main:username": formUser})
 		defer removeProfile(t, p)
@@ -86,6 +95,23 @@ func TestImportFromNMOpenConnect(t *testing.T) {
 		r := root(t, "import", "--from-nm")
 		if r.code != 0 || !strings.Contains(r.stdout, conn) || !strings.Contains(r.stdout, "openconnect") {
 			t.Fatalf("list: %v", r)
+		}
+		if su := os.Getenv("SUDO_USER"); su != "" && su != "root" {
+			// Root-only so far: refused, and nothing is imported.
+			if r := root(t, "import", "--from-nm", "--user", userAllowed, "--servercert", s.Pin, conn, p); r.code == 0 || !strings.Contains(r.stderr, su+" cannot read "+cert) {
+				t.Fatalf("import of a root-only certificate: %v", r)
+			}
+			if _, err := os.Stat("/etc/vpncell/profiles.d/" + p + ".toml"); err == nil {
+				t.Fatalf("a refused import left %s", p)
+			}
+			for _, d := range []string{filepath.Dir(dir), dir} {
+				if err := os.Chmod(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := run("", "chown", su, cert, key); err != nil {
+				t.Fatalf("chown: %v %s", err, out)
+			}
 		}
 		// Not interactive in the test: the pin must be given.
 		if r := root(t, "import", "--from-nm", "--user", userAllowed, conn, p); r.code == 0 || !strings.Contains(r.stderr, "--servercert") {

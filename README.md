@@ -751,6 +751,15 @@ same allowlist and report. The other `import` options work as usual
   (or asked for each time) cannot be read by root: give the OpenVPN
   username and password with `--auth-file`; for WireGuard, import a
   wg-quick file.
+- **Files** are read with the rights of whoever could choose them, never
+  simply as root: for a private connection (one that lists users in
+  `connection.permissions`, such as one made "for this user only" in the
+  desktop's settings) as each of those users; for a system-wide
+  connection as you, the user running `sudo`. A file that one of them
+  cannot read makes the import fail. Copy such a file where they can
+  read it, or, for a system-wide connection whose root-only files you
+  trust, read them as root with `sudo env -u SUDO_USER vpncell import
+  --from-nm …` (`sudo -i` is not enough: it keeps `SUDO_USER`).
 - **OpenConnect (NetworkManager-openconnect):** the gateway (with its
   path), `protocol`, the user name and group the login form remembered,
   `disable_udp` (as `--no-dtls`) and a client certificate (`usercert`,
@@ -765,10 +774,10 @@ same allowlist and report. The other `import` options work as usual
   you confirm it, as for `--openconnect`. `--login`, `--login-user`,
   `--usergroup`, `--servercert`, `--allow-host`, `--password-file`,
   `--protocol`, `--no-dtls`, `--reconnect-timeout` and `--cert`/`--key`
-  given on the command line win over the connection. `import` runs as root
-  and reads the certificate and key from the paths in the connection, which
-  its owner chose: it prints each path before it reads it and refuses a path
-  inside `/etc/vpncell`. Everything else is checked before the question about
+  given on the command line win over the connection. `import` prints the path
+  of the certificate and key before it reads them, follows the rule under
+  "Files" above for the paths in the connection (`--cert` and `--key` are read
+  as root: you typed them), and refuses a path inside `/etc/vpncell`. Everything else is checked before the question about
   the gateway's certificate.
   **Refused, with the reason:** Cisco Secure Desktop / HostScan
   (`enable_csd_trojan`, `csd_wrapper`: code downloaded from the gateway), a

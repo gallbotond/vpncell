@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,7 +288,7 @@ func TestReadOpenConnectFromFakeNM(t *testing.T) {
 	cookie := "made-up-session-cookie-" + rand.Text()
 	conns := map[dbus.ObjectPath]fakeConn{
 		settingsObj + "/1": {settings: Settings{
-			"connection": {"id": v("corp"), "uuid": v("u-oc"), "type": v("vpn")},
+			"connection": {"id": v("corp"), "uuid": v("u-oc"), "type": v("vpn"), "permissions": v([]string{"user:alice:"})},
 			"vpn": {"service-type": v(openconnectSvc), "data": v(map[string]string{
 				"gateway": "vpn.example.com/staff", "authtype": "password", "protocol": "anyconnect", "disable_udp": "yes"})},
 		}, secrets: map[string]Settings{"vpn": {"vpn": {"secrets": v(map[string]string{
@@ -325,6 +326,9 @@ func TestReadOpenConnectFromFakeNM(t *testing.T) {
 	o := r.OpenConnect
 	if r.Kind != "openconnect" || o == nil || o.URL != "https://vpn.example.com/staff" || o.User != "alice" || o.Usergroup != "Staff" || !o.NoDTLS || o.Login != "interactive" {
 		t.Fatalf("result: %+v %+v", r, o)
+	}
+	if !slices.Equal(r.Owners, []string{"alice"}) {
+		t.Errorf("owners of a private connection: %q", r.Owners)
 	}
 	if dump := fmt.Sprintf("%+v %+v", r, o); strings.Contains(dump, cookie) || strings.Contains(dump, testPin) || strings.Contains(dump, "10.9.9.9") {
 		t.Errorf("a live session value reached the result: %s", dump)

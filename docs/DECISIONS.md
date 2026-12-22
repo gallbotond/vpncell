@@ -240,3 +240,31 @@ Decided by the build session (the issue left the choice open; DESIGN.md
   user's homelab (Proxmox, #63). A larger gcloud VM only for checks the
   homelab cannot do, on demand and with the user's decision each time
   (#64).
+
+## Files an import reads (issue #134, 2026-12-16)
+
+`vpncell import` runs as root, and the VPN client sends some of the files
+it stores to the server (an `auth-user-pass` file, a certificate). So the
+import reads a file only with the rights of whoever chose its path:
+
+- **Config files** (`.ovpn`, IKEv2 import files): only files in the
+  config's own folder or below it. Absolute paths outside it, `..` and
+  symbolic links that leave it are refused (`readRef`, PR #156). The
+  person running `sudo vpncell import` chose that folder.
+- **`--from-nm`, private connection** (`connection.permissions` lists
+  users): its users can change its paths, so each file is read as each
+  of them (`setpriv --init-groups`, no privileges), and a file one of
+  them cannot read is refused.
+- **`--from-nm`, system-wide connection** (no permissions): on Ubuntu
+  any local, active member of `sudo` or `netdev` may create or change it
+  without a password (polkit rule for `settings.modify.system`), so it
+  may not be the administrator's. Its files are read as the user who
+  runs `sudo vpncell import` (`SUDO_USER`): the administrator vouches
+  only for files they can read. Without `SUDO_USER` (`sudo env -u
+  SUDO_USER vpncell import …`, or a root login; `sudo -i` keeps the
+  variable) they are read as root.
+- Both rules hold for OpenVPN files and for the OpenConnect client
+  certificate and key. A path inside `/etc/vpncell` is refused for
+  OpenConnect in every case.
+- **`--auth-file`, `--password-file` and the other paths on the command
+  line** are read as root: the administrator typed them.

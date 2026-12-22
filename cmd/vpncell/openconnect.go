@@ -36,6 +36,12 @@ type ocFlags struct {
 	login        string
 	noDTLS       bool
 	reconnect    int
+
+	// import --from-nm: cert and key are paths from the NetworkManager
+	// connection, not from the command line, so they are read as nmReaders
+	// (readNMFile, issue #134).
+	nmCert, nmKey bool
+	nmReaders     []string
 }
 
 func addOCFlags(fs *flag.FlagSet) *ocFlags {
@@ -83,9 +89,9 @@ func (o ocFlags) withNM(nm *nmimport.OpenConnect) ocFlags {
 	// interactive and sso store no certificate: NetworkManager's is not
 	// taken (and a --cert given with them is the importer's to refuse).
 	if o.login != "interactive" && o.login != "sso" && o.cert == "" {
-		o.cert = nm.Cert
+		o.cert, o.nmCert = nm.Cert, true
 		if o.key == "" {
-			o.key = nm.Key
+			o.key, o.nmKey = nm.Key, true
 		}
 	}
 	o.noDTLS = o.noDTLS || nm.NoDTLS
@@ -106,13 +112,18 @@ func (o *ocFlags) build(name string) (*control.ImportRequest, error) {
 		in.Password, in.HasPassword = pw, true
 	}
 	for _, f := range []struct {
-		path string
-		dst  *[]byte
-	}{{o.cert, &in.Cert}, {o.key, &in.Key}} {
+		path   string
+		fromNM bool
+		dst    *[]byte
+	}{{o.cert, o.nmCert, &in.Cert}, {o.key, o.nmKey, &in.Key}} {
 		if f.path == "" {
 			continue
 		}
-		b, err := readLimited(f.path)
+		read := readLimited // the administrator typed the path
+		if f.fromNM {
+			read = func(p string) (string, error) { return readNMFile(p, o.nmReaders) }
+		}
+		b, err := read(f.path)
 		if err != nil {
 			return nil, err
 		}

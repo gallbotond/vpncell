@@ -883,6 +883,7 @@ passed before each run. Tests run against the installed package
 |---|---|---|---|
 | #145 SOCKS requests failed during a graceful daemon restart (daemon drain, extension keeps credentials while refetching); package 0.9.46 | `fix/socks-restart-drain` | [#146](https://github.com/gallbotond/vpncell/pull/146) | merged |
 | #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
+| #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
 
 ### #145 (package 0.9.46)
 
@@ -963,6 +964,28 @@ import-safety tests pass. `TestReachVMOpenVPN` failed with
 `network-unreachable`: the test VM did not answer. The import step before
 it passed. Not changed: `--from-nm` reads NetworkManager's absolute paths
 (low severity, left in #134).
+
+### #134, `--from-nm` (package 0.9.61, 2026-12-22)
+
+`sudo vpncell import --from-nm` read the files a NetworkManager connection
+names as root. Now it reads them with the rights of whoever could choose
+their paths (DECISIONS.md "Files an import reads"): a private connection's
+as each of its users, a system-wide one's as the user running sudo. This
+covers the OpenVPN files and, since the merge with OC7 (#142), the
+OpenConnect client certificate and key; `--cert` and `--key` on the command
+line are still read as root. To read a system-wide connection's files as
+root, use `sudo env -u SUDO_USER vpncell import …`: `sudo -i` keeps
+`SUDO_USER` (checked on this host).
+
+Tests: `make test` passes; `TestReadNMFileAsOwner` needs root and passes
+with sudo. Integration against 0.9.61: all `TestImportFromNM*` pass
+(new: `TestImportFromNMPrivate`, `TestImportFromNMSystemRootOnlyFile`, and
+a root-only certificate in `TestImportFromNMOpenConnect`). Full
+suite against 0.9.61, with `free-vm`: 105 pass, 6 skip (WSL2 only, package
+lifecycle), 1 fail. The failure is `TestSessionIdentity`: the profile was
+still "connecting" at the check. It passed when run again on its own; the
+same intermittent failure is in the OC7 notes (#88), and this change does
+not touch the daemon. Its cause is not known yet.
 
 ## Issue run (2026-11-28)
 
