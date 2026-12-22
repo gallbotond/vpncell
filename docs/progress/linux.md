@@ -1048,7 +1048,7 @@ suggestions:
 
 - **SOCKS:** no per-source limit, since every local client comes from
   127.0.0.1. Connections that have not logged in have their own budget
-  (512, 5 s) and the oldest makes room, so they no longer use up the 4096
+  (2048, 5 s) and the oldest makes room, so they no longer use up the 4096
   places of logged-in ones. They are reset, not closed: a client that keeps
   its end open would otherwise use up the local ports towards the listener.
 - **Recover:** also in the SOCKS connections and in the per-profile
@@ -1060,8 +1060,11 @@ suggestions:
 
 Tests: `internal/daemon/hardening_test.go`, `internal/socks/preauth_test.go`,
 additions in `internal/control` and `internal/client`. Each fails when its
-fix is taken out. Integration: `TestControlConnectionsPerUser`,
-`TestSocksFloodWithoutLogin`.
+fix is taken out. Integration: `TestControlConnectionsPerUser` and
+`TestSocksFloodWithoutLogin` fail against 0.9.64 (300 of 300 connections
+accepted; 146 of 148 requests failed during the flood) and pass against
+0.9.65 (at most 256; 90 of 90 requests, slowest 0.1 s, with 24 000 flood
+connections per second).
 
 ## Issue run (2026-11-28)
 

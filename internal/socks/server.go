@@ -99,13 +99,15 @@ const DefaultDrainGrace = 2 * time.Second
 
 const (
 	DefaultMaxConns   = 4096
-	DefaultMaxPreAuth = 512
+	DefaultMaxPreAuth = 2048
 	// The client is on this host (or its WSL2 host) and sends its login at
 	// once; the time is for a busy machine.
 	DefaultPreAuthTimeout = 5 * time.Second
 	// A login takes about a millisecond. The grace lets a burst of real
-	// clients finish theirs (the rest wait in the backlog).
-	DefaultPreAuthGrace = 100 * time.Millisecond
+	// clients finish theirs (the rest wait in the backlog). Under a flood
+	// the listener takes at most MaxPreAuth connections per grace; that must
+	// be more than a client can open, or real clients queue behind it.
+	DefaultPreAuthGrace = 50 * time.Millisecond
 
 	// requestTimeout bounds the request after the login, reply included.
 	requestTimeout = 15 * time.Second

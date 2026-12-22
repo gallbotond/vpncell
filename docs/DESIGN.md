@@ -1461,7 +1461,7 @@ life and is never returned to the Go scheduler:
   factory (section 6) → non-blocking connect on the host goroutine → splice.
   IP literals skip DNS. If the profile has no DNS servers, hostname requests
   fail with reply `0x04`.
-- Limits: 4096 logged-in connections per profile, and separately 512 that
+- Limits: 4096 logged-in connections per profile, and separately 2048 that
   have not logged in, which get 5 s to do so (§12 item 49); no logging of
   destinations by default (debug logging can enable it, never credentials).
 
@@ -2259,8 +2259,11 @@ daemon, and from the daemon only to its own unit).
       that asked.
     - SOCKS connections that have not logged in have their own budget. When
       it is full, the oldest is reset to make room, but not in its first
-      100 ms: until then the accept loop waits, so a burst of real clients
-      is slowed down and not cut. There is no per-source limit: every local
+      50 ms: until then the accept loop waits, so a burst of real clients
+      is slowed down and not cut. Measured with 512 places and 100 ms, a
+      flood of 4600 connections per second made real clients wait behind it
+      (up to 4.7 s per request); with 2048 places and 50 ms the
+      flood reached 24 000 per second and the slowest request took 0.1 s. There is no per-source limit: every local
       client has the source 127.0.0.1. Every connection that ends without a
       login is reset rather than closed, because a client that keeps its end
       open would otherwise keep a local port, and those run out too.
