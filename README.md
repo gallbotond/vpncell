@@ -1228,7 +1228,7 @@ when it starts a new one.
 gateway supports MOBIKE, the tunnel moves to the new address within a
 second and keeps running. If not, vpncell logs in again, which takes some
 seconds. After each change it checks that the gateway still answers and
-reconnects if not, within about 15 s. A gateway that dies while the
+reconnects if not, within about 20 s. A gateway that dies while the
 network stays the same is noticed within 80 s (30 s of silence, then
 4 unanswered requests); vpncell then tries again until it is back.
 Meanwhile the profile has no network (fail closed).

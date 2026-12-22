@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The IK3 variants of the IKEv2 responder (#94, DESIGN.md §4.6.7): one
@@ -192,5 +194,30 @@ func (s *Server) RelayIKE6() error {
 // DropIKE ends a variant's tunnels at the responder without a word to the
 // client, if the relay is stopped: a gateway that was restarted.
 func (s *Server) DropIKE(variant string) error {
-	return s.Responder.call("terminate", "ike", variant, "force", "yes", "timeout", "500")
+	c := s.Responder
+	// "failed" only means that the client did not answer the DELETE in time.
+	c.call("terminate", "ike", variant, "force", "yes", "timeout", "500")
+	m, err := Msg("ike", variant)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		n := 0
+		for _, e := range c.sess.CallStreaming(ctx, "list-sas", "list-sa", m) {
+			if err = e; e != nil {
+				break
+			}
+			n++
+		}
+		cancel()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("%s: the tunnel of %s is still there", s.Name, variant)
 }

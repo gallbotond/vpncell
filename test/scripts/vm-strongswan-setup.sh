@@ -1,8 +1,8 @@
 #!/bin/bash
 # Sets up (or repairs) the test strongSwan on free-vm for vpncell's IK4
 # tests and writes its connection details, root-only, to
-# /var/lib/vpncell-test/vm/vm-ik/ on this host. Idempotent. Needs the VM's
-# Docker; reaches it as `ssh free-vm` (tailnet). See README "Test VM
+# /var/lib/vpncell-test/vm/vm-ik/ on this host. Idempotent. Needs
+# Docker here and on the VM; reaches it as `ssh free-vm` (tailnet). See README "Test VM
 # changes". Nothing secret is printed or kept in the repository. The GCP
 # firewall is not changed here.
 #
@@ -35,7 +35,11 @@ setup)
 	read -r subnet addr <<<"$(net)"
 	[ -n "$addr" ] || { echo "could not learn the VM's IPv6 range" >&2; exit 1; }
 	ssh_vm "sudo mkdir -p $dir/strongswan && sudo chown \$(id -u):\$(id -g) $dir/strongswan && mkdir -p $dir/strongswan/swanctl/conf.d"
-	tar -C "$src" -cf - Dockerfile .dockerignore entrypoint.sh strongswan.conf | ssh_vm "tar -C $dir/strongswan -xf -"
+	# Built here and copied: the VM may have no DNS for public names (its
+	# Tailscale had no upstream resolver on 2026-12-22). --network=host adds no
+	# interface to this host.
+	docker build -q --network=host -t vpncell-lab-strongswan:1 "$src"
+	docker save vpncell-lab-strongswan:1 | gzip | ssh_vm "docker load"
 	ssh_vm "cat > $dir/strongswan/swanctl/swanctl.conf" < "$src/swanctl.conf"
 	sed "s|@SUBNET@|$subnet|; s|@ADDR@|$addr|" "$src/docker-compose.strongswan.yml" | ssh_vm "sudo tee $dir/docker-compose.strongswan.yml >/dev/null"
 	# CA, certificates and the test account: generated once, on the VM.
@@ -68,7 +72,7 @@ setup)
 		fi
 		cp swanctl/x509ca/ca.pem client/ca.pem
 		cd $dir
-		$compose up -d --build strongswan
+		$compose up -d strongswan
 	REMOTE
 	;;
 esac
@@ -79,7 +83,7 @@ setup|fetch)
 	ssh_vm "tar -C $dir/strongswan/client -cf - ca.pem client.pem client.key user password" |
 		sudo tar -C "$out" --no-same-owner -xf -
 	echo "$addr" | sudo tee "$out/address" >/dev/null
-	sudo chmod 0600 "$out"/*
+	sudo chmod -R u=rwX,go= "$out"
 	echo "wrote $out (root-only)"
 	echo "the GCP firewall must let udp:500, udp:4500 and esp in from ::/0 (README \"Test VM changes\")"
 	;;

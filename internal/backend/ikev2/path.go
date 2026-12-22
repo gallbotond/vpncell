@@ -162,7 +162,21 @@ func (v viciPath) terminate(ctx context.Context, sa SA) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	_, err := viciCall(ctx, v.sess, "terminate", msg("ike-id", sa.UniqueID, "force", "yes", "timeout", "1000"))
-	return err
+	if err == nil {
+		return nil
+	}
+	// charon reports a failure when the gateway did not answer the DELETE,
+	// also when it dropped the IKE_SA (force).
+	sas, lerr := v.sas(ctx)
+	if lerr != nil {
+		return err
+	}
+	for _, s := range sas {
+		if s.UniqueID == sa.UniqueID {
+			return err
+		}
+	}
+	return nil
 }
 
 func (v viciPath) reachable(sa SA) bool {

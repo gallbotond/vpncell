@@ -56,9 +56,20 @@ func TestIKEv2Robust(t *testing.T) {
 	const p = "t-ik3"
 	ensureDown(t, "t-ik1", "t-ik2")
 	before := mustHostState(t)
+	relayOff := false
+	relay := func(t *testing.T, on bool) {
+		t.Helper()
+		if !on {
+			s.StopIKERelay()
+		} else if relayOff {
+			if err := s.RelayIKE(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		relayOff = !on
+	}
 	start := func(t *testing.T, login string) *loop {
 		t.Helper()
-		ensureDown(t, p)
 		importIKLogin(t, p, s.HostGateway, logins[login])
 		ensureUp(t, p)
 		l := startLoop(t, p)
@@ -69,11 +80,13 @@ func TestIKEv2Robust(t *testing.T) {
 	}
 	sa := func(t *testing.T) ikev2.SA {
 		t.Helper()
-		sas := viciSAs(t, p)
-		if len(sas) == 0 {
-			return ikev2.SA{}
+		// Not one that is only being set up (a new login).
+		for _, s := range viciSAs(t, p) {
+			if s.IsEstablished() {
+				return s
+			}
 		}
-		return sas[0]
+		return ikev2.SA{}
 	}
 	// steady: the traffic did not notice.
 	steady := func(t *testing.T, l *loop, what string) {
@@ -159,25 +172,23 @@ func TestIKEv2Robust(t *testing.T) {
 		time.Sleep(time.Second)
 		back(t, l, 40*time.Second, "the flush")
 	})
-	t.Run("gateway forgot the tunnel", func(t *testing.T) {
-		// As after a long suspend. The daemon's check after a resume is run
-		// from here: it finds out much sooner than DPD (up to 77 s).
-		for _, login := range []string{"psk", "pw"} {
+	for _, login := range []string{"psk", "pw"} {
+		t.Run("gateway forgot the tunnel, "+login, func(t *testing.T) {
+			// As after a long suspend. The daemon's check after a resume is
+			// run from here: it finds out much sooner than DPD (up to 77 s).
 			l := start(t, login)
-			s.StopIKERelay()
-			if err := s.DropIKE(login); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.RelayIKE(); err != nil {
+			relay(t, false)
+			err := s.DropIKE(login)
+			relay(t, true)
+			if err != nil {
 				t.Fatal(err)
 			}
 			st := statusOf(t, p)
 			b := ikev2.New(slog.New(slog.NewTextHandler(testWriter{t}, nil)), "")
 			b.OnHostNetworkChange(context.Background(), &profile.Profile{Name: p}, st.Interface)
-			back(t, l, 40*time.Second, "the check ("+login+")")
-			l.stop()
-		}
-	})
+			back(t, l, 40*time.Second, "the check")
+		})
+	}
 	t.Run("check of a tunnel that works", func(t *testing.T) {
 		l := start(t, "pw")
 		old := sa(t)
@@ -191,14 +202,13 @@ func TestIKEv2Robust(t *testing.T) {
 	})
 	t.Run("dead gateway", func(t *testing.T) {
 		l := start(t, "psk")
-		s.StopIKERelay()
+		relay(t, false)
+		defer relay(t, true)
 		t0 := time.Now()
 		waitFor(t, 100*time.Second, "charon gives the gateway up", func() bool { return !sa(t).IsEstablished() })
 		t.Logf("given up after %s", time.Since(t0).Round(time.Second))
 		waitFor(t, 70*time.Second, "the reason", func() bool { return statusOf(t, p).Reason == "unreachable" })
-		if err := s.RelayIKE(); err != nil {
-			t.Fatal(err)
-		}
+		relay(t, true)
 		back(t, l, 90*time.Second, "the gateway's return")
 	})
 	t.Run("charon restarted", func(t *testing.T) {
@@ -229,7 +239,6 @@ func TestIKEv2Robust(t *testing.T) {
 		waitFor(t, 60*time.Second, "a new tunnel", func() bool { return statusOf(t, p).State == "up" && sa(t).IsEstablished() })
 		back(t, l, 30*time.Second, "both were killed")
 	})
-	ensureDown(t, p)
 	if d := lab.DiffState(before, mustHostState(t)); len(d) > 0 {
 		t.Errorf("host namespace changed:\n%s", strings.Join(d, "\n"))
 	}

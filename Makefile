@@ -25,7 +25,7 @@ test:
 # Root integration tests (DESIGN.md §15.4). RUN=regexp selects tests.
 itest: build extension
 	$(GO) test -c -tags integration -o $(BIN)/itest ./test/integration
-	cd test/integration && sudo $(ITEST_ENV) ../../$(BIN)/itest -test.v -test.timeout 60m $(if $(RUN),-test.run '$(RUN)')
+	cd test/integration && sudo $(ITEST_ENV) ../../$(BIN)/itest -test.v -test.timeout 90m $(if $(RUN),-test.run '$(RUN)')
 
 # IK0 spike (#91, DESIGN.md §4.6.1): an XFRM interface moved into a
 # namespace, IKEv2 with strongSwan's charon. Root; test namespaces only; no

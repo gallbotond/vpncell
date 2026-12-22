@@ -9,8 +9,8 @@
 # nothing on this network; the GCP firewall decides what gets in.
 services:
   strongswan:
-    build: ./strongswan
-    image: vpncell-lab-strongswan:1
+    image: vpncell-lab-strongswan:1 # built on the test host by the setup script
+    pull_policy: never
     container_name: strongswan
     cap_add: [NET_ADMIN]
     sysctls:
