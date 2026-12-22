@@ -2298,9 +2298,9 @@ daemon, and from the daemon only to its own unit).
       50 ms: until then the accept loop waits, so a burst of real clients
       is slowed down and not cut. Measured with 512 places and 100 ms, a
       flood of 4600 connections per second made real clients wait behind it
-      (up to 4.7 s per request); with 2048 places and 50 ms the
-      flood reached 24 000 per second and the slowest request took 0.1 s. There is no per-source limit: every local
-      client has the source 127.0.0.1. Every connection that ends without a
+      (up to 4.7 s per request); with 2048 places and 50 ms the flood
+      reached 24 000 per second and the slowest request took 0.1 s. There is
+      no per-source limit: every local client has the source 127.0.0.1. Every connection that ends without a
       login is reset rather than closed, because a client that keeps its end
       open would otherwise keep a local port, and those run out too.
 
