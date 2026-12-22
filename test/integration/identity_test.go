@@ -128,24 +128,34 @@ func TestSpoofedSessionScope(t *testing.T) {
 		}
 		t.Cleanup(func() { sh("systemctl stop " + unit) })
 	}
+	// Only the end of the name counts for the daemon. The rest differs per
+	// call: systemd may still hold the scope of the call before.
+	calls := 0
 	spoof := func(argv ...string) result {
 		t.Helper()
+		calls++
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		return asUser(ctx, userDenied, "", append([]string{"env", fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", uid),
 			"systemd-run", "--user", "--scope", "--quiet", "--collect",
-			fmt.Sprintf("--unit=vpncell-s-%s-%d-%s.scope", rmProfile, victim.UID, victim.ID)}, argv...)...)
+			fmt.Sprintf("--unit=vpncell-s-%s-spoof%d-%d-%s.scope", rmProfile, calls, victim.UID, victim.ID)}, argv...)...)
 	}
 	// The scope has the name; otherwise the test proves nothing.
 	if r := spoof("cat", "/proc/self/cgroup"); !strings.Contains(r.stdout, "-"+victim.ID+".scope") {
 		t.Fatalf("no spoofed scope: %v", r)
 	}
 	r := spoof(cliPath, "current", "--json")
+	if r.stdout == "" {
+		t.Fatalf("current in a spoofed scope: %v", r)
+	}
 	if cur := currentOf(t, r.stdout); cur.Session != nil || len(cur.Chain) != 0 || cur.Network != "host" {
 		t.Errorf("current in a spoofed scope: %+v", cur)
 	}
 	// Nor does a session started there get the other one as its parent.
 	r = spoof(cliPath, "run", "-T", rmProfile, "--", cliPath, "current", "--json")
+	if r.stdout == "" {
+		t.Fatalf("session started in a spoofed scope: %v", r)
+	}
 	if cur := currentOf(t, r.stdout); cur.Session == nil || cur.Session.UID != uid || cur.Session.Parent != "" || len(cur.Chain) != 1 {
 		t.Errorf("session started in a spoofed scope: %+v (%v)", cur, r)
 	}
