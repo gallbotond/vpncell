@@ -253,7 +253,7 @@ func (d *Daemon) handleLogin(c *caller, req *control.Request) (*control.Response
 		return nil, control.Errorf(control.ErrInternal, "bring up %s: %v", p.Name, err)
 	}
 	return &control.Response{Type: "ok", Message: "profile " + p.Name + " is " + rt.getState(),
-		Status: []control.ProfileStatus{d.profileStatus(c, p)}}, nil
+		Status: []control.ProfileStatus{d.profileStatus(c, p, rt)}}, nil
 }
 
 // handleTunnelSecret hands the held cookie to the profile's own unit only:

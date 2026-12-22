@@ -1461,7 +1461,8 @@ life and is never returned to the Go scheduler:
   factory (section 6) → non-blocking connect on the host goroutine → splice.
   IP literals skip DNS. If the profile has no DNS servers, hostname requests
   fail with reply `0x04`.
-- Limits: per-profile connection cap, handshake timeout, no logging of
+- Limits: 4096 logged-in connections per profile, and separately 512 that
+  have not logged in, which get 5 s to do so (§12 item 49); no logging of
   destinations by default (debug logging can enable it, never credentials).
 
 ## 8. Terminal sessions
@@ -1972,7 +1973,7 @@ stdin (`--cookie-on-stdin`).
 
 `vpncell status --json` prints the `status` reply. Errors are
 `{error: {code, message}}`. Limits: request size, per-uid exec rate,
-idle timeouts. The SOCKS credentials are the only secret ever sent to a client
+256 open connections per uid (not for root; §12 item 49), idle timeouts. The SOCKS credentials are the only secret ever sent to a client
 (the planned OpenConnect cookie goes the other way: from the client to the
 daemon, and from the daemon only to its own unit).
 
@@ -2243,6 +2244,26 @@ daemon, and from the daemon only to its own unit).
     credentials"). It now keeps the old credentials until the new ones
     arrive. The proxy refuses stale credentials, so this still fails
     closed.
+49. **One client cannot take the daemon from the others** (#136, §7, §11).
+    - A panic while serving a control or SOCKS connection is logged with
+      its stack and ends only that connection (`status` shows the profile
+      as `failed: internal error` instead). Locks that such code holds are
+      released with `defer`, since a daemon that hangs on a lock is worse
+      than one systemd restarts. The daemon's own loops (supervision, host
+      network watcher) have no recover: a panic there still restarts it.
+    - A user can have 256 control connections open; root is not limited. A
+      frame's buffer grows with the bytes that arrive, not with the length
+      its header declares.
+    - User and group lookups for the access check run without the
+      daemon's lock, so a slow LDAP or sssd server delays only the client
+      that asked.
+    - SOCKS connections that have not logged in have their own budget. When
+      it is full, the oldest is reset to make room, but not in its first
+      100 ms: until then the accept loop waits, so a burst of real clients
+      is slowed down and not cut. There is no per-source limit: every local
+      client has the source 127.0.0.1. A reset rather than a close, because
+      a client that keeps its end open would otherwise keep a local port,
+      and those run out too.
 
 ## 13. Lifecycle
 

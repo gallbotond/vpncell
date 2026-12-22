@@ -170,3 +170,32 @@ func TestDiagnoseGroup(t *testing.T) {
 		}
 	}
 }
+
+// A daemon that refuses the connection says why, and closes it before the
+// client's hello can arrive (issue #136).
+func TestDialRefused(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "control.sock")
+	l, err := net.Listen("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c := control.NewConn(nc.(*net.UnixConn))
+			c.Send(control.Response{Type: "error", Error: control.Errorf(control.ErrDenied, "too many open connections")})
+			c.Close()
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		_, err := dial(p)
+		var ce *control.Error
+		if !errors.As(err, &ce) || ce.Code != control.ErrDenied {
+			t.Fatalf("attempt %d: err = %v, want the daemon's reason", i, err)
+		}
+	}
+}
