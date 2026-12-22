@@ -353,6 +353,8 @@ func TestClassify(t *testing.T) {
 		{"CHILD_SA 'x' not established after 30000ms", []string{"retransmit 1 of request with message ID 0"}, ReasonUnreachable},
 		// The gateway asked for the password without a certificate.
 		{"establishing CHILD_SA 'x' failed", []string{"allow mutual EAP-only authentication", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonServerCert},
+		// Certificate and challenge in one message.
+		{"establishing CHILD_SA 'x' failed", []string{"parsed IKE_AUTH response 1 [ IDr CERT AUTH EAP/REQ/MSCHAPV2 ]", "authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonWithheld},
 		// The password came too late: that is not a refused login.
 		{"establishing CHILD_SA 'x' failed", []string{"authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonFailed},
 	} {

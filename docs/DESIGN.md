@@ -1216,7 +1216,7 @@ Options:
   `dpd_action = restart`; `failed: <reason>` from charon's log lines for
   the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
   `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
-  `no-selectors`, `no-address`, `identity-conflict`, `hook`, `charon`,
+  `no-selectors`, `no-address`, `password-withheld`, `identity-conflict`, `hook`, `charon`,
   `failed`. A wrong PSK, a refused certificate and an unknown gateway
   identity look the same to the client (AUTHENTICATION_FAILED), so the hint
   names all of them. Bytes from `list-sas`.
@@ -1286,6 +1286,11 @@ built in IK3, with charon 6.0.4 (`test/ikspike`, `TestLogins`):
   charon answers nothing. `receive_delay` holds IKE_AUTH responses back for
   50 ms to leave time; if the password still comes too late, the attempt
   fails, nothing was sent, and the daemon tries again.
+  **Limit:** a gateway that sends no EAP identity request puts its
+  certificate and the MSCHAPv2 challenge in one message. charon handles
+  both in one go and offers no hook in between, so the password can never
+  be there in time. vpncell does not connect to such a gateway and says why
+  (`password-withheld`).
 - **Because the password is not in charon while the profile is up**, such a
   connection uses `dpd_action = clear`: charon drops a dead IKE_SA and the
   daemon logs in again. A gateway that asks for reauthentication

@@ -41,6 +41,9 @@ type IKEVariant struct {
 	// EAPOnly: the gateway leaves its certificate out and starts EAP at
 	// once (RFC 5998), like someone in its place who has none.
 	EAPOnly bool
+	// NoEAPIdentity: the gateway sends no EAP identity request, so its
+	// certificate and the MSCHAPv2 challenge come in one message.
+	NoEAPIdentity bool
 }
 
 // IKELogin is what a client needs for a variant. The files are in Dir:
@@ -119,6 +122,9 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 		case "eap-mschapv2":
 		default:
 			return nil, fmt.Errorf("variant %s: auth %q", v.Name, v.Auth)
+		}
+		if v.NoEAPIdentity {
+			remote, _ = Msg("auth", v.Auth, "id", l.User)
 		}
 		if v.EAPOnly {
 			local, _ = Msg("auth", v.Auth, "id", l.ServerID)

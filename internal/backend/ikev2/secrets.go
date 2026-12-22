@@ -66,7 +66,9 @@ func unloadSecret(ctx context.Context, s *vici.Session, name string) {
 // was mutual (test/ikspike, TestLogins). So the daemon loads the password
 // only after this line. If it comes too late, charon finds no password and
 // the attempt fails: nothing is sent. receive_delay in strongswan.conf
-// (for IKE_AUTH responses) leaves time for it.
+// (for IKE_AUTH responses) leaves time for it. A gateway that puts its
+// certificate and the challenge in one message leaves none: vpncell cannot
+// log in there (ReasonWithheld).
 //
 // The gateway chooses parts of the log (identities, certificate subjects),
 // so the line must match from its first to its last character. charon

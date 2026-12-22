@@ -1203,6 +1203,7 @@ run `vpncell up`, so your account is not locked.
 | `no-proposal` | `ike_proposals`, `esp_proposals` |
 | `no-selectors` | `remote_ts` |
 | `no-address` | the gateway has no virtual address for you |
+| `password-withheld` | the gateway sends its certificate and the password challenge in one message, so vpncell cannot check the certificate first. It needs an EAP identity request from the gateway (strongSwan: `eap_id = %any`) |
 | `identity-conflict` | another profile that is up has the same identities with another secret or certificate. strongSwan picks credentials by identity, so the two cannot be up together |
 
 **Profiles imported by older versions** ask for no IPv6 address. To get
@@ -1437,7 +1438,8 @@ See also DESIGN.md §12 (every change made during the build) and §16.
 - IPv6 works in a profile only when its tunnel has an IPv6 address;
   otherwise IPv6 connections fail at once (no fallback).
 - IKEv2: the gateway's search domains are not used (strongSwan does not
-  pass them on; set `dns_search`). Logins with a one-time code are not
+  pass them on; set `dns_search`). `eap-mschapv2` works only with gateways
+  that send an EAP identity request (see "IKEv2 profiles"). Logins with a one-time code are not
   supported yet. Two profiles with the same identities but different
   credentials cannot be up together. The host's XFRM tables hold the
   profile's SAs (see "IKEv2 profiles"); a system strongSwan service must

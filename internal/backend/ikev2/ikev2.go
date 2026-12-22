@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ const (
 	ReasonProposal    = "no-proposal"
 	ReasonSelectors   = "no-selectors"
 	ReasonNoAddress   = "no-address"
+	ReasonWithheld    = "password-withheld"
 	ReasonConflict    = "identity-conflict"
 	ReasonCharon      = "charon"
 	ReasonHook        = "hook"
@@ -49,6 +51,7 @@ var reasonTexts = map[string][2]string{
 	ReasonProposal:    {"the gateway accepts none of the proposed algorithms", "set ike_proposals and esp_proposals to what the gateway uses; vpncell keeps trying"},
 	ReasonSelectors:   {"the gateway offers none of the requested networks", "set remote_ts to networks behind the gateway; vpncell keeps trying"},
 	ReasonNoAddress:   {"the gateway assigned no virtual IP address", "the gateway must have an address pool for this login (is it full?); vpncell keeps trying"},
+	ReasonWithheld:    {"the gateway wants the password at once, so vpncell cannot check its certificate first and did not send it", "vpncell needs a gateway that sends an EAP identity request (strongSwan: eap_id = %any in the remote section), or another login"},
 	ReasonConflict:    {"another profile that is up uses the same identity", "bring that profile down, or give the two profiles different identities"},
 	ReasonCharon:      {"vpncell's charon is not running", "see journalctl -u " + brand.CharonUnit + "; vpncell starts it again"},
 	ReasonHook:        {"the gateway's configuration could not be applied", "see journalctl -u " + brand.CharonUnit + " (ik-hook); vpncell keeps trying"},
@@ -424,14 +427,24 @@ var failureLines = []struct{ sub, reason string }{
 // initiate: charon's error and its log lines (DESIGN.md §4.6.6).
 func classify(errText string, lines []string) (reason, text string) {
 	reason, line := ReasonFailed, failureLine(lines)
-	eapOnly, noPassword := false, false
+	eapOnly, noPassword, atOnce := false, false, false
 	for _, l := range lines {
+		// Certificate and challenge in one message (no EAP identity
+		// request): charon needs the password right after it checked the
+		// certificate, before vpncell can load it.
+		if strings.HasPrefix(l, "parsed IKE_AUTH response ") {
+			f := strings.Fields(l)
+			atOnce = atOnce || slices.Contains(f, "AUTH") && slices.Contains(f, "EAP/REQ/MSCHAPV2")
+		}
 		// The gateway sent no certificate, so charon got no password.
 		eapOnly = eapOnly || strings.HasPrefix(l, "allow mutual EAP-only")
 		noPassword = noPassword || strings.HasPrefix(l, "no EAP key found")
 	}
 	if eapOnly && noPassword {
 		return ReasonServerCert, reasonTexts[ReasonServerCert][0] + " (it asked for the password without showing its certificate; vpncell did not send it)"
+	}
+	if noPassword && atOnce {
+		return ReasonWithheld, reasonTexts[ReasonWithheld][0]
 	}
 	if noPassword {
 		// The gateway was fine, but the password came too late.

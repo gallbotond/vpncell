@@ -72,10 +72,15 @@ func TestLogins(t *testing.T) {
 	gw("nopool", msg(t, "auth", "psk", "id", "alice"), "psk", nil, full)
 	// A gateway that skips its certificate (EAP-only, RFC 5998).
 	gw("eaponly", msg(t, "auth", "eap-mschapv2", "eap_id", "%any"), "eap-mschapv2", both, full)
+	// A gateway that sends no EAP identity request (RFC 7296 §3.16 advises
+	// against it): its certificate and the MSCHAPv2 challenge come in one
+	// message. It uses the IKE identity as the user name.
+	gw("noid", msg(t, "auth", "eap-mschapv2", "id", "bob"), "pubkey", both, full)
 	gw("strict", msg(t, "auth", "psk", "id", "alice"), "psk", both, full, "proposals", []string{"aes256-sha512-ecp521"})
 	gw("cert", msg(t, "auth", "pubkey", "cacerts", []string{string(ca.caPEM)}), "pubkey", both, full)
 	shared(resp, "psk-alice", "IKE", pskA, "alice")
 	shared(resp, "eap-a", "EAP", pwA, "bob", "eapa.vcspike.test")
+	shared(resp, "eap-noid", "EAP", pwA, "bob", "noid.vcspike.test")
 	shared(resp, "eap-b", "EAP", pwB, "bob", "eapb.vcspike.test")
 	resp.loadCert(t, ca.caPEM, true) // the responder's side of EAP-TLS
 
@@ -189,7 +194,18 @@ func TestLogins(t *testing.T) {
 	if b, _ := os.ReadFile(resp.logPath()); strings.Contains(string(b[len(logBefore):]), "EAP/RES/MSCHAPV2") {
 		t.Errorf("an MSCHAPv2 response reached a gateway that proved nothing:\n%s", b[len(logBefore):])
 	}
+	// No next message to hold back: the password cannot be there in time.
+	// charon sends nothing, so this fails safe, and vpncell cannot log in
+	// at such a gateway.
+	logBefore, _ = os.ReadFile(resp.logPath())
+	gateName = "noid"
+	try("gated-password-no-identity-request", respAddr4, bob(), pinned("noid", ca), bad, nil, nil, nil)
+	if b, _ := os.ReadFile(resp.logPath()); strings.Contains(string(b[len(logBefore):]), "EAP/RES/MSCHAPV2") {
+		t.Errorf("an MSCHAPv2 response was sent:\n%s", b[len(logBefore):])
+	}
 	gateName, gate = "", nil
+	shared(cli, "c-noid", "EAP", pwA, "bob", "noid.vcspike.test")
+	try("no-identity-request-password-loaded", respAddr4, bob(), pinned("noid", ca), ok, nil, nil, nil)
 	shared(cli, "c-eapa", "EAP", pwA, "bob", "eapa.vcspike.test")
 	try("cert-other-ca-pinned", respAddr4, msg(t, "auth", "pubkey", "id", "client.vcspike.test", "certs", []string{string(cliCert)}), pinned("cert", otherCA), bad, nil, nil, nil)
 	// Found here: EAP-TLS takes the client certificate and key by identity

@@ -310,6 +310,7 @@ func TestIKEv2PasswordSafety(t *testing.T) {
 	s, logins := ikLoginsLab(t,
 		lab.IKEVariant{Name: "pw", Auth: "eap-mschapv2"},
 		lab.IKEVariant{Name: "rogue", Auth: "eap-mschapv2", EAPOnly: true},
+		lab.IKEVariant{Name: "atonce", Auth: "eap-mschapv2", NoEAPIdentity: true},
 		lab.IKEVariant{Name: "psk", Auth: "psk"},
 	)
 	// Responses the responder got, from its log.
@@ -357,19 +358,24 @@ func TestIKEv2PasswordSafety(t *testing.T) {
 			t.Errorf("after the right password: %+v", st)
 		}
 	})
-	t.Run("gateway without a certificate", func(t *testing.T) {
-		importIKLogin(t, p, s.HostGateway, logins["rogue"])
-		n := responses()
-		if r := root(t, "up", p); r.code == 0 {
-			t.Fatalf("up succeeded: %v", r)
-		}
-		if got := responses(); got != n {
-			t.Errorf("a gateway that proved nothing got %d MSCHAPv2 messages", got-n)
-		}
-		if st := statusOf(t, p); st.Reason != "server-cert" {
-			t.Errorf("reason %q, want server-cert (%+v)", st.Reason, st)
-		}
-	})
+	for _, tc := range []struct{ name, login, reason string }{
+		{"gateway without a certificate", "rogue", "server-cert"},
+		{"certificate and challenge in one message", "atonce", "password-withheld"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			importIKLogin(t, p, s.HostGateway, logins[tc.login])
+			n := responses()
+			if r := root(t, "up", p); r.code == 0 {
+				t.Fatalf("up succeeded: %v", r)
+			}
+			if got := responses(); got != n {
+				t.Errorf("the gateway got %d MSCHAPv2 messages", got-n)
+			}
+			if st := statusOf(t, p); st.Reason != tc.reason {
+				t.Errorf("reason %q, want %s (%+v)", st.Reason, tc.reason, st)
+			}
+		})
+	}
 	t.Run("reconnects", func(t *testing.T) {
 		// The password is not in charon while up: the daemon logs in again.
 		importIKLogin(t, p, s.HostGateway, logins["pw"])
