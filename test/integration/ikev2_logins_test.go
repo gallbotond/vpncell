@@ -72,6 +72,9 @@ func importIKLogin(t *testing.T, name, server string, l *lab.IKELogin, extra ...
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if _, err := os.Stat("/etc/vpncell/profiles.d/" + name + ".toml"); err != nil {
+			return // imported twice, removed already
+		}
 		ensureDown(t, name)
 		os.Remove("/etc/vpncell/profiles.d/" + name + ".toml")
 		os.RemoveAll("/etc/vpncell/secrets/" + name)
@@ -210,7 +213,8 @@ func TestIKEv2Logins(t *testing.T) {
 			if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web.lab.test"); r.code != 0 || !strings.HasPrefix(r.stdout, "10.99.0.147") {
 				t.Errorf("DNS: %v", r)
 			}
-			if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web"); (r.code == 0) != (tc.name == "search domain") {
+			// The lab knows svc.lab.test, and not "svc" alone.
+			if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "svc"); (r.code == 0) != (tc.name == "search domain") {
 				t.Errorf("short name: %v", r)
 			}
 
@@ -258,7 +262,6 @@ func TestIKEv2Reasons(t *testing.T) {
 	s, logins := ikLoginsLab(t,
 		lab.IKEVariant{Name: "psk", Auth: "psk"},
 		lab.IKEVariant{Name: "nopool", Auth: "psk", NoPool: true},
-		lab.IKEVariant{Name: "ike", Auth: "psk", Proposals: []string{"aes256-sha512-ecp521"}},
 		lab.IKEVariant{Name: "esp", Auth: "psk", ESPProposals: []string{"aes256-sha512"}},
 		lab.IKEVariant{Name: "ts", Auth: "psk", LocalTS: []string{"10.98.0.0/16"}},
 	)
@@ -279,7 +282,10 @@ func TestIKEv2Reasons(t *testing.T) {
 	}{
 		{"wrong psk", &wrong, s.HostGateway, nil, "auth-failure"},
 		{"no address", logins["nopool"], s.HostGateway, nil, "no-address"},
-		{"ike proposal", logins["ike"], s.HostGateway, []string{`ike_proposals = ["aes128-sha256-ecp256"]`}, "no-proposal"},
+		// modp1536 is in no default proposal. (The responder picks the
+		// algorithms before it knows which connection is meant, so all of
+		// them must refuse.)
+		{"ike proposal", logins["psk"], s.HostGateway, []string{`ike_proposals = ["aes256-sha256-modp1536"]`}, "no-proposal"},
 		{"esp proposal", logins["esp"], s.HostGateway, []string{`esp_proposals = ["aes128gcm16"]`}, "no-proposal"},
 		{"selectors", logins["ts"], s.HostGateway, []string{`remote_ts = ["10.99.0.0/24"]`}, "no-selectors"},
 		{"name", logins["psk"], "gateway.vpncell-test.invalid", nil, "name-not-found"},
@@ -352,6 +358,7 @@ func TestIKEv2PasswordSafety(t *testing.T) {
 		}
 		probeBlocked(t, p, marker())
 		// The right password and an explicit up.
+		ensureDown(t, p)
 		importIKLogin(t, p, s.HostGateway, logins["pw"])
 		ensureUp(t, p)
 		if st := statusOf(t, p); st.State != "up" || st.Reason != "" {

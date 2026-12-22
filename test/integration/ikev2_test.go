@@ -945,7 +945,8 @@ func TestImportSafetyIKEv2(t *testing.T) {
 		{`vips = "0.0.0.0"`, "virtual IP"},
 		{`start_action = "start"`, "starts and stops"},
 		{`version = 1`, "only IKEv2"},
-		{`auth = "psk"`, "not supported by this version"},
+		{`auth = "psk"`, "cert: not used with"}, // the file has a certificate
+		{`psk_file = "client.key"`, "psk_file: not used with"},
 		{`ike_proposals = ["aes256-md5-modp1024"]`, "weak"},
 		{`bogus = true`, "unknown keys"},
 	} {

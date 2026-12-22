@@ -76,7 +76,6 @@ func TestLogins(t *testing.T) {
 	// against it): its certificate and the MSCHAPv2 challenge come in one
 	// message. It uses the IKE identity as the user name.
 	gw("noid", msg(t, "auth", "eap-mschapv2", "id", "bob"), "pubkey", both, full)
-	gw("strict", msg(t, "auth", "psk", "id", "alice"), "psk", both, full, "proposals", []string{"aes256-sha512-ecp521"})
 	gw("cert", msg(t, "auth", "pubkey", "cacerts", []string{string(ca.caPEM)}), "pubkey", both, full)
 	shared(resp, "psk-alice", "IKE", pskA, "alice")
 	shared(resp, "eap-a", "EAP", pwA, "bob", "eapa.vcspike.test")
@@ -85,7 +84,7 @@ func TestLogins(t *testing.T) {
 	resp.loadCert(t, ca.caPEM, true) // the responder's side of EAP-TLS
 
 	shared(cli, "c-psk", "IKE", pskA, "alice", "psk.vcspike.test")
-	for _, n := range []string{"only4", "split", "nopool", "strict"} {
+	for _, n := range []string{"only4", "split", "nopool"} {
 		shared(cli, "c-"+n, "IKE", pskA, "alice", n+".vcspike.test")
 	}
 	shared(cli, "c-eaponly", "EAP", pwA, "bob", "eaponly.vcspike.test")
@@ -217,7 +216,9 @@ func TestLogins(t *testing.T) {
 	try("cert-rogue-client", respAddr4, msg(t, "auth", "pubkey", "id", "client.vcspike.test", "certs", []string{string(rogueCert)}), pinned("cert", ca), bad, nil, nil, nil)
 	try("no-pool", respAddr4, alice(), psk("nopool"), bad, nil, nil, nil)
 	try("wrong-gateway-id", respAddr4, alice(), psk("nosuch"), bad, nil, nil, nil)
-	try("ike-proposal", respAddr4, alice(), psk("strict"), bad, nil, []any{"proposals", []string{"aes128-sha256-ecp256"}}, nil)
+	// modp1536 is in no default proposal. The responder answers this before it
+	// knows which connection is meant.
+	try("ike-proposal", respAddr4, alice(), psk("psk"), bad, nil, []any{"proposals", []string{"aes256-sha256-modp1536"}}, nil)
 	try("esp-proposal", respAddr4, alice(), psk("psk"), bad, nil, nil, []any{"esp_proposals", []string{"camellia128-sha512"}})
 	try("ts-unacceptable", respAddr4, alice(), psk("split"), bad, nil, nil, []any{"remote_ts", []string{"172.31.0.0/16"}})
 	try("unresolvable", "nosuch.invalid", alice(), psk("psk"), bad, nil, nil, nil)

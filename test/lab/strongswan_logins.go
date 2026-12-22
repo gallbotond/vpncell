@@ -36,8 +36,8 @@ type IKEVariant struct {
 	// NoIPv6: no IPv6 pool. NoPool: no pool at all (the gateway answers
 	// INTERNAL_ADDRESS_FAILURE).
 	NoIPv6, NoPool bool
-	// Proposals and ESPProposals: the only ones the gateway accepts.
-	Proposals, ESPProposals []string
+	// ESPProposals: the only ones the gateway accepts.
+	ESPProposals []string
 	// EAPOnly: the gateway leaves its certificate out and starts EAP at
 	// once (RFC 5998), like someone in its place who has none.
 	EAPOnly bool
@@ -151,9 +151,6 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 		conn, err := Msg("version", "2", "local", local, "remote", remote, "children", children)
 		if err != nil {
 			return nil, err
-		}
-		if len(v.Proposals) > 0 {
-			conn.Set("proposals", v.Proposals)
 		}
 		switch {
 		case v.NoPool:
