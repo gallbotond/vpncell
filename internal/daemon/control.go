@@ -262,7 +262,7 @@ func (d *Daemon) handleList(c *caller) *control.Response {
 func (d *Daemon) redactSessions(c *caller, in []control.SessionInfo) []control.SessionInfo {
 	out := make([]control.SessionInfo, 0, len(in))
 	// Mark the caller's own session and its outer sessions (issue #12).
-	own := d.callerSession(c.PID)
+	own := d.callerSession(c)
 	outer := map[string]bool{}
 	for _, r := range d.chain(own) {
 		outer[r.ID] = r.ID != own

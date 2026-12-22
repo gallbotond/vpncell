@@ -151,18 +151,31 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 	importMu.Lock()
 	defer importMu.Unlock()
 	profPath := filepath.Join(brand.ProfilesDir(), req.Name+".toml")
-	var (
-		old    *profile.Profile
-		oldErr error
-	)
-	if data, err := os.ReadFile(profPath); err == nil {
+	var old *profile.Profile
+	data, err := os.ReadFile(profPath)
+	switch {
+	case err == nil:
 		if !req.Replace {
 			return nil, control.Errorf(control.ErrBadRequest, "profile %q exists; use --replace", req.Name)
 		}
 		if isDesired(req.Name) || netns.Exists(req.Name) {
 			return nil, control.Errorf(control.ErrBusy, "profile %q is up; take it down first", req.Name)
 		}
-		old, oldErr = profile.Parse(req.Name, data)
+		// Without the old settings the new profile could let more users in
+		// or reach more than the old one did (issue #137).
+		if old, err = profile.Parse(req.Name, data); err != nil {
+			return nil, oldProfileError(req.Name, profPath, err)
+		}
+	case !os.IsNotExist(err):
+		return nil, oldProfileError(req.Name, profPath, err)
+	default:
+		// Sessions of a removed profile keep its namespace until they
+		// exit. A new profile of that name would take it over and give
+		// them its network (issue #137, DECISIONS.md).
+		if live := d.sessions.list(req.Name); len(live) > 0 {
+			return nil, &control.Error{Code: control.ErrBusy, Sessions: live, Message: fmt.Sprintf(
+				"profile %q was removed, but %d session(s) of it still run and would get the new profile's network; import it again when they have ended, or use another name", req.Name, len(live))}
+		}
 	}
 	// The new secrets go to a staging folder first. The profile's folder
 	// is swapped in only once everything is written and the profile file
@@ -175,7 +188,6 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 	var (
 		im  imported
 		rep *importer.Report
-		err error
 	)
 	switch req.Kind {
 	case "wireguard":
@@ -199,9 +211,6 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 		return nil, err
 	}
 	full, users, groups, kept, warnings := profileText(req, im, old)
-	if oldErr != nil {
-		warnings = append(warnings, fmt.Sprintf("the old profile file did not load, so none of its settings were kept: %v", oldErr))
-	}
 	if _, err := profile.Parse(req.Name, []byte(full)); err != nil {
 		return nil, fmt.Errorf("generated profile is invalid: %w", err)
 	}
@@ -218,11 +227,18 @@ func (d *Daemon) handleImport(req *control.ImportRequest) (*control.Response, er
 	if np, err := profile.Parse(req.Name, []byte(full)); err == nil {
 		warnings = append(warnings, identityWarnings(np, true)...)
 	}
-	d.log.Info("profile imported", "profile", req.Name, "kind", req.Kind, "replace", old != nil || oldErr != nil)
+	d.log.Info("profile imported", "profile", req.Name, "kind", req.Kind, "replace", old != nil)
 	return &control.Response{Type: "ok", Report: &control.ImportReport{
 		Profile: req.Name, Kept: rep.Kept, Stripped: rep.Stripped, Warnings: append(rep.Warnings, warnings...),
 		KeptSettings: kept, RemovedFiles: removed, Users: users, Groups: groups,
 	}, Message: "profile " + req.Name + " imported to " + profPath}, nil
+}
+
+// oldProfileError refuses an import --replace whose old profile file cannot
+// be read, so its settings cannot be kept.
+func oldProfileError(name, path string, err error) error {
+	return control.Errorf(control.ErrBadRequest, "the old profile file %s does not load, so its settings ([access], [routing], [socks], ...) cannot be kept; nothing was changed. Fix the file, or delete the profile with `sudo %s remove %s` and import it as a new one (check its access settings afterwards). The error: %v",
+		path, brand.Name, name, err)
 }
 
 // writeProfileFile writes the profile file; a variable so that tests can

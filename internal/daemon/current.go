@@ -16,7 +16,9 @@ import (
 // Which session and network a caller is in (issue #12). Both come from the
 // kernel, through the caller's pid (SO_PEERCRED): the session from the
 // systemd scope in /proc/<pid>/cgroup, the network from
-// /proc/<pid>/ns/net. A user cannot fake either; VPNCELL_SESSION and
+// /proc/<pid>/ns/net. The network cannot be faked. The scope name can: a
+// user's own systemd manager starts scopes with any name, so callerSession
+// also checks whose session it is (issue #137). VPNCELL_SESSION and
 // VPNCELL_PROFILE are only for prompts.
 
 // scopeSessionID extracts the session id from a cgroup file's content
@@ -36,17 +38,27 @@ func scopeSessionID(cgroup string) string {
 	return ""
 }
 
-// callerSession returns the id of the live session the process is in.
-func (d *Daemon) callerSession(pid int32) string {
-	if pid <= 0 {
+// readCgroup returns /proc/<pid>/cgroup; a variable so that tests can
+// replace it.
+var readCgroup = func(pid int32) ([]byte, error) {
+	return os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+}
+
+// callerSession returns the id of the live session the caller is in. A
+// session of another user does not count: the caller only named its own
+// scope like that session's (issue #137). Root may be in anyone's session
+// (sudo, nsenter).
+func (d *Daemon) callerSession(c *caller) string {
+	if c.PID <= 0 {
 		return ""
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	b, err := readCgroup(c.PID)
 	if err != nil {
 		return ""
 	}
 	id := scopeSessionID(string(b))
-	if r := d.sessions.get(id); r == nil || !d.sessions.live(r) {
+	r := d.sessions.get(id)
+	if r == nil || (c.UID != 0 && r.UID != c.UID) || !d.sessions.live(r) {
 		return ""
 	}
 	return id
@@ -117,7 +129,7 @@ func nsOfPeer(pid int32, uid, gid uint32) (netns.ID, error) {
 
 func (d *Daemon) handleCurrent(c *caller) *control.Response {
 	info := &control.CurrentInfo{Network: d.callerNetwork(c)}
-	if id := d.callerSession(c.PID); id != "" {
+	if id := d.callerSession(c); id != "" {
 		if r := d.sessions.get(id); r != nil {
 			s := r.SessionInfo
 			s.Current = true

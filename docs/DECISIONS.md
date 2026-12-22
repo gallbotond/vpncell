@@ -278,3 +278,35 @@ import reads a file only with the rights of whoever chose its path:
   OpenConnect in every case.
 - **`--auth-file`, `--password-file` and the other paths on the command
   line** are read as root: the administrator typed them.
+
+## Importing the name of a removed profile (issue #137, 2026-12-22)
+
+After `remove --force`, or `reload` once a profile file was deleted, the
+profile's sessions keep running without network in its namespace
+(DESIGN.md §12 item 35).
+
+- **`import` refuses that name until the last of these sessions has
+  ended**, also with `--replace` and after a daemon restart. The error says
+  how many are left and lists them. Before, the new profile took over the
+  namespace, and the old sessions got its network, whatever its `[access]`
+  said. A code comment described that takeover, but no design text or test
+  asked for it.
+- `down --force` followed by `up` is not affected: it is the same profile,
+  and its sessions get their network back (DESIGN.md §12 item 9).
+- **Not covered:** root who writes `profiles.d/<name>.toml` by hand and runs
+  `reload` still gives the old sessions that profile's network. The daemon
+  cannot tell a file that was put back from a new one.
+
+## Whose session a caller is in (issue #137, 2026-12-22)
+
+`current`, the marks in `status` and the parent of a nested session come
+from the name of the caller's systemd scope, and any user can give a scope
+of their own that name. The daemon therefore accepts the session only when
+its user is the caller's user, or the caller is root.
+
+- Root is accepted in any user's session, so that `sudo vpncell current`
+  works. A user who fakes a scope name and then runs `sudo vpncell …` in it
+  can still mislead that one command. Nothing but display and the recorded
+  parent depends on it: no permission is decided from it.
+- In a session of one user, a process of another non-root user counts as
+  outside any session.

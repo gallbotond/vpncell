@@ -188,6 +188,9 @@ func setup() error {
 	if !otherProfiles() {
 		sh("systemctl clean --what=fdstore vpncelld 2>/dev/null")
 	}
+	// Sessions that outlived an aborted run: they would keep the test
+	// profiles' names from being imported (issue #137).
+	sh("systemctl stop 'vpncell-s-t-*.scope' 'vpncell-s-vm-*.scope' 2>/dev/null")
 	sh("systemctl stop 'vpncell-openvpn@t-*' 'vpncell-openvpn@vm-*' 'vpncell-openconnect@t-*' 'vpncell-openconnect@vm-*' 2>/dev/null")
 	if !otherIKEv2Profiles() {
 		// Leftovers of an earlier run: charon with test connections.

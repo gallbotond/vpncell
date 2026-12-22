@@ -2174,7 +2174,11 @@ daemon, and from the daemon only to its own unit).
     latter needs ptrace read access, which the daemon lacks (no
     `CAP_SYS_PTRACE` in its bounding set, and none is added): the `stat`
     runs on a throwaway thread with fsuid/fsgid set to the caller's
-    (`PTRACE_MODE_READ_FSCREDS` then sees the same user).
+    (`PTRACE_MODE_READ_FSCREDS` then sees the same user). The scope's name
+    alone proves nothing: a user's own systemd manager starts scopes with
+    any name. So the session must also belong to the caller's user, or the
+    caller must be root (#137; DECISIONS.md "Whose session a caller is
+    in").
 35. **`remove` and vanished profiles** (#17). `remove` refuses while the
     profile is up or has sessions; `--force` takes it down (sessions keep
     running without network), `--kill` ends the sessions. It deletes only
@@ -2187,7 +2191,9 @@ daemon, and from the daemon only to its own unit).
     live tunnel. The namespace of a removed profile stays while its
     sessions run and is deleted after the last one exits. At daemon start,
     a namespace without a profile has its OpenVPN unit stopped and its
-    links deleted.
+    links deleted. While sessions of a removed profile run, `import`
+    refuses its name (#137): they would get the new profile's network
+    (DECISIONS.md "Importing the name of a removed profile").
 36. **`import --replace` keeps settings** (#16). The daemon parses the old
     profile and carries over `autostart`, `[access]`, `[dns]` (same
     backend only), `[routing]`, `[socks]`, `[status]` and `[security]`
@@ -2196,7 +2202,10 @@ daemon, and from the daemon only to its own unit).
     `secrets/.<name>.new`, the profile is validated, the old folder is
     renamed to `secrets/.<name>.old`, the new one into place, and the
     profile file written; if that fails, the old folder is put back.
-    Imports are serialized.
+    Imports are serialized. If the old profile file does not load or
+    cannot be read, `--replace` refuses before it writes anything (#137):
+    a new file without the old `[access]`, `[routing]` or `[socks]` could
+    let more users in or reach more.
 37. **Reconnect signal only when connected** (#31). After a host network
     change the OpenVPN backend asks the management socket for `state` and
     sends `SIGUSR1` only when it is `CONNECTED`. A connecting or waiting
@@ -2212,7 +2221,13 @@ daemon, and from the daemon only to its own unit).
     (doubling up to 1 min while it keeps failing). After a new
     subscription the address set is seeded again and one change is
     reported, since changes may have been missed. Errors caused by closing
-    the subscription on shutdown are not logged.
+    the subscription on shutdown are not logged. The addresses are listed
+    before and after subscribing (#137): a difference is reported as a
+    change, because the update of an address that is already in the seed
+    looks like a lifetime refresh. If a list fails, the watcher subscribes
+    again as above instead of going on with an empty seed, which hid the
+    loss of an address. IPv6 link-local addresses are left out of both
+    lists.
 39. **Identity conflicts with NetworkManager** (#19). `internal/conflict`
     reads NetworkManager's `ActiveConnections` over the system bus
     (`GetSettings` of each active VPN connection; read-only, 3 s timeout,

@@ -984,6 +984,7 @@ passed before each run. Tests run against the installed package
 | #134 import read any file a config named as root (`.ovpn` and IKEv2 parts; `--from-nm` stays open); package 0.9.58 | `fix/import-file-refs` | [#156](https://github.com/gallbotond/vpncell/pull/156) | merged |
 | #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
 | #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | merged |
+| #137 session and profile bookkeeping: `--replace` with a broken old file, spoofed `current`, reuse of a removed name, address watcher start-up; package 0.9.69 | `fix/session-bookkeeping` | [#166](https://github.com/gallbotond/vpncell/pull/166) | merged |
 
 ### #145 (package 0.9.46)
 
@@ -1117,6 +1118,44 @@ pass, 6 skip (WSL2 only, package lifecycle), 0 fail.
 
 CI: the optional `spike (macos-latest)` job did not run: GitHub had no
 macOS runner for it. The macOS build is covered by `cross-compile`.
+
+### #137 (package 0.9.69, 2026-12-22)
+
+Four bugs from the post-merge review of #2, #26 and #44. The behaviour now
+is in DESIGN.md §12 items 34, 35, 36 and 38, the decisions in DECISIONS.md
+("Importing the name of a removed profile", "Whose session a caller is in").
+
+- **`import --replace`** refuses when the old profile file does not load or
+  cannot be read, and writes nothing. It used to drop `[access]`,
+  `[routing]` and `[socks]` with only a warning.
+- **`callerSession`** also requires that the session is the caller's own
+  (or that the caller is root). Used by `current`, `status` and `exec`.
+- **A removed name** cannot be imported while its old sessions run. The
+  takeover of the namespace was only a code comment; no test or design
+  text relied on it. Root who puts a file back by hand and reloads still
+  gives them the network.
+- **`watchAddrs`** lists the addresses before and after subscribing,
+  reports a difference, and subscribes again when a list fails. IPv6
+  link-local addresses are left out.
+- The integration setup stops test sessions that outlived an aborted run:
+  they would now keep the test profiles' names from being imported.
+
+Tests: `internal/daemon/bookkeeping_test.go`; each test fails when its fix
+is taken out. Integration: `TestImportReplaceBrokenProfile`,
+`TestSpoofedSessionScope` and `TestImportRemovedNameWithSessions` fail
+against 0.9.68 and pass against 0.9.69. The watcher has unit tests only.
+
+Full suite against 0.9.69 (main with IK4 and this change), with `free-vm`:
+116 pass, 6 skip (WSL2 only, package lifecycle), 1 fail:
+`TestVMIKEv2/vm-ikcert`, "LEAK: 1 packets with tunnel addresses". It is
+intermittent (run on its own: 2 of 5 and 1 of 4 runs failed) and a false
+alarm of that test, which came with IK4; this change does not touch the
+IKEv2 code. The test deletes the tunnel link right after its last request.
+A reply still on its way (130 ms) is then decrypted without a link to go
+to, and the capture on the host's interface sees the decrypted copy. A
+capture shows the gateway's ESP packet and, 19 µs later, the copy with the
+same MAC addresses; nothing in clear text was sent or forwarded. The test
+is not fixed yet.
 
 ## Issue run (2026-11-28)
 
