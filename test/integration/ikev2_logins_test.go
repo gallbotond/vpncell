@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -398,6 +399,37 @@ func TestIKEv2PasswordSafety(t *testing.T) {
 		waitFor(t, 60*time.Second, "tunnel up again", func() bool {
 			return inProfile(t, userAllowed, p, "curl", "-sS", "-m", "3", "http://10.99.0.10/").code == 0
 		})
+	})
+	t.Run("password left by a daemon that died", func(t *testing.T) {
+		importIKLogin(t, p, s.HostGateway, logins["pw"])
+		ensureUp(t, p)
+		vs := viciSession(t)
+		defer vs.Close()
+		m := vici.NewMessage()
+		m.Set("id", ikev2.SecretID(p))
+		m.Set("type", "EAP")
+		m.Set("data", logins["pw"].Secret)
+		m.Set("owners", []string{logins["pw"].User})
+		if _, err := vs.Call(context.Background(), "load-shared", m); err != nil {
+			t.Fatal(err)
+		}
+		has := func() bool { return slices.Contains(charonSecrets(t), ikev2.SecretID(p)) }
+		if !has() {
+			t.Fatal("the secret was not loaded")
+		}
+		start := time.Now()
+		if out, err := sh("systemctl restart vpncelld"); err != nil {
+			t.Fatalf("restart: %v %s", err, out)
+		}
+		waitFor(t, 30*time.Second, "tunnel after the daemon restart", func() bool { return statusOf(t, p).State == "up" })
+		if has() {
+			t.Error("the password is still in charon")
+		}
+		// Adopted, not logged in again (which would unload it too).
+		out, _ := run("", "journalctl", "-u", "vpncelld", "-o", "cat", "--no-pager", "--since", fmt.Sprintf("@%d", start.Unix()))
+		if !strings.Contains(out, "adopted profile") || !strings.Contains(out, "profile="+p) {
+			t.Errorf("the daemon did not adopt %s:\n%s", p, out)
+		}
 	})
 	t.Run("same identity, other secret", func(t *testing.T) {
 		const q = "t-ik3b"

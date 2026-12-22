@@ -293,8 +293,11 @@ func (b *Backend) ensureCharonWith(ctx context.Context, p *profile.Profile) (sta
 	}
 	// charon has run since before the plugins were installed. Restarting it
 	// would cut the other profiles, so only do it for the first one.
-	if started || b.othersUp(ctx, p.Name) {
-		return started, fmt.Errorf("vpncell's charon runs without the strongSwan plugins that auth = %q needs: bring the other IKEv2 profiles down once, so that vpncell can restart it (see journalctl -u %s)", p.IKEv2.Auth, brand.CharonUnit)
+	if started {
+		return true, errPluginsNotLoaded(p.IKEv2.Auth)
+	}
+	if b.othersUp(ctx, p.Name) {
+		return false, fmt.Errorf("vpncell's charon runs without the strongSwan plugins that auth = %q needs: bring the other IKEv2 profiles down once, so that vpncell can restart it (see journalctl -u %s)", p.IKEv2.Auth, brand.CharonUnit)
 	}
 	b.Log.Info("ikev2: restarting "+brand.CharonUnit+" to load the plugins of the login", "profile", p.Name, "auth", p.IKEv2.Auth)
 	StopCharon(ctx)
@@ -302,9 +305,13 @@ func (b *Backend) ensureCharonWith(ctx context.Context, p *profile.Profile) (sta
 		return true, err
 	}
 	if ok, err = check(); err == nil && !ok {
-		err = fmt.Errorf("strongSwan did not load the plugins that auth = %q needs (see journalctl -u %s)", p.IKEv2.Auth, brand.CharonUnit)
+		err = errPluginsNotLoaded(p.IKEv2.Auth)
 	}
 	return true, err
+}
+
+func errPluginsNotLoaded(auth string) error {
+	return fmt.Errorf("strongSwan did not load the plugins that auth = %q needs (see journalctl -u %s)", auth, brand.CharonUnit)
 }
 
 // othersUp reports whether another profile uses charon.
@@ -606,6 +613,11 @@ func (b *Backend) Adopt(ctx context.Context, p *profile.Profile, ifname string) 
 		return false, nil
 	}
 	defer sess.Close()
+	if p.IKEv2.Auth == profile.IKEAuthEAPMSCHAPv2 {
+		// A daemon that died during a login left the password in charon.
+		// It belongs there only while initiate watches the gateway.
+		unloadSecret(ctx, sess, p.Name)
+	}
 	sas, err := ListSAs(ctx, sess, ConnName(p.Name))
 	if err != nil || len(sas) == 0 {
 		return false, nil

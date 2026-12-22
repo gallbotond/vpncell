@@ -5,6 +5,14 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK3 (#94, IKEv2 logins and full configuration) done (2026-12-22), package
+0.9.63** (PR #164; see "#94 IK3" in "New backends: IKEv2"). Pre-shared key,
+EAP-MSCHAPv2 and EAP-TLS logins, IPv6 inside and outside the tunnel, split
+routes, `dns_search`, failure reasons. The password goes to charon only
+after the gateway's certificate was verified; a gateway that does not allow
+that is not supported (open item 26). Next: the other IKEv2 layers and OC9
+(#90).
+
 **OC7 (#88, popup state and import from NetworkManager) done (2026-12-15),
 package 0.9.54** (PR #142; see "#88 OC7" in "New backends, layer 2 and up").
 The Firefox popup and badge show `login-needed` with the exact command
@@ -791,6 +799,7 @@ passed before each run. Tests run against the installed package
 | Issue / PR | Branch | PR | State |
 |---|---|---|---|
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
+| #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.63 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | open |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -877,7 +886,7 @@ passed before each run. Tests run against the installed package
   (no NAT), MOBIKE, rekey overlap, DPD timing, NAT through a lab NAT (IK4),
   PSK/EAP, IPv6, split routes (IK3).
 
-### #94 IK3 (package @PKG@)
+### #94 IK3 (package 0.9.63)
 
 - **Logins:** `auth = "psk"`, `"eap-mschapv2"` (password file) and
   `"eap-tls"` next to `"pubkey"`. Each takes exactly its own keys; others
