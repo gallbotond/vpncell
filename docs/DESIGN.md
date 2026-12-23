@@ -1411,7 +1411,8 @@ environment variable, event, reply or log line.
   The daemon never starts an attempt without a secret, so a drop causes no
   login at the gateway. charon does by itself in two cases (reauthentication
   and an address change without MOBIKE, 4.6.6), but it has no secret: the
-  gateway sees an attempt that stops at the challenge, not a wrong code.
+  gateway sees an attempt that stops at the challenge, not a wrong code
+  (`TestIKEv2InteractiveLifetime`).
 - **`reuse_password = true`** is for a password that stays valid: the daemon
   keeps it in memory and logs in again after a drop, with the backoff of
   every profile, until `down`, a daemon restart (the tunnel is adopted, the
@@ -1453,7 +1454,7 @@ environment variable, event, reply or log line.
 | IK3 #94 | PSK, EAP-MSCHAPv2 (password file), EAP-TLS; IPv6 inside and outside; split routes from narrowed selectors; search domains from the import file (charon does not pass on the gateway's, 4.6.6); failure reasons | one lab variant each |
 | IK4 #95 | rekey, DPD, NAT-T through a lab NAT, MOBIKE and host network changes, `Adopt`, charon restart; strongSwan on `free-vm`; coexistence with a system strongSwan in a test namespace (4.6.5) | overlap, real IPv6 path, leak capture on `ens18`, restarts during traffic |
 | IK5 #96 | libreswan responder; Windows RRAS (manual) | libreswan in `make itest`; Windows checklist |
-| IK6 #97 | interactive EAP through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
+| IK6 #97 | interactive EAP (MSCHAPv2 and the new GTC) through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
 
 #### 4.6.10 Decisions (approved by the user, 2026-11-29)
 
