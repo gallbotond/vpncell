@@ -17,17 +17,18 @@ type Credentials struct {
 	CAs   []string // PEM, one certificate each: pinned per connection
 	Certs []string // the client certificate first, then its chain
 	Key   string   // PEM, unencrypted
-	// PSK (auth = psk) or Password (auth = eap-mschapv2).
+	// PSK (auth = psk) or Password (eap-mschapv2, eap-gtc; for login =
+	// "interactive" it is what a user typed: Backend.Typed).
 	PSK      string
 	Password string
 }
 
-// ReadCredentials reads the files the profile's login uses.
+// ReadCredentials reads the files the profile's login uses. A password that
+// is typed is not among them.
 func ReadCredentials(p *profile.Profile) (*Credentials, error) {
 	o := &p.IKEv2
 	c := &Credentials{}
-	keys, _ := profile.IKEAuthKeys(o.Auth)
-	for _, k := range keys {
+	for _, k := range o.CredentialKeys() {
 		path := map[string]string{"ca": o.CA, "cert": o.Cert, "key": o.Key, "psk_file": o.PSKFile, "password_file": o.PasswordFile}[k]
 		if path == "" {
 			continue // eap_identity: not a file

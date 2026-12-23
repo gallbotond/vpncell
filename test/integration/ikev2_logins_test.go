@@ -63,8 +63,11 @@ func importIKLogin(t *testing.T, name, server string, l *lab.IKELogin, extra ...
 	switch l.Auth {
 	case "psk":
 		text += fmt.Sprintf("local_id = %q\npsk_file = \"secret\"\n", l.User)
-	case "eap-mschapv2":
-		text += fmt.Sprintf("ca = \"ca.pem\"\neap_identity = %q\npassword_file = \"secret\"\n", l.User)
+	case "eap-mschapv2", "eap-gtc":
+		text += fmt.Sprintf("ca = \"ca.pem\"\neap_identity = %q\n", l.User)
+		if !slices.Contains(extra, ikTyped) {
+			text += "password_file = \"secret\"\n"
+		}
 	case "eap-tls", "pubkey":
 		text += fmt.Sprintf("local_id = %q\nca = \"ca.pem\"\ncert = \"client.pem\"\nkey = \"client.key\"\n", l.ClientID)
 	}
@@ -126,6 +129,7 @@ func TestIKEv2Logins(t *testing.T) {
 	s, logins := ikLoginsLab(t,
 		lab.IKEVariant{Name: "psk", Auth: "psk"},
 		lab.IKEVariant{Name: "pw", Auth: "eap-mschapv2"},
+		lab.IKEVariant{Name: "gtc", Auth: "eap-gtc"},
 		lab.IKEVariant{Name: "tls", Auth: "eap-tls"},
 		lab.IKEVariant{Name: "only4", Auth: "psk", NoIPv6: true},
 		lab.IKEVariant{Name: "split", Auth: "eap-mschapv2", LocalTS: split},
@@ -138,6 +142,7 @@ func TestIKEv2Logins(t *testing.T) {
 	for _, tc := range []ikLoginCase{
 		{"psk", "psk", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
 		{"eap-mschapv2", "pw", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
+		{"eap-gtc", "gtc", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
 		{"eap-tls", "tls", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
 		{"over ipv6", "pw", lab.IKEHostGateway6, nil, true, "0.0.0.0/0 ::/0"},
 		{"gateway without ipv6", "only4", s.HostGateway, nil, false, "0.0.0.0/0"},

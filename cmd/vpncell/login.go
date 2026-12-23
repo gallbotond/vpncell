@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/gallbotond/vpncell/internal/client"
 	"github.com/gallbotond/vpncell/internal/control"
 	"github.com/gallbotond/vpncell/internal/ocauth"
+	"github.com/gallbotond/vpncell/internal/profile"
 	"golang.org/x/term"
 )
 
@@ -48,6 +51,9 @@ func loginFlow(name string) (*control.Response, error) {
 		return nil, fmt.Errorf("no login parameters from vpncelld")
 	}
 	lp := r.Login
+	if lp.Backend == profile.BackendIKEv2 {
+		return ikeLogin(name, lp)
+	}
 	fmt.Fprintf(os.Stderr, "vpncell: logging in to %s for profile %s\n", lp.Gateway, name)
 	// SIGTERM and SIGHUP (a closed terminal) cancel the login and stop
 	// openconnect; Ctrl-C reaches it with the process group anyway.
@@ -62,6 +68,60 @@ func loginFlow(name string) (*control.Response, error) {
 		Cookie: res.Cookie, ConnectURL: res.ConnectURL, Fingerprint: res.Fingerprint, Resolve: res.Resolve}})
 	res.Cookie = ""
 	return resp, err
+}
+
+// ikeLogin asks for the password or one-time code of an IKEv2 profile
+// (DESIGN.md §4.6.7). It goes to the daemon only, never into an argument,
+// the environment or a file.
+func ikeLogin(name string, lp *control.LoginParams) (*control.Response, error) {
+	fmt.Fprintf(os.Stderr, "vpncell: logging in to %s as %s for profile %s\n", safe(lp.Gateway), safe(lp.User), name)
+	prompt := "Password or one-time code: "
+	if lp.Reuse {
+		prompt = "Password: "
+	}
+	secret, err := readSecret(prompt)
+	if err != nil {
+		return nil, err
+	}
+	if secret == "" {
+		return nil, fmt.Errorf("nothing was typed; no login was sent")
+	}
+	return client.Call(control.Request{Type: "login", Profile: name, Login: &control.LoginRequest{Secret: secret}})
+}
+
+// readSecret reads a line from the terminal without echo, or the first line
+// of a stdin that is not a terminal.
+func readSecret(prompt string) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	old, err := term.GetState(fd)
+	if err != nil {
+		return "", err
+	}
+	// ReadPassword turns the echo off; a signal must not leave it off.
+	sig := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer func() { signal.Stop(sig); close(done) }()
+	go func() {
+		select {
+		case <-sig:
+			term.Restore(fd, old)
+			fmt.Fprintln(os.Stderr)
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	fmt.Fprint(os.Stderr, prompt)
+	b, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	return string(b), err
 }
 
 // printLoginResult prints the outcome; it returns an error (exit status 1)

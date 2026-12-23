@@ -36,6 +36,8 @@ type ikeFile struct {
 	PSKFile      string   `toml:"psk_file"`
 	EAPIdentity  string   `toml:"eap_identity"`
 	PasswordFile string   `toml:"password_file"`
+	Login        string   `toml:"login"`
+	ReusePW      bool     `toml:"reuse_password"`
 	RemoteTS     []string `toml:"remote_ts"`
 	IPv6         *bool    `toml:"ipv6"`
 	IKEProposals []string `toml:"ike_proposals"`
@@ -104,6 +106,8 @@ type IKEv2Config struct {
 	IPv6                            bool
 	EAPIdentity                     string
 	PSK, Password                   string   // secrets: stored root-only, never reported
+	Login                           string   // "interactive": the user types the password
+	ReusePassword                   bool     // … and it stays valid
 	DNSSearch                       []string // charon does not pass on pushed search domains
 	Subject, NotAfter               string   // of the client certificate
 }
@@ -120,7 +124,7 @@ func IKEv2FileRefs(config string) []string {
 		return nil
 	}
 	var out []string
-	for _, r := range []string{f.CA, f.Cert, f.Key, f.PSKFile, f.PasswordFile} {
+	for _, r := range []string{f.CA, f.Cert, f.Key, f.PSKFile, f.PasswordFile} { // interactive: ParseIKEv2 refuses a password_file
 		if r != "" {
 			out = append(out, r)
 		}
@@ -181,12 +185,22 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 	if !okAuth {
 		rej = append(rej, fmt.Sprintf("auth = %q is not supported (supported: %s)", printable(f.Auth), profile.IKEAuths))
 	}
+	c.Login, c.ReusePassword = f.Login, f.ReusePW
+	if okAuth {
+		var err error
+		if keys, err = profile.CheckIKELogin(c.Auth, f.Login, f.ReusePW); err != nil {
+			rej = append(rej, printableErr(err))
+		}
+	}
+	interactive := f.Login == profile.LoginInteractive
 	need := map[string]bool{}
 	for _, k := range keys {
 		need[k] = true
 	}
 	for _, k := range []string{"ca", "cert", "key", "psk_file", "eap_identity", "password_file"} {
-		if okAuth && !need[k] && md.IsDefined(k) {
+		if k == "password_file" && interactive && okAuth && md.IsDefined(k) {
+			rej = append(rej, fmt.Sprintf("%s: not used with login = %q (the user types the password)", k, f.Login))
+		} else if okAuth && !need[k] && md.IsDefined(k) {
 			rej = append(rej, fmt.Sprintf("%s: not used with auth = %q (remove it, or choose another auth)", k, c.Auth))
 		}
 	}
@@ -298,7 +312,7 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 	if need["password_file"] {
 		c.Password = secret("password_file", f.PasswordFile)
 		for _, r := range c.Password {
-			if r > 0x7e {
+			if r > 0x7e && c.Auth == profile.IKEAuthEAPMSCHAPv2 {
 				rep.Warnings = append(rep.Warnings, "the password has characters outside ASCII: strongSwan does not convert them for MSCHAPv2, so the gateway may refuse it")
 				break
 			}
@@ -374,8 +388,19 @@ func ParseIKEv2(config string, files map[string]string) (*IKEv2Config, *Report, 
 	if c.PSK != "" {
 		rep.Kept = append(rep.Kept, "pre-shared key (stored root-only)")
 	}
+	if c.EAPIdentity != "" {
+		rep.Kept = append(rep.Kept, "eap_identity "+c.EAPIdentity)
+	}
 	if c.Password != "" {
-		rep.Kept = append(rep.Kept, "eap_identity "+c.EAPIdentity, "password (stored root-only)")
+		rep.Kept = append(rep.Kept, "password (stored root-only)")
+	}
+	if c.ReusePassword {
+		rep.Kept = append(rep.Kept, "login interactive: the user types the password (vpncell login), and vpncell reconnects with it (reuse_password)")
+	} else if interactive {
+		rep.Kept = append(rep.Kept, "login interactive: the user types the password or one-time code for each connection (vpncell login)")
+	}
+	if c.Auth == profile.IKEAuthEAPGTC {
+		rep.Warnings = append(rep.Warnings, "eap-gtc shows the password to the gateway in readable form (inside IKEv2's encryption, after vpncell has checked the gateway's certificate)")
 	}
 	if c.RemoteID != "" {
 		rep.Kept = append(rep.Kept, "remote_id "+c.RemoteID)

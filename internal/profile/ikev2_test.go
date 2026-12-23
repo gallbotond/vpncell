@@ -204,3 +204,43 @@ func TestIKEv2IPv6AndIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestIKEv2InteractiveLogin(t *testing.T) {
+	const base = "backend = \"ikev2\"\n[ikev2]\nserver = \"vpn.example.com\"\nca = \"/etc/vpncell/secrets/x/ca.pem\"\neap_identity = \"bob\"\n"
+	const pw = "password_file = \"/etc/vpncell/secrets/x/password\"\n"
+	for _, tc := range []struct{ text, err string }{
+		{"auth = \"eap-gtc\"\nlogin = \"interactive\"\n", ""},
+		{"auth = \"eap-mschapv2\"\nlogin = \"interactive\"\nreuse_password = true\n", ""},
+		{"auth = \"eap-gtc\"\nlogin = \"password-file\"\n" + pw, ""},
+		{"auth = \"eap-gtc\"\n" + pw, ""},
+		{"auth = \"eap-gtc\"\n", "password_file"},
+		{"auth = \"eap-gtc\"\nlogin = \"interactive\"\n" + pw, "password_file: not used with login"},
+		{"auth = \"eap-gtc\"\nreuse_password = true\n" + pw, "reuse_password: only used with login"},
+		{"auth = \"eap-gtc\"\nlogin = \"sso\"\n", "login: \"sso\" is not supported"},
+		{"auth = \"eap-md5\"\nlogin = \"interactive\"\n", "auth: \"eap-md5\" is not supported"},
+	} {
+		p, err := Parse("x", []byte(base+tc.text))
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: %v, want %s", tc.text, err, tc.err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%q: %v", tc.text, err)
+			continue
+		}
+		if in := strings.Contains(tc.text, "interactive"); p.IKEv2.Interactive() != in || p.IKEv2.LocalIdentity() != "bob" ||
+			strings.Contains(strings.Join(p.IKEv2.CredentialKeys(), " "), "password_file") == in {
+			t.Errorf("%q: %+v", tc.text, p.IKEv2)
+		}
+	}
+	psk := "backend = \"ikev2\"\n[ikev2]\nserver = \"vpn.example.com\"\nauth = \"psk\"\npsk_file = \"/etc/vpncell/secrets/x/psk\"\nlogin = \"interactive\"\n"
+	if _, err := Parse("x", []byte(psk)); err == nil || !strings.Contains(err.Error(), "login: not used with auth") {
+		t.Errorf("psk: %v", err)
+	}
+	// The shared table of keys is not changed by a typed login.
+	if keys, _ := IKEAuthKeys(IKEAuthEAPGTC); strings.Join(keys, " ") != "ca eap_identity password_file" {
+		t.Errorf("keys: %v", keys)
+	}
+}

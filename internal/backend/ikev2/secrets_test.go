@@ -294,3 +294,39 @@ func TestRefusedPasswordIsTerminal(t *testing.T) {
 		t.Errorf("not refused, but terminal: %+v", st)
 	}
 }
+
+func TestSecretSent(t *testing.T) {
+	for line, want := range map[string]bool{
+		"generating IKE_AUTH request 3 [ EAP/RES/GTC ]":         true,
+		"generating IKE_AUTH request 3 [ EAP/RES/MSCHAPV2 ]":    true,
+		"generating IKE_AUTH request 2 [ EAP/RES/ID ]":          false,
+		"generating IKE_AUTH request 3 [ EAP/RES/NAK ]":         false,
+		"parsed IKE_AUTH request 3 [ EAP/RES/GTC ]":             false,
+		"parsed IKE_AUTH response 2 [ EAP/REQ/GTC ]":            false,
+		"x generating IKE_AUTH request 3 [ EAP/RES/GTC ]":       false,
+		"generating INFORMATIONAL request 4 [ N(AUTH_FAILED) ]": false,
+	} {
+		if got := secretSent(line); got != want {
+			t.Errorf("%q: %v", line, got)
+		}
+	}
+}
+
+// A typed password is neither read from a file nor kept by the backend, and
+// without one nothing is tried.
+func TestInteractiveLogin(t *testing.T) {
+	body := strings.Replace(eapBody, "password_file = \"/e/pw\"\n", "login = \"interactive\"\n", 1)
+	if body == eapBody {
+		t.Fatalf("no password_file line in %q", eapBody)
+	}
+	p := parse(t, "b", body)
+	if l := loginOf(p, &Credentials{Password: randomSecret(t)}); l.secret != "" || len(l.owners) != 0 {
+		t.Errorf("the backend keeps the typed password: %v", l.owners)
+	}
+	b := New(nil, "")
+	b.fails["b"] = failure{reason: ReasonMethod, text: "x", at: time.Now(), refused: true}
+	st, _ := b.Status(context.Background(), p, "vpnik9999")
+	if !st.Terminal || st.Reason != ReasonMethod || st.Hint != reasonTexts[ReasonMethod][1] {
+		t.Errorf("another method: %+v", st)
+	}
+}

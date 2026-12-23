@@ -373,6 +373,15 @@ func TestClassify(t *testing.T) {
 		{"establishing CHILD_SA 'x' failed", []string{"parsed IKE_AUTH response 1 [ IDr CERT AUTH EAP/REQ/MSCHAPV2 ]", "authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonWithheld},
 		// The password came too late: that is not a refused login.
 		{"establishing CHILD_SA 'x' failed", []string{"authentication of 'gw' with RSA signature successful", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonFailed},
+		// Lines of charon 6.0.4 (test/ikspike, TestInteractive).
+		{"x", []string{"parsed IKE_AUTH response 2 [ EAP/REQ/MSCHAPV2 ]", "server requested EAP_MSCHAPV2 authentication (id 0x93)", "requesting EAP_GTC authentication, sending EAP_NAK",
+			"parsed IKE_AUTH response 3 [ EAP/FAIL ]", "received EAP_FAILURE, EAP authentication failed"}, ReasonMethod},
+		{"x", []string{"parsed IKE_AUTH response 2 [ EAP/REQ/GTC ]", "server requested EAP_GTC authentication (id 0x5C)", "generating IKE_AUTH request 3 [ EAP/RES/GTC ]",
+			"parsed IKE_AUTH response 3 [ EAP/FAIL ]", "received EAP_FAILURE, EAP authentication failed"}, ReasonAuthFailure},
+		{"x", []string{"parsed IKE_AUTH response 1 [ IDr CERT AUTH EAP/REQ/GTC ]", "server requested EAP_GTC authentication (id 0x5C)", "no EAP key found for 'bob' - 'gw'", "EAP_GTC method failed"}, ReasonWithheld},
+		// A gateway that asks twice (made up from the client's source: strongSwan's own responder never does).
+		{"x", []string{"parsed IKE_AUTH response 2 [ EAP/REQ/GTC ]", "server requested EAP_GTC authentication (id 0x5C)", "generating IKE_AUTH request 3 [ EAP/RES/GTC ]",
+			"parsed IKE_AUTH response 3 [ EAP/REQ/GTC ]", "no EAP key found for 'bob' - 'gw'", "EAP_GTC method failed"}, ReasonSecond},
 	} {
 		r, text := classify(tc.err, tc.lines)
 		if r != tc.want || text == "" {

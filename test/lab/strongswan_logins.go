@@ -32,7 +32,7 @@ const (
 // ESPProposals (in libreswan's own notation).
 type IKEVariant struct {
 	Name string
-	// Auth is the client's login: "psk", "eap-mschapv2", "eap-tls" or, for
+	// Auth is the client's login: "psk", "eap-mschapv2", "eap-gtc", "eap-tls" or, for
 	// libreswan, "pubkey".
 	Auth string
 	// RSA: RSA keys in the certificates instead of ECDSA (libreswan).
@@ -154,7 +154,7 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 			if err := c.call("load-cert", "type", "X509", "flag", "CA", "data", string(p.CACert)); err != nil {
 				return nil, err
 			}
-		case "eap-mschapv2":
+		case "eap-mschapv2", "eap-gtc":
 		default:
 			return nil, fmt.Errorf("variant %s: auth %q", v.Name, v.Auth)
 		}
@@ -205,6 +205,16 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 		out[v.Name] = l
 	}
 	return out, nil
+}
+
+// SetIKESecret changes the password a variant's gateway takes; "" takes it
+// away: a one-time code that was used.
+func (s *Server) SetIKESecret(l *IKELogin, secret string) error {
+	id := s.Name + "-" + l.Name
+	if err := s.Responder.call("unload-shared", "id", id); err != nil || secret == "" {
+		return err
+	}
+	return s.Responder.call("load-shared", "id", id, "type", "EAP", "data", secret, "owners", []string{l.User, l.ServerID})
 }
 
 // RelayIKE6 is RelayIKE over IPv6: UDP 500 and 4500 of the host's ::1,

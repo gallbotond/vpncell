@@ -9,7 +9,7 @@ import (
 
 // DESIGN.md §4.6.3: vpncell's strongswan.conf loads exactly these plugins,
 // and the lab's charons (test/lab) load the same list.
-const wantPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
+const wantPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls eap-gtc"
 
 // Never loaded: each can change host state (DNS, firewall marks, routes,
 // virtual IPs) or fetch from the network.

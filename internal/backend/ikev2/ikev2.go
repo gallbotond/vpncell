@@ -8,6 +8,7 @@ package ikev2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -38,6 +39,8 @@ const (
 	ReasonBadAnswer   = "bad-answer"
 	ReasonWithheld    = "password-withheld"
 	ReasonConflict    = "identity-conflict"
+	ReasonMethod      = "eap-method"
+	ReasonSecond      = "second-prompt"
 	ReasonCharon      = "charon"
 	ReasonHook        = "hook"
 	ReasonFailed      = "failed"
@@ -55,6 +58,8 @@ var reasonTexts = map[string][2]string{
 	ReasonBadAnswer:   {"the gateway answers, but its answer breaks the IKEv2 rules and is refused", "a libreswan gateway before 5.5 does this when it pushes an IPv6 DNS server: take that out of its modecfgdns. Otherwise see the log. vpncell keeps trying"},
 	ReasonWithheld:    {"the gateway wants the password at once, so vpncell cannot check its certificate first and did not send it", "vpncell needs a gateway that sends an EAP identity request (strongSwan: eap_id = %any in the remote section), or another login"},
 	ReasonConflict:    {"another profile that is up uses the same identity", "bring that profile down, or give the two profiles different identities"},
+	ReasonMethod:      {"the gateway wants another EAP method", "set auth in the profile to the method the gateway wants, if vpncell has it (eap-mschapv2, eap-gtc, eap-tls); the password was not sent"},
+	ReasonSecond:      {"the gateway asked for a second password or code in the same login", "strongSwan can answer only once. If the gateway takes the password and the code together, type them in one line; vpncell does not retry this"},
 	ReasonCharon:      {"vpncell's charon is not running", "see journalctl -u " + brand.CharonUnit + "; vpncell starts it again"},
 	ReasonHook:        {"the gateway's configuration could not be applied", "see journalctl -u " + brand.CharonUnit + " (ik-hook); vpncell keeps trying"},
 	ReasonFailed:      {"the connection could not be established", "see the log; vpncell keeps trying"},
@@ -65,6 +70,7 @@ var authHints = map[string]string{
 	profile.IKEAuthPubkey:      "check that the client certificate is valid and from a CA the gateway trusts, and that remote_id and local_id are the identities the gateway uses; vpncell keeps trying",
 	profile.IKEAuthPSK:         "check the pre-shared key, and that remote_id and local_id are the identities the gateway uses; vpncell keeps trying",
 	profile.IKEAuthEAPMSCHAPv2: "check that eap_identity, local_id and remote_id are the identities the gateway uses (the password was not sent yet); vpncell keeps trying",
+	profile.IKEAuthEAPGTC:      "check that eap_identity, local_id and remote_id are the identities the gateway uses (the password was not sent yet); vpncell keeps trying",
 	profile.IKEAuthEAPTLS:      "check that the client certificate is valid, from a CA the gateway trusts and issued for local_id, and that remote_id is the identity the gateway uses; vpncell keeps trying",
 }
 
@@ -76,8 +82,9 @@ type failure struct {
 	reason string
 	text   string
 	at     time.Time
-	// refused: the gateway refused the password. Not retried until the next
-	// `vpncell up`, as for OpenConnect.
+	// refused: the gateway refused the password, or its login needs
+	// something vpncell cannot do. Not retried until the next `vpncell up`, as
+	// for OpenConnect.
 	refused bool
 }
 
@@ -86,6 +93,11 @@ type Backend struct {
 	Log *slog.Logger
 	// Hook is the path of vpncelld (charon runs it as the updown script).
 	Hook string
+	// Typed returns the password or code a user typed for a profile with login
+	// = "interactive" (the daemon holds it, in memory), Sent tells the daemon
+	// that it went to the gateway.
+	Typed func(profile string) (string, bool)
+	Sent  func(profile string)
 
 	// mu serializes starting and stopping charon with the set of profiles
 	// that use it.
@@ -189,11 +201,42 @@ func (b *Backend) claimAndStart(ctx context.Context, p *profile.Profile, creds *
 	return "", nil
 }
 
-// Up implements backend.Backend (DESIGN.md §4.6.6): start charon if
+// ErrNoLogin: nobody typed a password for an interactive profile.
+var ErrNoLogin = errors.New("the profile needs a login")
+
+// CheckLogin reports what would stop a login of the profile whatever the user
+// types, so that nobody types a one-time code for nothing.
+func (b *Backend) CheckLogin(ctx context.Context, p *profile.Profile) error {
+	if err := CheckPreconditions(ctx); err != nil {
+		return err
+	}
+	if _, err := ReadCredentials(p); err != nil {
+		return err
+	}
+	if pkgs := MissingPlugins(p.IKEv2.Auth); len(pkgs) > 0 {
+		return ErrMissingPlugins(p.IKEv2.Auth, pkgs)
+	}
+	return nil
+}
+
+// Up implements backend.Backend. An error without a reason of its own
+// becomes the reason in status, too.
+func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) error {
+	b.clearFailure(p.Name)
+	err := b.up(ctx, p, ifname)
+	if err != nil {
+		if _, ok := b.lastFailure(p.Name); !ok {
+			b.setFailure(p.Name, ReasonFailed, cleanLine(err.Error()))
+		}
+	}
+	return err
+}
+
+// up is Up (DESIGN.md §4.6.6): start charon if
 // needed, delete stale XFRM entries with the profile's if_id, create and
 // move the XFRM interface, load the credentials and the connection,
 // initiate, wait (bounded) for the hook to configure the interface.
-func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) error {
+func (b *Backend) up(ctx context.Context, p *profile.Profile, ifname string) error {
 	if err := CheckPreconditions(ctx); err != nil {
 		return err
 	}
@@ -208,7 +251,14 @@ func (b *Backend) Up(ctx context.Context, p *profile.Profile, ifname string) err
 	if pkgs := MissingPlugins(p.IKEv2.Auth); len(pkgs) > 0 {
 		return ErrMissingPlugins(p.IKEv2.Auth, pkgs)
 	}
-	b.clearFailure(p.Name)
+	if p.IKEv2.Interactive() {
+		if b.Typed != nil {
+			creds.Password, _ = b.Typed(p.Name)
+		}
+		if creds.Password == "" {
+			return ErrNoLogin
+		}
+	}
 	if reason, err := b.claimAndStart(ctx, p, creds); err != nil {
 		b.setFailure(p.Name, reason, err.Error())
 		return err
@@ -342,12 +392,13 @@ func (b *Backend) othersUp(ctx context.Context, name string) bool {
 // initiate runs vici's initiate and keeps charon's log lines for a failure
 // reason. For a password login it follows them to load the password at the
 // moment the gateway has proved itself (gatewayProved), and unloads it as
-// soon as the attempt is over.
+// soon as charon has used it (secretSent), at the latest when the attempt is
+// over.
 func (b *Backend) initiate(ctx context.Context, sess *vici.Session, p *profile.Profile, creds *Credentials) error {
 	name := p.Name
 	conn := ConnName(name)
 	onLine := func(string) {}
-	proved := false
+	proved, sent := false, false
 	if creds.Password != "" {
 		leave, err := b.enterLogin(ctx, name, owners(p))
 		if err != nil {
@@ -370,6 +421,13 @@ func (b *Backend) initiate(ctx context.Context, sess *vici.Session, p *profile.P
 			unloadSecret(uctx, s2, name)
 		}()
 		onLine = func(l string) {
+			if proved && !sent && secretSent(l) {
+				sent = true
+				unloadSecret(ictx, s2, name)
+				if b.Sent != nil {
+					b.Sent(name)
+				}
+			}
 			if proved || !gatewayProved(l, p.IKEv2.RemoteIdentity()) {
 				return
 			}
@@ -399,7 +457,7 @@ func (b *Backend) initiate(ctx context.Context, sess *vici.Session, p *profile.P
 	}
 	reason, text := classify(ierr.Error(), lines)
 	b.setFailure(name, reason, text)
-	if proved && reason == ReasonAuthFailure {
+	if reason == ReasonMethod || reason == ReasonSecond || proved && reason == ReasonAuthFailure {
 		b.failMu.Lock()
 		f := b.fails[name]
 		f.refused = true
@@ -449,21 +507,34 @@ var failureLines = []struct{ sub, reason string }{
 // initiate: charon's error and its log lines (DESIGN.md §4.6.6).
 func classify(errText string, lines []string) (reason, text string) {
 	reason, line := ReasonFailed, failureLine(lines)
-	eapOnly, noPassword, atOnce := false, false, false
+	eapOnly, noPassword, atOnce, sent := false, false, false, false
+	wants, nak := "", false // the EAP method the gateway asked for last; charon refused it
 	for _, l := range lines {
 		// Certificate and challenge in one message (no EAP identity
 		// request): charon needs the password right after it checked the
 		// certificate, before vpncell can load it.
 		if strings.HasPrefix(l, "parsed IKE_AUTH response ") {
 			f := strings.Fields(l)
-			atOnce = atOnce || slices.Contains(f, "AUTH") && slices.Contains(f, "EAP/REQ/MSCHAPV2")
+			atOnce = atOnce || slices.Contains(f, "AUTH") && (slices.Contains(f, "EAP/REQ/MSCHAPV2") || slices.Contains(f, "EAP/REQ/GTC"))
 		}
+		sent = sent || secretSent(l)
+		if rest, ok := strings.CutPrefix(l, "server requested "); ok {
+			wants, _, _ = strings.Cut(rest, " ")
+			nak = false
+		}
+		nak = nak || strings.HasPrefix(l, "requesting EAP_") && strings.HasSuffix(l, " authentication, sending EAP_NAK")
 		// The gateway sent no certificate, so charon got no password.
 		eapOnly = eapOnly || strings.HasPrefix(l, "allow mutual EAP-only")
 		noPassword = noPassword || strings.HasPrefix(l, "no EAP key found")
 	}
 	if eapOnly && noPassword {
 		return ReasonServerCert, reasonTexts[ReasonServerCert][0] + " (it asked for the password without showing its certificate; vpncell did not send it)"
+	}
+	if noPassword && sent {
+		return ReasonSecond, reasonTexts[ReasonSecond][0]
+	}
+	if nak && !sent {
+		return ReasonMethod, reasonTexts[ReasonMethod][0] + " (" + cleanLine(methodName(wants)) + ")"
 	}
 	if noPassword && atOnce {
 		return ReasonWithheld, reasonTexts[ReasonWithheld][0]
@@ -495,6 +566,10 @@ func classify(errText string, lines []string) (reason, text string) {
 	}
 	return reason, t
 }
+
+// methodName turns charon's name of an EAP method into the profile's
+// ("EAP_GTC" -> "eap-gtc").
+func methodName(s string) string { return strings.ReplaceAll(strings.ToLower(s), "_", "-") }
 
 // cleanLine keeps printable characters and at most 300 bytes: charon's
 // lines carry identities and addresses from the network.
@@ -628,7 +703,7 @@ func (b *Backend) Adopt(ctx context.Context, p *profile.Profile, ifname string) 
 		return false, nil
 	}
 	defer sess.Close()
-	if p.IKEv2.Auth == profile.IKEAuthEAPMSCHAPv2 {
+	if profile.IKEPasswordAuth(p.IKEv2.Auth) {
 		// A daemon that died during a login left the password in charon.
 		// It belongs there only while initiate watches the gateway.
 		unloadSecret(ctx, sess, p.Name)
@@ -710,14 +785,20 @@ func (b *Backend) Status(ctx context.Context, p *profile.Profile, ifname string)
 		setReason(f.reason, f.text)
 		st.ReasonAt = f.at
 		if f.refused {
-			st.Hint = refusedHint
+			if f.reason == ReasonAuthFailure {
+				st.Hint = refusedHint
+			}
 			st.State, st.Present, st.Terminal = "failed: "+f.text, true, true
 			return st, nil
 		}
 	}
 	st.State = backend.StateConnecting
 	if !CharonActive(ctx) {
-		setReason(ReasonCharon, "")
+		// After a failed typed login charon may well be stopped: nothing
+		// runs until the next login, and why it failed is the news.
+		if st.Reason == "" || !p.IKEv2.Interactive() {
+			setReason(ReasonCharon, "")
+		}
 		return st, nil
 	}
 	sess, err := viciSession()

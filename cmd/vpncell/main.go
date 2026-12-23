@@ -566,13 +566,16 @@ func cmdImport(args []string) error {
 	tlsAuth := fs.Bool("tls-auth", false, "OpenVPN: use the config's tls-crypt key as tls-auth with key-direction 1 (only for servers that use tls-auth; README \"OpenVPN profiles\")")
 	fromNM := fs.Bool("from-nm", false, "import from a NetworkManager connection: --from-nm <connection> <name>; without arguments, list them")
 	ikev2 := fs.String("ikev2", "", "IKEv2: import this vpncell IKEv2 file (README \"IKEv2 profiles\")")
-	oc := addOCFlags(fs)
+	oc, ss := addOCFlags(fs), addSSFlags(fs)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
 	if *fromNM && len(pos) == 0 {
 		return listNM()
+	}
+	if ss.used() && !*fromNM {
+		return fmt.Errorf("--ca, --auth and --psk-file are for import --from-nm with an IKEv2 connection; an IKEv2 import file (--ikev2) says this itself")
 	}
 	if *ikev2 != "" {
 		if len(pos) != 1 || oc.url != "" || oc.used() || *fromNM || *authFile != "" || *tlsAuth {
@@ -597,7 +600,7 @@ func cmdImport(args []string) error {
 	case oc.url != "":
 		req, err = oc.build(pos[0])
 	case *fromNM:
-		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth, oc)
+		req, err = buildImportNM(pos[1], pos[0], *authFile, *tlsAuth, oc, ss)
 	default:
 		req, err = buildImport(pos[0], pos[1], *authFile, *tlsAuth)
 	}

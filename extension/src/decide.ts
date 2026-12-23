@@ -25,10 +25,11 @@ export interface ProfileView {
   login?: LoginView;
 }
 
-// OpenConnect interactive/sso profiles in state "login-needed" (DESIGN.md
-// §4.5.5, §11, OC7): the command that logs in, from `status` login_command,
+// Profiles whose login a user runs, in state "login-needed": OpenConnect
+// interactive/sso (DESIGN.md §4.5.5, §11, OC7) and typed IKEv2 logins (§4.6.7): the command that logs in, from `status` login_command,
 // and why, from the profile_changed event's reason (no-login,
-// cookie-rejected, expired; `status` does not carry it).
+// cookie-rejected, expired, login-refused, login-failed, login-used; `status`
+// does not carry it).
 export const LOGIN_NEEDED = "login-needed";
 
 export interface LoginView {
@@ -68,6 +69,12 @@ export function loginWhy(reason: string | undefined): string {
       return "The login has expired.";
     case "cookie-rejected":
       return "The gateway ended the login.";
+    case "login-refused":
+      return "The gateway refused the login.";
+    case "login-failed":
+      return "The login did not work; the status of the profile says why.";
+    case "login-used":
+      return "The tunnel ended, and the login was good for one connection only.";
     default:
       return "A login is needed before this profile can connect.";
   }

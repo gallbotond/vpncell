@@ -32,6 +32,12 @@ type heldLogin struct {
 	uid        uint32
 	user       string // the local user name, looked up once at login
 	at         time.Time
+	// IKEv2 (iklogin.go): the typed password or code instead of a cookie;
+	// reuse: it may be used for more than one login; spent: it was used and
+	// is gone.
+	secret Secret
+	reuse  bool
+	spent  bool
 }
 
 // loginLimiter: a user can send a few login requests a minute; each is a
@@ -90,9 +96,10 @@ func (s *loginStore) forget(name string) bool {
 	return ok
 }
 
-// needsLogin: an OpenConnect profile whose login a user runs.
+// needsLogin: an OpenConnect profile whose login a user runs, or an IKEv2
+// profile whose password a user types.
 func needsLogin(p *profile.Profile) bool {
-	return p != nil && p.Backend == profile.BackendOpenConnect &&
+	return needsIKELogin(p) || p != nil && p.Backend == profile.BackendOpenConnect &&
 		(p.OpenConnect.Login == profile.LoginInteractive || p.OpenConnect.Login == profile.LoginSSO)
 }
 
@@ -144,6 +151,9 @@ func (d *Daemon) adjustLoginStatus(p *profile.Profile, st *backend.Status) strin
 	if !needsLogin(p) {
 		return ""
 	}
+	if needsIKELogin(p) {
+		return d.adjustIKELogin(p, st)
+	}
 	held := d.logins.get(p.Name) != nil
 	if held && !st.LoginExpires.IsZero() && time.Now().After(st.LoginExpires) {
 		// Only the cookie goes: a unit that still runs keeps its own copy
@@ -175,9 +185,16 @@ func (d *Daemon) adjustLoginStatus(p *profile.Profile, st *backend.Status) strin
 
 // loginInUse: a held cookie or a running unit (§4.5.8: a login in use is
 // never replaced).
-func (d *Daemon) loginInUse(p *profile.Profile) bool {
-	if d.logins.get(p.Name) != nil {
+func (d *Daemon) loginInUse(p *profile.Profile, rt *rtProfile) bool {
+	if d.logins.usable(p.Name) {
 		return true
+	}
+	if needsIKELogin(p) {
+		// charon has an IKE_SA of the profile.
+		ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
+		defer cancel()
+		st, _ := d.backends[p.Backend].Status(ctx, p, rt.ifname)
+		return st.Present && !st.Terminal
 	}
 	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
 	defer cancel()
@@ -203,7 +220,11 @@ func (d *Daemon) handleLogin(c *caller, req *control.Request) (*control.Response
 		return nil, err
 	}
 	if !needsLogin(p) {
-		return nil, control.Errorf(control.ErrBadRequest, "profile %q does not use a login you run (its login is %q)", p.Name, p.OpenConnect.Login)
+		how := p.OpenConnect.Login
+		if p.Backend == profile.BackendIKEv2 {
+			how = p.IKEv2.Auth
+		}
+		return nil, control.Errorf(control.ErrBadRequest, "profile %q does not use a login you run (its login is %q)", p.Name, how)
 	}
 	// The login must take the host's network path, like the tunnel.
 	// (callerNetwork reads the caller's namespace the way `current` does:
@@ -216,12 +237,15 @@ func (d *Daemon) handleLogin(c *caller, req *control.Request) (*control.Response
 	if rt.removed {
 		return nil, control.Errorf(control.ErrNotFound, "no profile %q (or you may not use it)", p.Name)
 	}
-	if d.loginInUse(p) {
+	if d.loginInUse(p, rt) {
 		who := ""
 		if l := d.logins.get(p.Name); l != nil {
 			who = " (by " + l.user + ")"
 		}
-		return nil, control.Errorf(control.ErrAlreadyUp, "profile %q already has a login in use%s; it is never replaced: run %s down %s first", p.Name, who, brand.Name, p.Name)
+		return nil, errDownFirst(p.Name, who)
+	}
+	if needsIKELogin(p) {
+		return d.ikeLogin(c, p, rt, req.Login)
 	}
 	o := &p.OpenConnect
 	if req.Login == nil || req.Login.Cookie == "" {

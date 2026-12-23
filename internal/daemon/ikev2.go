@@ -15,10 +15,6 @@ import (
 	"github.com/gallbotond/vpncell/internal/profile"
 )
 
-func (d *Daemon) registerIKEv2() {
-	d.backends[profile.BackendIKEv2] = ikev2.New(d.log, hookBinary())
-}
-
 // importIKEv2 checks an IKEv2 import (DESIGN.md §10.2) and writes the files
 // its login uses (CA, certificate and key, PSK, password) into stage; the
 // profile refers to them under dir.
@@ -52,6 +48,12 @@ func (d *Daemon) importIKEv2(req *control.ImportRequest, stage, dir string) (imp
 	}
 	if cfg.EAPIdentity != "" {
 		fmt.Fprintf(&b, "eap_identity = %s\n", tomlString(cfg.EAPIdentity))
+	}
+	if cfg.Login == profile.LoginInteractive {
+		fmt.Fprintf(&b, "login     = %s\n", tomlString(cfg.Login))
+	}
+	if cfg.ReusePassword {
+		b.WriteString("reuse_password = true\n")
 	}
 	for _, f := range files {
 		if f.data != "" {

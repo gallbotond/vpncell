@@ -39,7 +39,11 @@ const CharonBin = "/usr/sbin/charon-systemd"
 // calls resolvconf, which is resolvectl on Ubuntu 26.04, i.e. the host's
 // systemd-resolved over D-Bus, even from a lab namespace), no bypass-lan,
 // connmark, farp, dhcp. The responder's pools come over vici, so no attr.
-const CharonPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
+const CharonPlugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls eap-gtc"
+
+// serverPlugins is what the responder's side of EAP-GTC needs besides: it
+// checks the password against the shared EAP secrets (the default is PAM).
+const serverPlugins = " xauth-generic"
 
 // IKE side of a strongSwan lab server: the responder's namespace and a
 // second lab namespace, the "host side", where a client's charon runs (the
@@ -110,9 +114,12 @@ charon {
     updown {
       dns_handler = yes
     }
+    eap-gtc {
+      backend = generic
+    }
   }
 }
-`, c.Name, c.LogPath(), CharonPlugins, port, portNATT, c.Socket())
+`, c.Name, c.LogPath(), CharonPlugins+serverPlugins, port, portNATT, c.Socket())
 }
 
 // StartCharon starts charon-systemd in the namespace ns (full name) with

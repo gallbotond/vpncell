@@ -1,0 +1,5 @@
+vpn.data has settings vpncell does not know how to import: split-dns, usercert-uri;
+server-port 1500: vpncell uses the IKE ports 500 and 4500 only;
+the private key is on a smart card, which is not supported;
+local-ts without a virtual IP connects a network behind this computer to the gateway;
+vpncell needs a virtual IP

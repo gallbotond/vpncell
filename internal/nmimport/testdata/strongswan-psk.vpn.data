@@ -1,0 +1,1 @@
+vpn.data:                               address = vpn.example.com, local-ts = 0.0.0.0/0, method = psk, password-flags = 0, user = alice@example.com, virtual = yes

@@ -1,0 +1,1 @@
+vpn.data:                               address = vpn.example.com, cert-source = smartcard, local-ts = 192.168.1.0/24, method = cert, server-port = 1500, split-dns = corp.example.com, usercert-uri = pkcs11:token=x, virtual = no

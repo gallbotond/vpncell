@@ -1,0 +1,1 @@
+vpn.data:                               address = vpn.example.com, cert-source = file, certificate = /home/user/.cert/nm-strongswan/example-ca.pem, method = eap-tls, remote-identity = %any, usercert = /home/user/.cert/nm-strongswan/example-cert.pem, userkey = /home/user/.cert/nm-strongswan/example-key.pem, virtual = yes

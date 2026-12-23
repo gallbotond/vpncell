@@ -1,5 +1,5 @@
-// Package nmimport turns a NetworkManager VPN connection (OpenVPN, OpenConnect
-// or WireGuard) into the config text a file import would read (issue #18), so
+// Package nmimport turns a NetworkManager VPN connection (OpenVPN, OpenConnect,
+// strongSwan or WireGuard) into the config text a file import would read (issue #18), so
 // that `import --from-nm` goes through the same allowlist and report as an
 // equivalent .ovpn or wg-quick file. It only reads from NetworkManager.
 //
@@ -36,13 +36,13 @@ type Settings map[string]map[string]dbus.Variant
 type Connection struct {
 	ID   string
 	UUID string
-	Kind string // "openvpn", "wireguard", or "vpn: <service>" for other VPN types
+	Kind string // "openvpn", "openconnect", "ikev2", "wireguard", or "vpn: <service>" for other VPN types
 	Path dbus.ObjectPath
 }
 
 // Importable reports whether vpncell can import the connection.
 func (c Connection) Importable() bool {
-	return c.Kind == "openvpn" || c.Kind == "wireguard" || c.Kind == "openconnect"
+	return c.Kind == "openvpn" || c.Kind == "wireguard" || c.Kind == "openconnect" || c.Kind == "ikev2"
 }
 
 func str(v dbus.Variant) string { s, _ := v.Value().(string); return s }
@@ -58,6 +58,8 @@ func kindOf(s Settings) string {
 			return "openvpn"
 		case openconnectSvc:
 			return "openconnect"
+		case strongswanSvc:
+			return "ikev2"
 		}
 		return "vpn: " + svc
 	}
@@ -112,14 +114,14 @@ func Find(cs []Connection, name string) (Connection, error) {
 	case len(found) > 1:
 		return Connection{}, fmt.Errorf("%d NetworkManager connections are called %q; give the UUID instead", len(found), name)
 	case !found[0].Importable():
-		return Connection{}, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect and WireGuard only", name, found[0].Kind)
+		return Connection{}, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect, IKEv2 (strongSwan) and WireGuard only", name, found[0].Kind)
 	}
 	return found[0], nil
 }
 
 // Result is what a file import would read.
 type Result struct {
-	Kind    string // "openvpn", "openconnect" or "wireguard"
+	Kind    string // "openvpn", "openconnect", "ikev2" or "wireguard"
 	Config  string
 	Files   map[string]string // OpenVPN: name in Config -> path to read
 	Auth    string            // "user\npassword\n" read from NetworkManager, if any
@@ -135,6 +137,9 @@ type Result struct {
 	Owners []string
 	// OpenConnect: the mapped connection (Config is empty).
 	OpenConnect *OpenConnect
+	// StrongSwan: the mapped IKEv2 connection (Config is empty: the caller
+	// renders it once it knows the options).
+	StrongSwan *StrongSwan
 }
 
 // Owners returns the users in a connection's permissions ("user:NAME:" or
@@ -221,6 +226,17 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 			proto = "anyconnect"
 		}
 		return &Result{Kind: "openconnect", OpenConnect: oc, Owners: owners, Summary: fmt.Sprintf("OpenConnect, %s, %s login", safeText(proto), oc.Login)}, nil
+	case "ikev2":
+		data, _ := s["vpn"]["data"].Value().(map[string]string)
+		ss, err := StrongSwanFromNM(data)
+		if err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
+		}
+		owners, err := Owners(s)
+		if err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", c.ID, err)
+		}
+		return &Result{Kind: "ikev2", StrongSwan: ss, Owners: owners, Summary: "IKEv2 (strongSwan), method " + safeText(data["method"])}, nil
 	case "wireguard":
 		wg, err := wireGuardFromSettings(s)
 		if err != nil {
@@ -253,7 +269,7 @@ func Read(ctx context.Context, conn *dbus.Conn, c Connection) (*Result, error) {
 		}
 		return &Result{Kind: "wireguard", Config: text, Summary: fmt.Sprintf("WireGuard, %d peer(s)", len(wg.Peers))}, nil
 	}
-	return nil, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect and WireGuard only", c.ID, c.Kind)
+	return nil, fmt.Errorf("NetworkManager connection %q is %s; vpncell imports OpenVPN, OpenConnect, IKEv2 (strongSwan) and WireGuard only", c.ID, c.Kind)
 }
 
 // OVPN is a generated OpenVPN config.
