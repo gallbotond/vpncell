@@ -1018,6 +1018,7 @@ passed before each run. Tests run against the installed package
 | #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | merged |
 | #137 session and profile bookkeeping: `--replace` with a broken old file, spoofed `current`, reuse of a removed name, address watcher start-up; package 0.9.69 | `fix/session-bookkeeping` | [#166](https://github.com/gallbotond/vpncell/pull/166) | merged |
 | false leak alarm in `TestVMIKEv2` (test only) | `fix/ikev2-vm-leak-false-alarm` | [#168](https://github.com/gallbotond/vpncell/pull/168) | merged |
+| `test/ikspike` added to the shared resources in AGENTS.md; reason corrected below (docs only) | `chore/ikspike-shared-resource` | [#170](https://github.com/gallbotond/vpncell/pull/170) | merged |
 
 ### #145 (package 0.9.46)
 
@@ -1197,9 +1198,13 @@ at the same time; those failures are not counted), and `TestVMIKEv2` and
 `TestVMIKEv2Overlap` pass. A real clear-text packet sent after the link is
 deleted still fails the test.
 
-Lab runs share the host too: `make itest` deletes every `vclab-*` namespace
-in its setup, and `Lab.Close` deletes every `vclab*` link on the host, so
-`test/ikspike` and `make itest` must not run at the same time.
+Lab runs share the host too. `make itest` and `test/labcmd` delete every
+`vclab-*` namespace and `vclab*` link when they start, also those of
+another run. `test/ikspike` has its own `vcspike-*` namespaces, which a
+second spike run deletes. It must not run during `make itest` either: two
+of its tests compare the host state (`lab.HostState`: links, XFRM tables,
+IKE ports) before and after, and `make itest` changes it. This comes from
+reading the code; the overlap was not tried.
 
 ## Issue run (2026-11-28)
 
