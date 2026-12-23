@@ -424,6 +424,7 @@ var failureLines = []struct{ sub, reason string }{
 	{"no_proposal_chosen notify", ReasonProposal},
 	{"no proposal chosen", ReasonProposal},
 	{"ts_unacceptable notify", ReasonSelectors},
+	{"no acceptable traffic selectors", ReasonSelectors}, // the gateway answered with others
 	{"internal_address_failure notify", ReasonNoAddress},
 	{"eap-ms-chapv2 failed", ReasonAuthFailure},
 	{"mac mismatched", ReasonAuthFailure},

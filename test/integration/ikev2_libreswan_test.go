@@ -221,7 +221,7 @@ func TestIKEv2LibreswanRobust(t *testing.T) {
 	t.Run("gateway restarted", func(t *testing.T) {
 		l := start(t)
 		s.Pluto.Stop()
-		if err := s.Pluto.Restart(); err != nil {
+		if err := s.Pluto.Start(); err != nil {
 			t.Fatal(err)
 		}
 		back(t, l, 60*time.Second, "the gateway's restart")
@@ -232,7 +232,7 @@ func TestIKEv2LibreswanRobust(t *testing.T) {
 		if err := s.Pluto.Crash(); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Pluto.Restart(); err != nil {
+		if err := s.Pluto.Start(); err != nil {
 			t.Fatal(err)
 		}
 		back(t, l, 130*time.Second, "the gateway's crash")

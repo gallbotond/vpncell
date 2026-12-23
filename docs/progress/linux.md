@@ -5,6 +5,11 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK5 (#96, other IKEv2 gateways): libreswan done (2026-12-23), package
+0.9.71** (see "#96 IK5" in "New backends: IKEv2"). The Windows Server half
+is a checklist that nobody has run: the VM does not exist (#63, open item
+27). Next: IK6 (#97) and OC9 (#90).
+
 **IK4 (#95, IKEv2 robustness and the real internet path) done (2026-12-22),
 package 0.9.68** (see "#95 IK4" in "New backends: IKEv2"). IKEv2 profiles
 survive network changes, resumes, dead gateways, NATs that lose their
@@ -809,6 +814,7 @@ passed before each run. Tests run against the installed package
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
 | #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
 | #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | [#167](https://github.com/gallbotond/vpncell/pull/167) | merged |
+| #96 IK5: libreswan 5.2 as a second gateway in the lab; reason `bad-answer`; checklist for Windows Server; package 0.9.71 | `feat/ik5-ikev2-interop` | PRLINK | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -935,6 +941,29 @@ passed before each run. Tests run against the installed package
   tests were run again, all pass.
 - Not tested: gateways other than strongSwan (IK5), the real internet path
   (IK4).
+
+### #96 IK5 (package 0.9.71)
+
+- **libreswan 5.2 works with vpncell's connection as it is:** PSK, RSA and
+  ECDSA certificates, IPv6 inside and outside, split routes, rekeys from
+  both sides, restarts and crashes of the gateway, without MOBIKE.
+- **Product changes:** two reasons in `status`. `no-selectors` also when
+  the gateway answers with networks nobody asked for (libreswan does that
+  instead of refusing; it was `failed`). New: `bad-answer`. libreswan
+  before 5.5 sends an IPv6 DNS server malformed, and charon refuses the
+  whole answer; status said "the gateway did not answer". vpncell cannot
+  repair it (DESIGN.md 4.6.11, README "Gateways").
+- A NAT that loses its mapping interrupts a libreswan tunnel for about 80 s
+  (until DPD), a strongSwan one for seconds.
+- Not testable with 5.2: EAP (its responder is broken), MOBIKE (the kernel
+  lacks `CONFIG_XFRM_MIGRATE`).
+- **Lab:** `AddLibreswan` (`test/lab/libreswan.go`), pluto in a lab
+  namespace with its own mount namespace; `lab-setup.sh` installs
+  `libnss3-tools`. The checks of `TestIKEv2Logins` are now
+  `checkIKLogin`, used for both gateways.
+- **Windows Server:** `test/lab/win-ikev2.md`, written from the
+  documentation, not run (open item 27).
+- **Results:** RESULTS
 
 ### #95 IK4 (package 0.9.68)
 
@@ -1732,6 +1761,11 @@ have the ping fix; new ones do.
     that answers in the gateway's place gets an MSCHAPv2 response to attack
     offline. Other strongSwan clients have that weakness. Your decision;
     not built.
+27. **Windows Server for IKEv2 (IK5, #63).** Nobody has tested vpncell
+    against RRAS. It needs the VM `win-ikev2` on the homelab (Windows Server
+    2025 evaluation), which you create, or allow an agent to create. Then
+    run `test/lab/win-ikev2.md`. Test W3 there also shows whether item 26
+    matters for Windows.
 
 ## Final report
 

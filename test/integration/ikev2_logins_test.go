@@ -223,7 +223,7 @@ func checkIKLogin(t *testing.T, s *lab.Server, l *lab.IKELogin, p string, tc ikL
 	if ok := r6.code == 0 && strings.Contains(r6.stdout, "lab-server "+s.Name) && strings.Contains(r6.stdout, "client "+v6); ok != tc.ipv6 {
 		t.Errorf("IPv6 works: %v, want %v: %v", ok, tc.ipv6, r6)
 	}
-	if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web.lab.test"); r.code != 0 || !strings.HasPrefix(r.stdout, "10.99.0.147") {
+	if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web.lab.test"); r.code != 0 || !strings.HasPrefix(r.stdout, s.SvcIP.String()+" ") {
 		t.Errorf("DNS: %v", r)
 	}
 	// The lab knows svc.lab.test, and not "svc" alone.

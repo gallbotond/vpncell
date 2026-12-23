@@ -1429,11 +1429,21 @@ differs from strongSwan:
   (libreswan #3134, unreleased on 2026-12-23). vpncell cannot repair the
   answer, so it says what happened: the reason `bad-answer` (it was
   `unreachable`, "the gateway did not answer").
+- **A network it does not carry.** If the profile asks for networks that the
+  gateway has none of (`remote_ts`), libreswan does not refuse
+  (`TS_UNACCEPTABLE`), but answers with its own networks. charon refuses
+  those (`no acceptable traffic selectors found`). The reason is
+  `no-selectors` as with strongSwan (it was `failed`).
 - **No EAP.** libreswan knows only EAP-TLS, and 5.2's responder gives up on
   every first EAP message: the shared code wants an AUTH payload there.
 - **No MOBIKE** here: pluto needs a kernel with `CONFIG_XFRM_MIGRATE`, and
   Ubuntu's 7.0 kernel has none. So this gateway also stands for those
   without MOBIKE.
+- **A NAT that loses its mapping** (new client port) costs more than with
+  strongSwan, which follows within seconds: here nothing arrives until DPD
+  gives the tunnel up and the daemon logs in again, 80 s in
+  `TestIKEv2LibreswanRobust`. The same as for a gateway that crashed. A
+  gateway that says goodbye (restart, `--terminate`) is back in 5 s.
 
 Windows Server (RRAS) is a manual check:
 [test/lab/win-ikev2.md](../test/lab/win-ikev2.md). Not done yet: the VM does

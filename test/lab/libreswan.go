@@ -21,6 +21,7 @@ const LibreswanDir = "/opt/vpncell-lab/libreswan-5.2"
 // Pluto is a running pluto, with all its files in Dir.
 type Pluto struct {
 	NS, Dir string
+	conns   []string
 	proc    *proc
 }
 
@@ -41,11 +42,11 @@ func (p *Pluto) Whack(args ...string) (string, error) {
 	return string(out), nil
 }
 
-// start starts pluto and waits until it has loaded conns connections and
-// listens. pluto runs its helpers by their installed paths, which do not
+// Start starts pluto and waits until it has loaded its connections and
+// listens; one that it refuses is an error. pluto runs its helpers by their installed paths, which do not
 // exist on this host: "ip netns exec" gives the process a mount namespace
 // of its own, where the unpacked ones are laid over /usr/libexec.
-func (p *Pluto) start(conns int) error {
+func (p *Pluto) Start() error {
 	// Never outside a lab namespace: pluto would change the host's XFRM
 	// tables and listen on every address.
 	if !strings.HasPrefix(p.NS, NetnsPrefix) {
@@ -76,8 +77,15 @@ func (p *Pluto) start(conns int) error {
 	var log []byte
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		log, _ = os.ReadFile(p.LogPath())
-		if strings.Count(string(log), ": added ") >= conns && strings.Contains(string(log), "loading secrets from") {
+		ready := strings.Contains(string(log), "loading secrets from")
+		for _, c := range p.conns {
+			ready = ready && strings.Contains(string(log), `"`+c+`": added `)
+		}
+		if ready {
 			return nil
+		}
+		if strings.Contains(string(log), "failed to add connection") {
+			break
 		}
 		select {
 		case <-p.proc.done:
@@ -87,7 +95,7 @@ func (p *Pluto) start(conns int) error {
 	}
 	p.Stop()
 	so, _ := os.ReadFile(out.Name())
-	return fmt.Errorf("pluto in %s: not ready with %d connections\n%s%s", p.NS, conns, log[max(0, len(log)-6000):], so)
+	return fmt.Errorf("pluto in %s: not ready with the connections %v\n%s%s", p.NS, p.conns, log[max(0, len(log)-6000):], so)
 }
 
 // Stop stops pluto. A SIGTERM lets it say goodbye to its clients.
@@ -99,7 +107,7 @@ func (p *Pluto) Stop() {
 }
 
 // Crash kills pluto and clears its namespace's SAs and policies, as a
-// gateway that lost its power; Restart starts it again.
+// gateway that lost its power; Start starts it again.
 func (p *Pluto) Crash() error {
 	if p.proc != nil {
 		p.proc.cmd.Process.Kill()
@@ -112,15 +120,6 @@ func (p *Pluto) Crash() error {
 		}
 	}
 	return nil
-}
-
-// Restart starts a stopped or crashed pluto with the same configuration.
-func (p *Pluto) Restart() error {
-	b, err := os.ReadFile(filepath.Join(p.Dir, "ipsec.conf"))
-	if err != nil {
-		return err
-	}
-	return p.start(strings.Count(string(b), "auto=add"))
 }
 
 // AddLibreswan creates a libreswan responder in the lab namespace
@@ -150,11 +149,19 @@ func (l *Lab) AddLibreswan(name string, index int, variants ...IKEVariant) (*Ser
 	dir := filepath.Join(l.Dir, "servers", name)
 	p := &Pluto{NS: NetnsPrefix + name, Dir: dir}
 	nss := "sql:" + filepath.Join(dir, "nss")
+	// Nothing of an earlier server of this name: certutil asks for the
+	// password of an existing database, for ever if nobody answers.
+	if err := os.RemoveAll(dir); err != nil {
+		return nil, nil, err
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "nss"), 0o700); err != nil {
 		return nil, nil, err
 	}
 	run := func(args ...string) error {
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
+			out = out[:min(len(out), 2000)]
 			return fmt.Errorf("%s: %v: %s", strings.Join(args, " "), err, out)
 		}
 		return nil
@@ -186,9 +193,6 @@ config setup
 		if v.Over6 {
 			left = IKEServerAddr6
 		}
-		if v.NoIPv6 {
-			pools = range4
-		}
 		if v.DNS6 {
 			dns += ",fd99::53"
 		}
@@ -196,6 +200,10 @@ config setup
 			if ts = []string{"0.0.0.0/0", "::/0"}; v.NoIPv6 {
 				ts = ts[:1]
 			}
+		}
+		// pluto refuses an IPv6 pool without an IPv6 network behind it.
+		if !strings.Contains(strings.Join(ts, ","), ":") {
+			pools = range4
 		}
 		// No updown script: the lab has the routes, and libreswan's own one
 		// would add more.
@@ -248,6 +256,7 @@ config setup
 			}
 		}
 		logins[v.Name] = in
+		p.conns = append(p.conns, v.Name)
 	}
 	for f, b := range map[string]string{"ipsec.conf": conf, "secrets": secrets} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte(b), 0o600); err != nil {
@@ -256,5 +265,5 @@ config setup
 	}
 	s.Pluto = p
 	s.stop = append(s.stop, p.Stop)
-	return s, logins, p.start(len(variants))
+	return s, logins, p.Start()
 }

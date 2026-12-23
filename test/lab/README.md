@@ -311,7 +311,7 @@ the strongSwan responder. `RelayIKE`, `RelayIKE6`, `StopIKERelay` and
   pluto its own mount namespace, where the unpacked helpers are laid over
   `/usr/libexec`; the host does not see that mount.
 - `Server.Pluto`: `Whack(...)` (libreswan's control tool), `Stop`,
-  `Restart`, and `Crash` (killed, SAs and policies gone, no goodbye).
+  `Start`, and `Crash` (killed, SAs and policies gone, no goodbye).
 
 Tests: `make itest RUN='^TestIKEv2Libreswan' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
 VPNCELL_TEST_VM=0'`.
