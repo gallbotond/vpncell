@@ -5,6 +5,14 @@ Read this first after an interruption. Requirements: `vpncell-build-prompt.md`
 
 ## Current step
 
+**IK6 (#97, typed IKEv2 logins and import from NetworkManager) done
+(2026-12-23), package 0.9.73** (see "#97 IK6" in "New backends: IKEv2").
+`login = "interactive"` for IKEv2 profiles: `vpncell login` asks for the
+password or one-time code; what you type is good for one login, unless the
+profile says `reuse_password = true`. New login `eap-gtc`. `vpncell import
+--from-nm` reads strongSwan connections. Next: OC9 (#90) and the Windows
+Server half of #96.
+
 **IK5 (#96, other IKEv2 gateways): libreswan done (2026-12-23), package
 0.9.71** (see "#96 IK5" in "New backends: IKEv2"). The Windows Server half
 is a checklist that nobody has run: the VM does not exist (#63, open item
@@ -815,6 +823,7 @@ passed before each run. Tests run against the installed package
 | #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
 | #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | [#167](https://github.com/gallbotond/vpncell/pull/167) | merged |
 | #96 IK5: libreswan 5.2 as a second gateway in the lab; reason `bad-answer`; checklist for Windows Server; package 0.9.71 | `feat/ik5-ikev2-interop` | [#169](https://github.com/gallbotond/vpncell/pull/169) | merged |
+| #97 IK6: typed passwords and one-time codes, EAP-GTC, import from NetworkManager strongSwan; package 0.9.73 | `feat/ik6-ikev2-interactive` | [#171](https://github.com/gallbotond/vpncell/pull/171) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -967,6 +976,46 @@ passed before each run. Tests run against the installed package
   6 skip (WSL2 only, package lifecycle), 0 fail; 22 of the cases are the new
   ones against libreswan.
 - #96 stays open for the Windows Server half.
+
+### #97 IK6 (package 0.9.73)
+
+- **Typed logins:** `login = "interactive"` in the import file (default
+  `password-file`), for `eap-mschapv2` and the new `eap-gtc`. `vpncell login`
+  (also `up`, `shell` and `run` in a terminal) asks without echo and sends the
+  secret in the `login` request. `login-needed`, its event, the command and
+  the Firefox popup work as for OpenConnect. The secret is only in the
+  daemon's memory and, for one login message, in charon.
+- **What was typed is good for one login.** vpncell cannot tell a code from
+  a password, so after a drop the profile is `login-needed` and nothing is
+  sent to the gateway. `reuse_password = true` keeps a real password for
+  reconnects until `down`, a daemon restart or a refusal.
+- **EAP-GTC** (also with a password file) sends the password readable to the
+  gateway. The IK3 rule covers it: the secret goes to charon only after the
+  gateway proved its certificate. It is taken out again as soon as charon has
+  written the message with it, so a second question in the same login gets no
+  answer (`second-prompt`).
+- **One question per login:** strongSwan's EAP-GTC client shows no text from
+  the gateway and has no way to ask again (DESIGN.md 4.6.7).
+- **Reasons:** new `eap-method`, `second-prompt`, `login-used`; events
+  `no-login`, `login-refused`, `login-failed`, `login-used`.
+- **Import from NetworkManager:** `internal/nmimport/strongswan.go`, key
+  names from the plugin's source (1.6.4). No secret is read from
+  NetworkManager. What vpncell has no equivalent for is refused or listed.
+- **Tests:** spike `TestInteractive` (10 cases: 20 of 20 logins per method,
+  secret out of charon within 1.3 ms of the 50 ms window; a gateway without a
+  certificate gets nothing). `TestIKEv2InteractiveLogin`,
+  `TestIKEv2InteractiveReuse`, `TestIKEv2InteractiveLifetime` (the gateway
+  limits the login), `TestIKEv2InteractiveSafety`; an `eap-gtc` case
+  in `TestIKEv2Logins`; `TestImportFromNMStrongSwan` with a private D-Bus and a
+  stand-in for NetworkManager, so this host's NetworkManager never has a
+  strongSwan connection; golden, unit and fuzz tests.
+- **Results (2026-12-23):** full suite on 0.9.73 with `free-vm`: 125 pass,
+  6 skip (WSL2 only, package lifecycle), 0 fail; 5 of the tests are new. The
+  whole spike (`make spike-ikev2`) passes. After the build only a unit test
+  and this file changed.
+- Not tested: gateways other than strongSwan with EAP; a gateway that really
+  asks twice (strongSwan's does not; only a unit test); a real NetworkManager
+  strongSwan connection (item 28).
 
 ### #95 IK4 (package 0.9.68)
 
@@ -1786,6 +1835,12 @@ have the ping fix; new ones do.
     2025 evaluation), which you create, or allow an agent to create. Then
     run `test/lab/win-ikev2.md`. Test W3 there also shows whether item 26
     matters for Windows.
+
+28. **Import of a real NetworkManager strongSwan connection (IK6).** Tested
+    with fixtures and a stand-in for NetworkManager only, because a
+    strongSwan connection in this host's NetworkManager could change its
+    routes and DNS. If you have such a connection on another computer, try
+    `sudo vpncell import --from-nm` there.
 
 ## Final report
 
