@@ -85,6 +85,28 @@ func needVMIK(t *testing.T) {
 	t.Cleanup(func() { root(t, "down", "--kill", vmIKProfile); root(t, "down", "--kill", vmIKCertProfile) })
 }
 
+// waitTunnelQuiet waits until p's tunnel has carried no packet for 2 s, so
+// that no reply is on its way when the test deletes the link. The kernel
+// still decrypts an ESP packet that arrives after that, and with no XFRM
+// link to receive it, a capture on the physical interface sees the inner
+// packet (then dropped) as if it had come in there in clear text.
+func waitTunnelQuiet(t *testing.T, p string) {
+	t.Helper()
+	dir := "/sys/class/net/" + tunnelIf(t, p) + "/statistics/"
+	var last string
+	var since time.Time
+	waitFor(t, 20*time.Second, "no more packets in the tunnel", func() bool {
+		out, err := netnsExec(p, "cat", dir+"rx_packets", dir+"tx_packets")
+		if err != nil {
+			t.Fatalf("tunnel counters: %v %s", err, out)
+		}
+		if out != last {
+			last, since = out, time.Now()
+		}
+		return time.Since(since) >= 2*time.Second
+	})
+}
+
 // TestVMIKEv2: both logins against strongSwan on the VM, over IPv6 on the
 // real internet: the page behind the gateway, the exit addresses, the
 // pushed DNS, rekeys, restarts of the daemon and of charon during traffic,
@@ -183,6 +205,7 @@ func TestVMIKEv2(t *testing.T) {
 			l.stop()
 
 			// Fail closed against the real gateway.
+			waitTunnelQuiet(t, p)
 			if out, err := netnsExec(p, "ip", "link", "del", tunnelIf(t, p)); err != nil {
 				t.Fatalf("%v %s", err, out)
 			}

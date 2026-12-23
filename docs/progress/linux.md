@@ -1014,6 +1014,7 @@ passed before each run. Tests run against the installed package
 | #134, `--from-nm` part: NetworkManager connections' files are read as whoever could choose them (OpenVPN and OpenConnect); package 0.9.61 | `fix/import-nm-file-refs` | [#158](https://github.com/gallbotond/vpncell/pull/158) | merged |
 | #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | merged |
 | #137 session and profile bookkeeping: `--replace` with a broken old file, spoofed `current`, reuse of a removed name, address watcher start-up; package 0.9.69 | `fix/session-bookkeeping` | [#166](https://github.com/gallbotond/vpncell/pull/166) | merged |
+| false leak alarm in `TestVMIKEv2` (test only) | `fix/ikev2-vm-leak-false-alarm` | [#168](https://github.com/gallbotond/vpncell/pull/168) | merged |
 
 ### #145 (package 0.9.46)
 
@@ -1183,8 +1184,19 @@ IKEv2 code. The test deletes the tunnel link right after its last request.
 A reply still on its way (130 ms) is then decrypted without a link to go
 to, and the capture on the host's interface sees the decrypted copy. A
 capture shows the gateway's ESP packet and, 19 µs later, the copy with the
-same MAC addresses; nothing in clear text was sent or forwarded. The test
-is not fixed yet.
+same MAC addresses; nothing in clear text was sent or forwarded.
+
+Fixed on 2026-12-23 (test only, no new package): the test waits until the
+tunnel's packet counters have not changed for 2 s before it deletes the
+link. The capture and the leak filters are unchanged. With it,
+`vm-ikcert` passed in 15 of 15 valid runs (two sessions once used the host
+at the same time; those failures are not counted), and `TestVMIKEv2` and
+`TestVMIKEv2Overlap` pass. A real clear-text packet sent after the link is
+deleted still fails the test.
+
+Lab runs share the host too: `make itest` deletes every `vclab-*` namespace
+in its setup, and `Lab.Close` deletes every `vclab*` link on the host, so
+`test/ikspike` and `make itest` must not run at the same time.
 
 ## Issue run (2026-11-28)
 
