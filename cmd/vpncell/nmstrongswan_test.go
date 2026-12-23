@@ -46,6 +46,11 @@ func TestBuildImportNMStrongSwan(t *testing.T) {
 	secret := file("secret", []byte("a made-up line of text\n"))
 	link := filepath.Join(dir, "link.pem")
 	os.Symlink("/etc/vpncell", link)
+	// Without the package (CI) the link leads nowhere: refused all the same.
+	linkErr := "inside /etc/vpncell"
+	if _, err := os.Stat("/etc/vpncell"); os.IsNotExist(err) {
+		linkErr = "no such file"
+	}
 
 	const noUser = "vpncell-no-such-user"
 	eap := func(kv ...string) map[string]string {
@@ -72,7 +77,7 @@ func TestBuildImportNMStrongSwan(t *testing.T) {
 		{"--ca", eap("certificate", ""), nil, []string{"--ca", ca}, "", "ca = \"ca.pem\""},
 		{"the gateway's certificate", eap("certificate", server), nil, nil, "not a CA certificate", ""},
 		{"vpncell's own file", eap("certificate", "/etc/vpncell/secrets/x/ca.pem"), nil, nil, "inside /etc/vpncell", ""},
-		{"link to vpncell's folder", eap("certificate", link), nil, nil, "inside /etc/vpncell", ""},
+		{"link to vpncell's folder", eap("certificate", link), nil, nil, linkErr, ""},
 		{"read as the owner", eap(), []string{noUser}, nil, noUser + " cannot read " + ca, ""},
 		{"own CA, private connection", eap(), []string{noUser}, []string{"--ca", ca}, "", ""},
 		{"psk without a file", eap("method", "psk"), nil, nil, "--psk-file", ""},
