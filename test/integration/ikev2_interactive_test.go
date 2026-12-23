@@ -49,8 +49,11 @@ type gwLog struct{ attempts, answers int }
 func ikGWLog(t *testing.T, s *lab.Server) gwLog {
 	t.Helper()
 	b := mustRead(t, s.Responder.LogPath())
+	// A successful MSCHAPv2 login has one more message, without the secret:
+	// the client confirms the gateway's "success".
 	return gwLog{attempts: strings.Count(b, "parsed IKE_SA_INIT request 0 "),
-		answers: len(regexp.MustCompile(`parsed IKE_AUTH request \d+ \[ EAP/RES/(GTC|MSCHAPV2) \]`).FindAllString(b, -1))}
+		answers: len(regexp.MustCompile(`parsed IKE_AUTH request \d+ \[ EAP/RES/(GTC|MSCHAPV2) \]`).FindAllString(b, -1)) -
+			strings.Count(b, "EAP method EAP_MSCHAPV2 succeeded")}
 }
 
 // typeLogin runs a command in a pty that asks for the secret, and types it.
@@ -176,7 +179,7 @@ func TestIKEv2InteractiveLogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			sess := typeLogin(t, userAllowed, wrong, "login", p)
-			sess.expect(`the gateway refused`, 40*time.Second)
+			sess.expect(`the login was refused`, 40*time.Second)
 			sess.expect(`log in again:\s+vpncell login `+p, 5*time.Second)
 			if c := sess.wait(10 * time.Second); c == 0 {
 				t.Error("a refused login exits 0")
@@ -333,6 +336,39 @@ func TestIKEv2InteractiveReuse(t *testing.T) {
 		t.Errorf("the refused password was sent %d times", g.answers-n.answers)
 	}
 	assertLoginNeeded(t, p, "auth-failure")
+}
+
+// TestIKEv2InteractiveLifetime: a gateway that limits how long a login is
+// good for (AUTH_LIFETIME) makes charon log in again by itself before the
+// end. It has no code then: the gateway may see one attempt, but no answer.
+func TestIKEv2InteractiveLifetime(t *testing.T) {
+	needIK(t)
+	guardUserProfiles(t)
+	ensureDown(t, "t-ik1", "t-ik2")
+	s, logins := ikLoginsLab(t, lab.IKEVariant{Name: "lease", Auth: "eap-gtc", ReauthTime: "100s"})
+	const p = "t-ik3"
+	l := logins["lease"]
+	importIKLogin(t, p, s.HostGateway, l, ikTyped)
+	ev := subscribe(t)
+	n := ikGWLog(t, s)
+	typeLogin(t, userAllowed, l.Secret, "login", p).expect(`logged in; profile `+p+` is up`, 40*time.Second)
+	up := time.Now()
+	if e := ev.waitEvent(t, p, "login-needed", 130*time.Second); e.Reason != "login-used" {
+		t.Errorf("event reason %q, want login-used", e.Reason)
+	}
+	t.Logf("the tunnel lived %s", time.Since(up).Round(time.Second))
+	if d := time.Since(up); d < 95*time.Second {
+		t.Errorf("the tunnel ended before the gateway's limit, after %s", d)
+	}
+	end := ikGWLog(t, s)
+	if end.answers != n.answers+1 || end.attempts > n.attempts+2 {
+		t.Errorf("at the gateway: %+v, then %+v; want one answer and at most one more attempt", n, end)
+	}
+	time.Sleep(quiet)
+	if g := ikGWLog(t, s); g != end {
+		t.Errorf("vpncell tried again: %+v, then %+v", end, g)
+	}
+	assertLoginNeeded(t, p, "login-used")
 }
 
 // TestIKEv2InteractiveSafety: gateways that get no code, and what happens to
