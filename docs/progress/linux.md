@@ -814,7 +814,7 @@ passed before each run. Tests run against the installed package
 | #93 IK2: IKEv2 walking skeleton (certificates, IPv4, full tunnel); package 0.9.53, full suite pass (two known non-IK2 notes, see below) | `feat/ik2-ikev2-skeleton` | [#152](https://github.com/gallbotond/vpncell/pull/152) | merged |
 | #94 IK3: PSK, EAP-MSCHAPv2 and EAP-TLS logins, IPv6, split routes, failure reasons; package 0.9.64 | `feat/ik3-ikev2-logins` | [#164](https://github.com/gallbotond/vpncell/pull/164) | merged |
 | #95 IK4: network changes, dead gateways, NAT, reauthentication, flushed entries, tunnel MTU; strongSwan on `free-vm`; package 0.9.68 | `feat/ik4-ikev2-robustness` | [#167](https://github.com/gallbotond/vpncell/pull/167) | merged |
-| #96 IK5: libreswan 5.2 as a second gateway in the lab; reason `bad-answer`; checklist for Windows Server; package 0.9.71 | `feat/ik5-ikev2-interop` | PRLINK | merged |
+| #96 IK5: libreswan 5.2 as a second gateway in the lab; reason `bad-answer`; checklist for Windows Server; package 0.9.71 | `feat/ik5-ikev2-interop` | [#169](https://github.com/gallbotond/vpncell/pull/169) | merged |
 
 ### #93 IK2 (package 0.9.53)
 
@@ -963,7 +963,10 @@ passed before each run. Tests run against the installed package
   `checkIKLogin`, used for both gateways.
 - **Windows Server:** `test/lab/win-ikev2.md`, written from the
   documentation, not run (open item 27).
-- **Results:** RESULTS
+- **Results (2026-12-23):** full suite on 0.9.71 with `free-vm`: 120 pass,
+  6 skip (WSL2 only, package lifecycle), 0 fail; 22 of the cases are the new
+  ones against libreswan.
+- #96 stays open for the Windows Server half.
 
 ### #95 IK4 (package 0.9.68)
 
