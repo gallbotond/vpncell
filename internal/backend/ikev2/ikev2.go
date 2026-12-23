@@ -35,6 +35,7 @@ const (
 	ReasonProposal    = "no-proposal"
 	ReasonSelectors   = "no-selectors"
 	ReasonNoAddress   = "no-address"
+	ReasonBadAnswer   = "bad-answer"
 	ReasonWithheld    = "password-withheld"
 	ReasonConflict    = "identity-conflict"
 	ReasonCharon      = "charon"
@@ -51,6 +52,7 @@ var reasonTexts = map[string][2]string{
 	ReasonProposal:    {"the gateway accepts none of the proposed algorithms", "set ike_proposals and esp_proposals to what the gateway uses; vpncell keeps trying"},
 	ReasonSelectors:   {"the gateway offers none of the requested networks", "set remote_ts to networks behind the gateway; vpncell keeps trying"},
 	ReasonNoAddress:   {"the gateway assigned no virtual IP address", "the gateway must have an address pool for this login (is it full?); vpncell keeps trying"},
+	ReasonBadAnswer:   {"the gateway answers, but its answer breaks the IKEv2 rules and is refused", "a libreswan gateway before 5.5 does this when it pushes an IPv6 DNS server: take that out of its modecfgdns. Otherwise see the log. vpncell keeps trying"},
 	ReasonWithheld:    {"the gateway wants the password at once, so vpncell cannot check its certificate first and did not send it", "vpncell needs a gateway that sends an EAP identity request (strongSwan: eap_id = %any in the remote section), or another login"},
 	ReasonConflict:    {"another profile that is up uses the same identity", "bring that profile down, or give the two profiles different identities"},
 	ReasonCharon:      {"vpncell's charon is not running", "see journalctl -u " + brand.CharonUnit + "; vpncell starts it again"},
@@ -432,6 +434,10 @@ var failureLines = []struct{ sub, reason string }{
 	{"method failed", ReasonAuthFailure},
 	{"authentication_failed notify", ReasonAuthFailure},
 	{"auth_failed notify", ReasonAuthFailure},
+	// Answers that charon drops and asks for again, so a time-out follows.
+	{"invalid attribute length", ReasonBadAnswer},
+	{"could not decrypt payloads", ReasonBadAnswer},
+	{"message verification failed", ReasonBadAnswer},
 	{"giving up after", ReasonUnreachable},
 	{"retransmit", ReasonUnreachable},
 	{"unreachable", ReasonUnreachable},

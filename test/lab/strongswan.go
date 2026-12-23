@@ -2,9 +2,11 @@ package lab
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
@@ -214,10 +216,8 @@ func (c *Charon) call(cmd string, kv ...any) error {
 	return err
 }
 
-// ikePKI is a strongSwan lab server's CA, gateway and client
-// certificates, generated at runtime. Identities are DNS SANs.
 // IKEPKI is a lab IKE CA with a gateway and a client certificate (PEM,
-// ECDSA P-256, identities as DNS SANs).
+// identities as DNS SANs), generated at runtime.
 type IKEPKI struct {
 	CACert, CAKey         []byte
 	ServerCert, ServerKey []byte
@@ -227,9 +227,30 @@ type IKEPKI struct {
 // NewIKEPKI generates a CA "vclab-ike-ca-<name>" and certificates for
 // serverID and clientID. AddStrongSwan uses one per server; tests use a
 // second one for credentials the server must refuse.
+// The keys are ECDSA P-256.
 func NewIKEPKI(name, serverID, clientID string) (*IKEPKI, error) {
+	return newIKEPKI(name, serverID, clientID, false)
+}
+
+// newIKEPKI is NewIKEPKI with RSA 2048 keys if useRSA is set.
+func newIKEPKI(name, serverID, clientID string, useRSA bool) (*IKEPKI, error) {
+	newKey := func() (crypto.Signer, []byte, error) {
+		if useRSA {
+			k, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				return nil, nil, err
+			}
+			return k, pemBlock("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(k)), nil
+		}
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		der, err := x509.MarshalECPrivateKey(k)
+		return k, pemBlock("EC PRIVATE KEY", der), err
+	}
 	now := time.Now().Add(-time.Hour)
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caKey, caKeyPEM, err := newKey()
 	if err != nil {
 		return nil, err
 	}
@@ -238,13 +259,13 @@ func NewIKEPKI(name, serverID, clientID string) (*IKEPKI, error) {
 		NotBefore: now, NotAfter: now.Add(10 * 365 * 24 * time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
 	if err != nil {
 		return nil, err
 	}
 	ca, _ := x509.ParseCertificate(caDER)
 	leaf := func(id string, serial int64, eku x509.ExtKeyUsage) ([]byte, []byte, error) {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		k, keyPEM, err := newKey()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -253,16 +274,13 @@ func NewIKEPKI(name, serverID, clientID string) (*IKEPKI, error) {
 			NotBefore: now, NotAfter: now.Add(10 * 365 * 24 * time.Hour),
 			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{eku},
 		}
-		der, err := x509.CreateCertificate(rand.Reader, t, ca, &k.PublicKey, caKey)
+		der, err := x509.CreateCertificate(rand.Reader, t, ca, k.Public(), caKey)
 		if err != nil {
 			return nil, nil, err
 		}
-		kd, _ := x509.MarshalECPrivateKey(k)
-		return pemBlock("CERTIFICATE", der), pemBlock("EC PRIVATE KEY", kd), nil
+		return pemBlock("CERTIFICATE", der), keyPEM, nil
 	}
-	p := &IKEPKI{CACert: pemBlock("CERTIFICATE", caDER)}
-	kd, _ := x509.MarshalECPrivateKey(caKey)
-	p.CAKey = pemBlock("EC PRIVATE KEY", kd)
+	p := &IKEPKI{CACert: pemBlock("CERTIFICATE", caDER), CAKey: caKeyPEM}
 	if p.ServerCert, p.ServerKey, err = leaf(serverID, 2, x509.ExtKeyUsageServerAuth); err != nil {
 		return nil, err
 	}
@@ -272,25 +290,15 @@ func NewIKEPKI(name, serverID, clientID string) (*IKEPKI, error) {
 	return p, nil
 }
 
-// AddStrongSwan creates an IKEv2 lab responder (DESIGN.md §4.6.9 IK1):
-// charon in the lab namespace vclab-<name>, certificate login against a CA
-// generated at runtime, a virtual IPv4 pool 10.203.<index>.0/24, the lab
-// DNS responder 10.99.0.53 in the configuration payload, full tunnel
-// (local_ts 0.0.0.0/0).
-//
-// The responder listens on IKEServerAddr (UDP 500 and 4500) on a veth pair
-// to a second lab namespace, s.HostSideNS (IKEHostAddr), where a client's
-// charon runs. Both namespaces belong to the lab: the responder's SAs and
-// policies, and the client's, never touch the host namespace.
-//
-// The client's files are in s.ClientDir: ca.pem (the CA to pin),
-// client.pem and client.key; its identity is s.ClientID, the gateway's
-// s.ServerID.
-func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
-	if err := checkIndex("strongswan", index); err != nil {
+// addIKEServer makes what every IKEv2 responder in the lab has: its
+// namespace with the services, the "host side" namespace, the veth pair
+// between them (IKEServerAddr, IKEHostAddr) and the return route to the
+// virtual IPs. Remove deletes it all.
+func (l *Lab) addIKEServer(kind, name string, index int) (*Server, error) {
+	if err := checkIndex(kind, index); err != nil {
 		return nil, err
 	}
-	s := &Server{Name: name, Kind: "strongswan", Index: index, Port: 500, lab: l,
+	s := &Server{Name: name, Kind: kind, Index: index, Port: 500, lab: l,
 		SvcIP:      netip.AddrFrom4([4]byte{10, 99, 0, byte(100 + index)}),
 		Pool4:      netip.MustParsePrefix(fmt.Sprintf("10.203.%d.0/24", index)),
 		Gateway:    IKEServerAddr,
@@ -317,14 +325,37 @@ func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
 		{"ip", "-n", s.HostSideNS, "addr", "add", IKEHostAddr + "/24", "dev", "ike0"},
 		{"ip", "-n", srvNS, "link", "set", "ike0", "up"},
 		{"ip", "-n", s.HostSideNS, "link", "set", "ike0", "up"},
-		// Return route to the virtual IPs: charon installs no routes
-		// (routing_table = 0), the IPsec policy needs one to match.
+		// Return route to the virtual IPs: the responders install no
+		// routes, the IPsec policy needs one to match.
 		{"ip", "-n", srvNS, "route", "add", s.Pool4.String(), "via", IKEHostAddr},
 	} {
 		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
 		}
 	}
+	return s, nil
+}
+
+// AddStrongSwan creates an IKEv2 lab responder (DESIGN.md §4.6.9 IK1):
+// charon in the lab namespace vclab-<name>, certificate login against a CA
+// generated at runtime, a virtual IPv4 pool 10.203.<index>.0/24, the lab
+// DNS responder 10.99.0.53 in the configuration payload, full tunnel
+// (local_ts 0.0.0.0/0).
+//
+// The responder listens on IKEServerAddr (UDP 500 and 4500) on a veth pair
+// to a second lab namespace, s.HostSideNS (IKEHostAddr), where a client's
+// charon runs. Both namespaces belong to the lab: the responder's SAs and
+// policies, and the client's, never touch the host namespace.
+//
+// The client's files are in s.ClientDir: ca.pem (the CA to pin),
+// client.pem and client.key; its identity is s.ClientID, the gateway's
+// s.ServerID.
+func (l *Lab) AddStrongSwan(name string, index int) (*Server, error) {
+	s, err := l.addIKEServer("strongswan", name, index)
+	if err != nil {
+		return nil, err
+	}
+	srvNS := NetnsPrefix + name
 
 	p, err := NewIKEPKI(name, s.ServerID, s.ClientID)
 	if err != nil {
@@ -430,8 +461,8 @@ var IKEPorts = []int{500, 4500}
 // address and no route is added to the host namespace. It sets
 // s.HostGateway to the address vpncell's profile uses as server.
 func (s *Server) RelayIKE() error {
-	if s.Kind != "strongswan" {
-		return fmt.Errorf("%s is not a strongSwan lab server", s.Name)
+	if s.HostSideNS == "" {
+		return fmt.Errorf("%s is not an IKEv2 lab server", s.Name)
 	}
 	if len(s.relay) > 0 {
 		return nil
@@ -441,7 +472,7 @@ func (s *Server) RelayIKE() error {
 		f, err := newForwarder(s.Name+"-h", net.JoinHostPort(addr, fmt.Sprint(port)), net.JoinHostPort(IKEServerAddr, fmt.Sprint(port)), false, true)
 		if err != nil {
 			s.StopIKERelay()
-			return fmt.Errorf("strongSwan lab server %s: UDP relay on %s:%d in the host namespace: %w (another service on that port?)", s.Name, addr, port, err)
+			return fmt.Errorf("IKEv2 lab server %s: UDP relay on %s:%d in the host namespace: %w (another service on that port?)", s.Name, addr, port, err)
 		}
 		s.relay = append(s.relay, f)
 	}
