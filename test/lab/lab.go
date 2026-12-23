@@ -79,7 +79,7 @@ type Server struct {
 	ocBin                                   string
 	ClientCert, ClientKey, ClientP12        string
 
-	// strongSwan (IKEv2) servers: Gateway is the responder's IKE address
+	// IKEv2 servers (strongSwan, libreswan): Gateway is the responder's IKE address
 	// (IKEServerAddr), reached from HostSideNS (full namespace name), the
 	// lab namespace where a client's charon runs. Pool4 is the virtual IP
 	// pool; ServerID and ClientID the certificate identities; ClientDir
@@ -87,11 +87,12 @@ type Server struct {
 	// responder's charon (vici).
 	HostSideNS string
 	Pool4      netip.Prefix
-	Pool6      netip.Prefix // set by AddIKELogins
+	Pool6      netip.Prefix // set by AddIKELogins and AddLibreswan
 	ServerID   string
 	ClientID   string
 	ClientDir  string
 	Responder  *Charon
+	Pluto      *Pluto // libreswan servers: instead of Responder
 	// HostGateway is the relay's address on the host loopback (RelayIKE),
 	// where vpncell's charon reaches the responder.
 	HostGateway string

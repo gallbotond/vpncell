@@ -1209,8 +1209,18 @@ run `vpncell up`, so your account is not locked.
 | `no-proposal` | `ike_proposals`, `esp_proposals` |
 | `no-selectors` | `remote_ts` |
 | `no-address` | the gateway has no virtual address for you |
+| `bad-answer` | the gateway's answer breaks the IKEv2 rules, and strongSwan refuses it (see "Gateways" below) |
 | `password-withheld` | the gateway sends its certificate and the password challenge in one message, so vpncell cannot check the certificate first. It needs an EAP identity request from the gateway (strongSwan: `eap_id = %any`) |
 | `identity-conflict` | another profile that is up has the same identities with another secret or certificate. strongSwan picks credentials by identity, so the two cannot be up together |
+
+**Gateways.** Every release is tested against two:
+
+| Gateway | Works | Does not |
+|---|---|---|
+| strongSwan 6.0.4 | all four logins, IPv6, split tunnel, MOBIKE | |
+| libreswan 5.2 | `pubkey` (RSA and ECDSA), `psk`, IPv6, split tunnel | pushing an IPv6 DNS server: libreswan sends it malformed (`bad-answer`; fixed in 5.5), so list only IPv4 addresses in `modecfgdns`. EAP: 5.2 has no working EAP server. MOBIKE needs a gateway kernel with `CONFIG_XFRM_MIGRATE` |
+
+Windows Server (RRAS) and vendor firewalls have not been tested.
 
 **Profiles imported by older versions** ask for no IPv6 address. To get
 one, set `ipv6 = true` and `remote_ts = ["0.0.0.0/0", "::/0"]` in the

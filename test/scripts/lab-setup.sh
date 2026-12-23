@@ -78,10 +78,11 @@ libtalloc-dev libprotobuf-c-dev liboath-dev libnl-route-3-dev
 libreadline-dev liblz4-dev libseccomp-dev libcrypt-dev"
 # Fake servers (python3-openssl and python3-xmltodict for the Cisco stub).
 APT_FAKE="python3-flask python3-openssl python3-xmltodict"
-# Libraries libreswan's pluto links against that the host lacked.
+# Libraries libreswan's pluto links against that the host lacked, and the
+# tools for its certificate database (IK5).
 APT_LIBRESWAN="libldns3t64 libevent-pthreads-2.1-7t64 libunbound8 libnss3
 libnspr4 libevent-core-2.1-7t64 libcap-ng0 libaudit1 libldap2
-libcurl3t64-gnutls"
+libcurl3t64-gnutls libnss3-tools"
 
 CHECK_ONLY=0
 case "${1:-}" in

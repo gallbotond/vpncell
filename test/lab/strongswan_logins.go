@@ -27,11 +27,22 @@ const (
 	IKEHostGateway6 = "::1"
 )
 
-// IKEVariant describes one more connection of a strongSwan lab server.
+// IKEVariant describes one more connection of an IKEv2 lab server.
+// AddLibreswan knows Name, Auth (psk and pubkey), RSA, Over6, DNS6, LocalTS, NoIPv6 and
+// ESPProposals (in libreswan's own notation).
 type IKEVariant struct {
 	Name string
-	// Auth is the client's login: "psk", "eap-mschapv2" or "eap-tls".
+	// Auth is the client's login: "psk", "eap-mschapv2", "eap-tls" or, for
+	// libreswan, "pubkey".
 	Auth string
+	// RSA: RSA keys in the certificates instead of ECDSA (libreswan).
+	RSA bool
+	// Over6: the responder's IPv6 address instead of its IPv4 one
+	// (libreswan: a connection has one address).
+	Over6 bool
+	// DNS6: the gateway pushes an IPv6 DNS server too (libreswan;
+	// strongSwan always does when it has an IPv6 pool).
+	DNS6 bool
 	// LocalTS is what the gateway carries (default: everything, both
 	// families); a client's wider request is narrowed to it.
 	LocalTS []string
@@ -62,13 +73,9 @@ type IKELogin struct {
 	Dir      string
 }
 
-// AddIKELogins adds the variants to the responder, with an IPv6 pool
-// fd97:<index>::/112 next to the IPv4 one, and IPv6 between the two lab
+// addIKE6 adds the pool fd97:<index>::/112 and IPv6 between the two lab
 // namespaces.
-func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, error) {
-	if s.Kind != "strongswan" {
-		return nil, fmt.Errorf("%s is not a strongSwan lab server", s.Name)
-	}
+func (s *Server) addIKE6() error {
 	srvNS := NetnsPrefix + s.Name
 	s.Pool6 = netip.MustParsePrefix(fmt.Sprintf("fd97:%d::/112", s.Index))
 	for _, c := range [][]string{
@@ -77,8 +84,47 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 		{"ip", "-n", srvNS, "route", "add", s.Pool6.String(), "via", IKEHostAddr6},
 	} {
 		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
+			return fmt.Errorf("%s: %v: %s", strings.Join(c, " "), err, out)
 		}
+	}
+	return nil
+}
+
+// newIKELogin makes a variant's identities, secret and certificates and
+// writes the client's files.
+func (s *Server) newIKELogin(v IKEVariant) (*IKELogin, *IKEPKI, error) {
+	l := &IKELogin{IKEVariant: v, ServerID: v.Name + "." + s.Name + ".lab.test", ClientID: "client." + v.Name + ".lab.test",
+		User: "user-" + v.Name, Dir: filepath.Join(s.lab.Dir, "clients", s.Name+"-"+v.Name)}
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return nil, nil, err
+	}
+	l.Secret = hex.EncodeToString(b)
+	// A CA of its own per variant: a client must pin the right one.
+	p, err := newIKEPKI(s.Name+"-"+v.Name, l.ServerID, l.ClientID, v.RSA)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(l.Dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	for f, b := range map[string][]byte{"ca.pem": p.CACert, "client.pem": p.ClientCert, "client.key": p.ClientKey, "secret": []byte(l.Secret + "\n")} {
+		if err := os.WriteFile(filepath.Join(l.Dir, f), b, 0o600); err != nil {
+			return nil, nil, err
+		}
+	}
+	return l, p, nil
+}
+
+// AddIKELogins adds the variants to the responder, with an IPv6 pool
+// fd97:<index>::/112 next to the IPv4 one, and IPv6 between the two lab
+// namespaces.
+func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, error) {
+	if s.Kind != "strongswan" {
+		return nil, fmt.Errorf("%s is not a strongSwan lab server", s.Name)
+	}
+	if err := s.addIKE6(); err != nil {
+		return nil, err
 	}
 	c := s.Responder
 	pool4, pool6 := s.Name+"-pool4", s.Name+"-pool6"
@@ -91,25 +137,9 @@ func (s *Server) AddIKELogins(variants ...IKEVariant) (map[string]*IKELogin, err
 	}
 	out := map[string]*IKELogin{}
 	for _, v := range variants {
-		l := &IKELogin{IKEVariant: v, ServerID: v.Name + "." + s.Name + ".lab.test", ClientID: "client." + v.Name + ".lab.test",
-			User: "user-" + v.Name, Dir: filepath.Join(s.lab.Dir, "clients", s.Name+"-"+v.Name)}
-		b := make([]byte, 24)
-		if _, err := rand.Read(b); err != nil {
-			return nil, err
-		}
-		l.Secret = hex.EncodeToString(b)
-		// A CA of its own per variant: a client must pin the right one.
-		p, err := NewIKEPKI(s.Name+"-"+v.Name, l.ServerID, l.ClientID)
+		l, p, err := s.newIKELogin(v)
 		if err != nil {
 			return nil, err
-		}
-		if err := os.MkdirAll(l.Dir, 0o700); err != nil {
-			return nil, err
-		}
-		for f, b := range map[string][]byte{"ca.pem": p.CACert, "client.pem": p.ClientCert, "client.key": p.ClientKey, "secret": []byte(l.Secret + "\n")} {
-			if err := os.WriteFile(filepath.Join(l.Dir, f), b, 0o600); err != nil {
-				return nil, err
-			}
 		}
 		local, _ := Msg("auth", "pubkey", "id", l.ServerID, "certs", []string{string(p.ServerCert)})
 		remote, _ := Msg("auth", v.Auth, "eap_id", "%any")
@@ -184,7 +214,7 @@ func (s *Server) RelayIKE6() error {
 		f, err := newForwarder(s.Name+"-h", net.JoinHostPort(IKEHostGateway6, fmt.Sprint(port)), net.JoinHostPort(IKEServerAddr6, fmt.Sprint(port)), false, true)
 		if err != nil {
 			s.StopIKERelay()
-			return fmt.Errorf("strongSwan lab server %s: UDP relay on [%s]:%d in the host namespace: %w (another service on that port?)", s.Name, IKEHostGateway6, port, err)
+			return fmt.Errorf("IKEv2 lab server %s: UDP relay on [%s]:%d in the host namespace: %w (another service on that port?)", s.Name, IKEHostGateway6, port, err)
 		}
 		s.relay = append(s.relay, f)
 	}

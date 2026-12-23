@@ -360,6 +360,13 @@ func TestClassify(t *testing.T) {
 		{"establishing CHILD_SA 'x' failed", []string{"received INTERNAL_ADDRESS_FAILURE notify, no CHILD_SA built"}, ReasonNoAddress},
 		{"establishing CHILD_SA 'x' failed", []string{"unable to resolve gw.example.com, initiate aborted"}, ReasonResolve},
 		{"CHILD_SA 'x' not established after 30000ms", []string{"retransmit 1 of request with message ID 0"}, ReasonUnreachable},
+		// libreswan 5.2 with an IPv6 DNS server (IK5).
+		{"CHILD_SA 'x' not established after 30000ms", []string{"invalid attribute length 17 for INTERNAL_IP6_DNS", "CONFIGURATION verification failed", "could not decrypt payloads", "message verification failed", "IKE_AUTH response with message ID 1 processing failed", "retransmit 1 of request with message ID 1", "giving up after 3 retransmits"}, ReasonBadAnswer},
+		// libreswan 5.2 answers with its own networks if it has none of the
+		// requested ones.
+		{"establishing CHILD_SA 'x' failed", []string{"selected proposal: ESP:AES_GCM_16_256/NO_EXT_SEQ", "no acceptable traffic selectors found", "failed to establish CHILD_SA, keeping IKE_SA"}, ReasonSelectors},
+		// A stray bad packet does not hide the gateway's own answer.
+		{"establishing CHILD_SA 'x' failed", []string{"could not decrypt payloads", "received AUTHENTICATION_FAILED notify error"}, ReasonAuthFailure},
 		// The gateway asked for the password without a certificate.
 		{"establishing CHILD_SA 'x' failed", []string{"allow mutual EAP-only authentication", "no EAP key found for hosts 'gw' - 'bob'", "EAP_MSCHAPV2 method failed"}, ReasonServerCert},
 		// Certificate and challenge in one message.

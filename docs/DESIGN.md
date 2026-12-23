@@ -960,7 +960,7 @@ after: unchanged). Two profile namespaces connect at the same time.
 Added later: PSK and EAP (IK3, `TestLogins`, 4.6.7); NAT-T through a NAT,
 MOBIKE and host network changes, a dead gateway, and a vpncell charon next
 to a system strongSwan in the **same** namespace (IK4, `TestRobustness`,
-4.6.5 and 4.6.6). Not covered: libreswan and Windows (IK5).
+4.6.5 and 4.6.6). libreswan as the gateway: 4.6.11 (IK5).
 
 #### 4.6.2 Shape
 
@@ -1224,8 +1224,8 @@ Options:
   the IKE_SA is `CONNECTING`; `failed: <reason>` from charon's log lines for
   the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
   `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
-  `no-selectors`, `no-address`, `password-withheld`, `identity-conflict`,
-  `hook`, `charon`, `failed`. A wrong PSK, a refused certificate and an unknown gateway
+  `no-selectors`, `no-address`, `bad-answer` (IK5, 4.6.11),
+  `password-withheld`, `identity-conflict`, `hook`, `charon`, `failed`. A wrong PSK, a refused certificate and an unknown gateway
   identity look the same to the client (AUTHENTICATION_FAILED), so the hint
   names all of them. Bytes from `list-sas`.
 - **IPv6 and split tunnels (IK3):** with `ipv6 = true` vpncell asks for both
@@ -1411,6 +1411,43 @@ in charon's and the daemon's memory only (IK6, after OC5).
    (IK2): the relay listens on UDP 500 and 4500 of `127.0.99.<index>` (one
    address per responder, like the ocserv gateways) and sends from the
    responder's "host side" namespace.
+
+#### 4.6.11 Other gateways (IK5)
+
+The lab's second responder is libreswan 5.2 (`AddLibreswan`, `pluto` in a
+lab namespace). vpncell's connection (4.6.2) needed no change for it. What
+differs from strongSwan:
+
+- **Certificates and PSK work**, RSA and ECDSA, with IPv6 inside and outside
+  and with split routes. libreswan narrows the selectors like strongSwan.
+- **An IPv6 DNS server breaks the login.** libreswan sends
+  `INTERNAL_IP6_DNS` with 17 bytes (address and prefix length); RFC 7296
+  §3.15.1 says 0 or 16. charon refuses the whole IKE_AUTH response
+  (`invalid attribute length 17 for INTERNAL_IP6_DNS`), asks again and times
+  out, while the gateway counts the tunnel as up. `ipv6 = false` does not
+  help: libreswan sends every `modecfgdns` entry. Fixed upstream for 5.5
+  (libreswan #3134, unreleased on 2026-12-23). vpncell cannot repair the
+  answer, so it says what happened: the reason `bad-answer` (it was
+  `unreachable`, "the gateway did not answer").
+- **A network it does not carry.** If the profile asks for networks that the
+  gateway has none of (`remote_ts`), libreswan does not refuse
+  (`TS_UNACCEPTABLE`), but answers with its own networks. charon refuses
+  those (`no acceptable traffic selectors found`). The reason is
+  `no-selectors` as with strongSwan (it was `failed`).
+- **No EAP.** libreswan knows only EAP-TLS, and 5.2's responder gives up on
+  every first EAP message: the shared code wants an AUTH payload there.
+- **No MOBIKE** here: pluto needs a kernel with `CONFIG_XFRM_MIGRATE`, and
+  Ubuntu's 7.0 kernel has none. So this gateway also stands for those
+  without MOBIKE.
+- **A NAT that loses its mapping** (new client port) costs more than with
+  strongSwan, which follows within seconds: here nothing arrives until DPD
+  gives the tunnel up and the daemon logs in again, 80 s in
+  `TestIKEv2LibreswanRobust`. The same as for a gateway that crashed. A
+  gateway that says goodbye (restart, `--terminate`) is back in 5 s.
+
+Windows Server (RRAS) is a manual check:
+[test/lab/win-ikev2.md](../test/lab/win-ikev2.md). Not done yet: the VM does
+not exist (#63).
 
 ## 5. DNS per profile
 
@@ -2532,7 +2569,7 @@ refuses an install that would remove a package.
 | oathtool 2.6.14 | test harness | Ubuntu | present | GPL-3.0 | TOTP codes for OTP tests. |
 | strongSwan 6.0.4: `charon-systemd`, `strongswan-swanctl`, `libcharon-extra-plugins` | this host (client), local lab | Ubuntu universe | present; `strongswan*.service` and `ipsec.service` masked | GPL-2.0+ | IKEv2 client and responders, EAP methods, XFRM interfaces. Ubuntu's `/etc/strongswan.d/charon/resolve.conf` has `load = yes`: lab and backend configs must not load the resolve plugin (it would edit the host's DNS). |
 | strongSwan | `free-vm` | Debian 12 container | – | GPL-2.0+ | IKEv2 responder on the real internet path. |
-| libreswan 5.2 | local lab: `/opt/vpncell-lab/libreswan-5.2/usr/libexec/ipsec/pluto` | Ubuntu's `.deb` (5.2-2.2ubuntu2, sha256 pinned) from `apt-get download`, unpacked with `dpkg-deb -x`: no maintainer scripts; its unit, tmpfiles, logrotate and PAM files are dropped. Libraries from apt: `libldns3t64`, `libevent-pthreads-2.1-7t64` | `lab-setup.sh` | GPL-2.0 | Second IKEv2 implementation for interop (IK5, #96). The package conflicts with `strongswan-libcharon`, so apt cannot install it. Never run `pluto` in the host namespace; it needs explicit `--rundir`, `--nssdir`, `--secretsfile` and `--ctlsocket` in lab paths (the defaults are `/run/pluto` and `/etc/ipsec.d`). **Open (IK5):** `libnss3-tools` (`certutil`, to create pluto's NSS database) is not installed. |
+| libreswan 5.2 | local lab: `/opt/vpncell-lab/libreswan-5.2/usr/libexec/ipsec/pluto` | Ubuntu's `.deb` (5.2-2.2ubuntu2, sha256 pinned) from `apt-get download`, unpacked with `dpkg-deb -x`: no maintainer scripts; its unit, tmpfiles, logrotate and PAM files are dropped. Libraries from apt: `libldns3t64`, `libevent-pthreads-2.1-7t64`, `libnss3-tools` | `lab-setup.sh` | GPL-2.0 | Second IKEv2 implementation for interop (IK5, #96). The package conflicts with `strongswan-libcharon`, so apt cannot install it. Never run `pluto` in the host namespace; it needs explicit `--rundir`, `--nssdir`, `--secretsfile` and `--ctlsocket` in lab paths (the defaults are `/run/pluto` and `/etc/ipsec.d`). `libnss3-tools` (`certutil`, `pk12util`) makes pluto's NSS database (IK5). pluto runs its helpers from `/usr/libexec/ipsec`, which does not exist here: the lab lays the unpacked ones over `/usr/libexec` in pluto's own mount namespace. |
 | nftables 1.1.6, tcpdump 4.99.6, iproute2 6.19.0, python3 3.14 | this host, inside lab namespaces | Ubuntu | present; `lab-setup.sh` installs them if missing | various | NAT inside lab namespaces (IK4), captures, namespaces. |
 | FreeRADIUS 3.2.8 (optional) | local lab | Ubuntu | not installed | GPL-2.0 | RADIUS behind ocserv and EAP-RADIUS behind strongSwan. |
 | Keycloak (optional) | homelab VM | Upstream release | – (the user) | Apache-2.0 | Realistic SSO with TOTP MFA, SAML for the ASAv. |

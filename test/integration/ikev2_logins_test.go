@@ -65,7 +65,7 @@ func importIKLogin(t *testing.T, name, server string, l *lab.IKELogin, extra ...
 		text += fmt.Sprintf("local_id = %q\npsk_file = \"secret\"\n", l.User)
 	case "eap-mschapv2":
 		text += fmt.Sprintf("ca = \"ca.pem\"\neap_identity = %q\npassword_file = \"secret\"\n", l.User)
-	case "eap-tls":
+	case "eap-tls", "pubkey":
 		text += fmt.Sprintf("local_id = %q\nca = \"ca.pem\"\ncert = \"client.pem\"\nkey = \"client.key\"\n", l.ClientID)
 	}
 	f := filepath.Join(dir, "ikev2.toml")
@@ -135,12 +135,7 @@ func TestIKEv2Logins(t *testing.T) {
 	}
 	const p = "t-ik3"
 	ensureDown(t, "t-ik1", "t-ik2")
-	for _, tc := range []struct {
-		name, login, server string
-		extra               []string
-		ipv6                bool
-		routes              string
-	}{
+	for _, tc := range []ikLoginCase{
 		{"psk", "psk", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
 		{"eap-mschapv2", "pw", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
 		{"eap-tls", "tls", s.HostGateway, nil, true, "0.0.0.0/0 ::/0"},
@@ -151,107 +146,122 @@ func TestIKEv2Logins(t *testing.T) {
 		{"search domain", "psk", s.HostGateway, []string{`dns_search = ["lab.test"]`}, true, "0.0.0.0/0 ::/0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := logins[tc.login]
-			start := time.Now()
-			importIKLogin(t, p, tc.server, l, tc.extra...)
-			before := mustHostState(t)
-			phys := startCapture(t)
-			mk := marker()
-			if r := root(t, "up", p); r.code != 0 {
-				t.Fatalf("up: %v", r)
-			}
-			st := statusOf(t, p)
-			if st.State != "up" {
-				t.Fatalf("status: %+v", st)
-			}
-			var v4, v6 string
-			for _, a := range st.Addresses {
-				ad := netip.MustParsePrefix(a).Addr()
-				switch {
-				case s.Pool4.Contains(ad):
-					v4 = ad.String()
-				case s.Pool6.Contains(ad):
-					v6 = ad.String()
-				default:
-					t.Errorf("address %s is from no pool", a)
-				}
-			}
-			if v4 == "" || (v6 != "") != tc.ipv6 {
-				t.Errorf("addresses %v, want IPv4 and IPv6 = %v", st.Addresses, tc.ipv6)
-			}
-			sameSet := func(a, b []string) bool {
-				m := map[string]int{}
-				for _, x := range a {
-					m[x]++
-				}
-				for _, x := range b {
-					m[x]--
-				}
-				for _, n := range m {
-					if n != 0 {
-						return false
-					}
-				}
-				return true
-			}
-			if !sameSet(st.Routes, strings.Fields(tc.routes)) {
-				t.Errorf("routes %v, want %s", st.Routes, tc.routes)
-			}
-			if isSplit := tc.name == "split"; st.SplitTunnel != isSplit || st.RedirectGateway == isSplit {
-				t.Errorf("split %v, full %v", st.SplitTunnel, st.RedirectGateway)
-			}
-			if out := root(t, "status", p).stdout; tc.name == "split" && (!strings.Contains(out, "10.98.0.0/16") || !strings.Contains(out, "split tunnel")) {
-				t.Errorf("status does not show the split routes:\n%s", out)
-			}
-
-			if r := inProfile(t, userAllowed, p, "curl", "-sS", "-m", "10", "http://10.99.0.10/"+mk); r.code != 0 || !strings.Contains(r.stdout, "lab-server "+ikGW3) || !strings.Contains(r.stdout, "client "+v4) {
-				t.Errorf("IPv4: %v", r)
-			}
-			r6 := inProfile(t, userAllowed, p, "curl", "-6", "-sS", "-m", "10", "http://[fd99::10]/"+mk)
-			if ok := r6.code == 0 && strings.Contains(r6.stdout, "lab-server "+ikGW3) && strings.Contains(r6.stdout, "client "+v6); ok != tc.ipv6 {
-				t.Errorf("IPv6 works: %v, want %v: %v", ok, tc.ipv6, r6)
-			}
-			if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web.lab.test"); r.code != 0 || !strings.HasPrefix(r.stdout, "10.99.0.147") {
-				t.Errorf("DNS: %v", r)
-			}
-			// The lab knows svc.lab.test, and not "svc" alone.
-			if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "svc"); (r.code == 0) != (tc.name == "search domain") {
-				t.Errorf("short name: %v", r)
-			}
-
-			// The host: no change but this profile's XFRM entries. The outer
-			// packets are IPv6 only for the IPv6 gateway.
-			sas, _, encap := assertHostXfrm(t, xfrmIfID(t, st.Interface))
-			id := xfrmIfID(t, st.Interface)
-			if sas[id] < 2 || encap[id] != sas[id] {
-				t.Errorf("%d SAs, %d with ESP in UDP", sas[id], encap[id])
-			}
-			if d := lab.DiffState(withoutXfrm(before), withoutXfrm(mustHostState(t))); len(d) > 0 {
-				t.Errorf("host namespace changed while up:\n%s", strings.Join(d, "\n"))
-			}
-			if vs := viciSAs(t, p); len(vs) != 1 || vs[0].RemoteHost != tc.server {
-				t.Errorf("IKE_SAs %+v, want one with %s", vs, tc.server)
-			}
-			phys.stop()
-			if n, smp := phys.count("net 10.99.0.0/24 or net 10.203.0.0/16 or net fd99::/64 or net fd97::/16"); n > 0 {
-				t.Errorf("LEAK: %d packets on %s:\n%s", n, phys.iface, smp)
-			}
-			if phys.containsMarker(mk) {
-				t.Errorf("LEAK: marker on %s", phys.iface)
-			}
-			os.RemoveAll(filepath.Dir(phys.file))
-
-			// The secret: in charon only as long as it is needed, in no log.
-			has := strings.Contains(strings.Join(charonSecrets(t), " "), ikev2.SecretID(p))
-			if want := l.Auth == "psk"; has != want {
-				t.Errorf("a secret of the profile is in charon while up: %v, want %v (auth %s)", has, want, l.Auth)
-			}
-			noSecretInLogs(t, start, l.Secret)
-			ensureDown(t, p)
-			if d := lab.DiffState(before, mustHostState(t)); len(d) > 0 {
-				t.Errorf("host namespace changed:\n%s", strings.Join(d, "\n"))
-			}
+			checkIKLogin(t, s, logins[tc.login], p, tc)
 		})
+	}
+}
+
+// ikLoginCase is one login of a lab responder and what must come out.
+type ikLoginCase struct {
+	name, login, server string
+	extra               []string // more lines of the import file
+	ipv6                bool     // inside the tunnel
+	routes              string
+}
+
+// checkIKLogin imports p for the login, brings it up and checks its
+// addresses, routes, traffic, DNS, the host's state, and that nothing leaks.
+// The names "split" and "search domain" stand for those configurations.
+func checkIKLogin(t *testing.T, s *lab.Server, l *lab.IKELogin, p string, tc ikLoginCase) {
+	t.Helper()
+	start := time.Now()
+	importIKLogin(t, p, tc.server, l, tc.extra...)
+	before := mustHostState(t)
+	phys := startCapture(t)
+	mk := marker()
+	if r := root(t, "up", p); r.code != 0 {
+		t.Fatalf("up: %v", r)
+	}
+	st := statusOf(t, p)
+	if st.State != "up" {
+		t.Fatalf("status: %+v", st)
+	}
+	var v4, v6 string
+	for _, a := range st.Addresses {
+		ad := netip.MustParsePrefix(a).Addr()
+		switch {
+		case s.Pool4.Contains(ad):
+			v4 = ad.String()
+		case s.Pool6.Contains(ad):
+			v6 = ad.String()
+		default:
+			t.Errorf("address %s is from no pool", a)
+		}
+	}
+	if v4 == "" || (v6 != "") != tc.ipv6 {
+		t.Errorf("addresses %v, want IPv4 and IPv6 = %v", st.Addresses, tc.ipv6)
+	}
+	sameSet := func(a, b []string) bool {
+		m := map[string]int{}
+		for _, x := range a {
+			m[x]++
+		}
+		for _, x := range b {
+			m[x]--
+		}
+		for _, n := range m {
+			if n != 0 {
+				return false
+			}
+		}
+		return true
+	}
+	if !sameSet(st.Routes, strings.Fields(tc.routes)) {
+		t.Errorf("routes %v, want %s", st.Routes, tc.routes)
+	}
+	if isSplit := tc.name == "split"; st.SplitTunnel != isSplit || st.RedirectGateway == isSplit {
+		t.Errorf("split %v, full %v", st.SplitTunnel, st.RedirectGateway)
+	}
+	if out := root(t, "status", p).stdout; tc.name == "split" && (!strings.Contains(out, "10.98.0.0/16") || !strings.Contains(out, "split tunnel")) {
+		t.Errorf("status does not show the split routes:\n%s", out)
+	}
+
+	if r := inProfile(t, userAllowed, p, "curl", "-sS", "-m", "10", "http://10.99.0.10/"+mk); r.code != 0 || !strings.Contains(r.stdout, "lab-server "+s.Name) || !strings.Contains(r.stdout, "client "+v4) {
+		t.Errorf("IPv4: %v", r)
+	}
+	r6 := inProfile(t, userAllowed, p, "curl", "-6", "-sS", "-m", "10", "http://[fd99::10]/"+mk)
+	if ok := r6.code == 0 && strings.Contains(r6.stdout, "lab-server "+s.Name) && strings.Contains(r6.stdout, "client "+v6); ok != tc.ipv6 {
+		t.Errorf("IPv6 works: %v, want %v: %v", ok, tc.ipv6, r6)
+	}
+	if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "web.lab.test"); r.code != 0 || !strings.HasPrefix(r.stdout, s.SvcIP.String()+" ") {
+		t.Errorf("DNS: %v", r)
+	}
+	// The lab knows svc.lab.test, and not "svc" alone.
+	if r := inProfile(t, userAllowed, p, "getent", "ahostsv4", "svc"); (r.code == 0) != (tc.name == "search domain") {
+		t.Errorf("short name: %v", r)
+	}
+
+	// The host: no change but this profile's XFRM entries. The outer
+	// packets are IPv6 only for the IPv6 gateway.
+	sas, _, encap := assertHostXfrm(t, xfrmIfID(t, st.Interface))
+	id := xfrmIfID(t, st.Interface)
+	if sas[id] < 2 || encap[id] != sas[id] {
+		t.Errorf("%d SAs, %d with ESP in UDP", sas[id], encap[id])
+	}
+	if d := lab.DiffState(withoutXfrm(before), withoutXfrm(mustHostState(t))); len(d) > 0 {
+		t.Errorf("host namespace changed while up:\n%s", strings.Join(d, "\n"))
+	}
+	if vs := viciSAs(t, p); len(vs) != 1 || vs[0].RemoteHost != tc.server {
+		t.Errorf("IKE_SAs %+v, want one with %s", vs, tc.server)
+	}
+	phys.stop()
+	if n, smp := phys.count("net 10.99.0.0/24 or net 10.203.0.0/16 or net fd99::/64 or net fd97::/16"); n > 0 {
+		t.Errorf("LEAK: %d packets on %s:\n%s", n, phys.iface, smp)
+	}
+	if phys.containsMarker(mk) {
+		t.Errorf("LEAK: marker on %s", phys.iface)
+	}
+	os.RemoveAll(filepath.Dir(phys.file))
+
+	// The secret: in charon only as long as it is needed, in no log.
+	has := strings.Contains(strings.Join(charonSecrets(t), " "), ikev2.SecretID(p))
+	if want := l.Auth == "psk"; has != want {
+		t.Errorf("a secret of the profile is in charon while up: %v, want %v (auth %s)", has, want, l.Auth)
+	}
+	noSecretInLogs(t, start, l.Secret)
+	ensureDown(t, p)
+	if d := lab.DiffState(before, mustHostState(t)); len(d) > 0 {
+		t.Errorf("host namespace changed:\n%s", strings.Join(d, "\n"))
 	}
 }
 

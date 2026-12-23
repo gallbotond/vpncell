@@ -26,7 +26,8 @@ the repository.
 | `AddOpenVPN` | `openvpn` in the host namespace; its `up` script moves the tun device into the lab namespace | `127.0.0.1:51900+index` (UDP) | 11–12 |
 | `AddOcserv` | ocserv 1.3.0 inside the lab namespace (OC1, #82) | `https://127.0.99.<index>/`, TCP and UDP 443 | 21 |
 | `AddFake` | OpenConnect's fake servers for GlobalProtect, F5, Fortinet and Juniper (OC8, #89), as nobody inside the lab namespace | `https://127.0.99.<index>:4443/` (GlobalProtect also `127.0.98.<index>`), TCP | 71–74 (self-test), 81–94 |
-| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500 from the lab namespace `vclab-<name>-h`; from the host namespace through `RelayIKE` on `127.0.99.<index>` UDP 500 and 4500 (IK2, #93) | 31 (self-test), 41, 45 |
+| `AddStrongSwan` | strongSwan charon inside the lab namespace (IK1, #92) | `198.51.100.1` UDP 500/4500 from the lab namespace `vclab-<name>-h`; from the host namespace through `RelayIKE` on `127.0.99.<index>` UDP 500 and 4500 (IK2, #93) | 31 (self-test), 41, 45, 47 |
+| `AddLibreswan` | libreswan's pluto inside the lab namespace (IK5, #96) | as `AddStrongSwan` | 53 |
 
 Server indexes are 1–155 (`lab.MaxIndex`): `10.99.0.(100+index)` and the
 `10.20x.<index>.0/24` pools must stay valid addresses. The `Add…` helpers
@@ -292,6 +293,31 @@ their states and the daemon's journal and fails if one of them changed
 (`guardUserProfiles`), and compares `lab.HostState` (XFRM entries aside
 while a tunnel is up: they are checked separately, every one with a
 vpncell `if_id`).
+
+### libreswan (`AddLibreswan`)
+
+The second IKEv2 implementation (IK5, #96): `pluto` 5.2 from
+`/opt/vpncell-lab/libreswan-5.2` (`lab-setup.sh`), in the lab namespace
+`vclab-<name>`, with the same network, services, pools and client files as
+the strongSwan responder. `RelayIKE`, `RelayIKE6`, `StopIKERelay` and
+`RebindIKERelay` work the same.
+
+- One connection per `IKEVariant`: `psk` or `pubkey` (ECDSA, or `RSA`),
+  `Over6` (the responder's IPv6 address), `NoIPv6`, `LocalTS`,
+  `ESPProposals` in libreswan's notation, `DNS6` (pushes an IPv6 DNS server,
+  which 5.2 sends malformed). No EAP and no MOBIKE: DESIGN.md §4.6.11.
+- Everything is in the lab directory: configuration, secrets, NSS database,
+  control socket, log (`Server.Pluto.LogPath()`). `ip netns exec` gives
+  pluto its own mount namespace, where the unpacked helpers are laid over
+  `/usr/libexec`; the host does not see that mount.
+- `Server.Pluto`: `Whack(...)` (libreswan's control tool), `Stop`,
+  `Start`, and `Crash` (killed, SAs and policies gone, no goodbye).
+
+Tests: `make itest RUN='^TestIKEv2Libreswan' ITEST_ENV='VPNCELL_TEST_INSTALLED=1
+VPNCELL_TEST_VM=0'`.
+
+Windows Server (RRAS) is not in the lab: [win-ikev2.md](win-ikev2.md) is
+the manual checklist for it.
 
 ## lab-idp (Keycloak)
 
