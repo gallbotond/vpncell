@@ -345,6 +345,9 @@ test("login view from status and events (OC7)", async () => {
   assert.equal(loginReasonFromEvent({ state: "login-needed" }), undefined);
   assert.match(loginWhy("expired"), /expired/);
   assert.match(loginWhy("cookie-rejected"), /ended/);
+  assert.match(loginWhy("login-refused"), /refused/);
+  assert.match(loginWhy("login-failed"), /did not work/);
+  assert.match(loginWhy("login-used"), /one connection/);
   assert.match(loginWhy("no-login"), /needed/);
   assert.match(loginWhy(undefined), /needed/);
 });

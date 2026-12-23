@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -20,10 +21,17 @@ type IKEv2 struct {
 	Cert     string `toml:"cert"`
 	Key      string `toml:"key"`
 	// PSKFile holds the pre-shared key (auth = psk), PasswordFile the
-	// password of EAPIdentity (auth = eap-mschapv2): the first line.
+	// password of EAPIdentity (auth = eap-mschapv2, eap-gtc): the first line.
 	PSKFile      string `toml:"psk_file"`
 	EAPIdentity  string `toml:"eap_identity"`
 	PasswordFile string `toml:"password_file"`
+	// Login says where the password of eap-mschapv2 and eap-gtc comes from:
+	// password-file (default) or interactive (typed in `vpncell login`, never
+	// stored). ReusePassword: what is typed is a password that stays valid, not
+	// a one-time code, so the daemon may log in with it again (DESIGN.md
+	// §4.6.7).
+	Login         string `toml:"login"`
+	ReusePassword bool   `toml:"reuse_password"`
 	// RemoteTS are the traffic selectors vpncell asks for (what goes into
 	// the tunnel); default 0.0.0.0/0, and ::/0 with ipv6.
 	RemoteTS []string `toml:"remote_ts"`
@@ -40,6 +48,7 @@ const (
 	IKEAuthPubkey      = "pubkey"
 	IKEAuthPSK         = "psk"
 	IKEAuthEAPMSCHAPv2 = "eap-mschapv2"
+	IKEAuthEAPGTC      = "eap-gtc"
 	IKEAuthEAPTLS      = "eap-tls"
 
 	// MaxIKEProposals limits ike_proposals and esp_proposals; MaxIKETS
@@ -49,7 +58,7 @@ const (
 )
 
 // IKEAuths lists the supported methods, for messages.
-const IKEAuths = IKEAuthPubkey + ", " + IKEAuthPSK + ", " + IKEAuthEAPMSCHAPv2 + ", " + IKEAuthEAPTLS
+const IKEAuths = IKEAuthPubkey + ", " + IKEAuthPSK + ", " + IKEAuthEAPMSCHAPv2 + ", " + IKEAuthEAPGTC + ", " + IKEAuthEAPTLS
 
 // IKEAuthKeys returns the credential keys a method uses (ok: it is
 // supported). Any other credential key is refused, so that a file never
@@ -59,9 +68,51 @@ func IKEAuthKeys(auth string) (keys []string, ok bool) {
 		IKEAuthPubkey:      {"ca", "cert", "key"},
 		IKEAuthPSK:         {"psk_file"},
 		IKEAuthEAPMSCHAPv2: {"ca", "eap_identity", "password_file"},
+		IKEAuthEAPGTC:      {"ca", "eap_identity", "password_file"},
 		IKEAuthEAPTLS:      {"ca", "cert", "key"},
 	}[auth]
 	return keys, ok
+}
+
+// IKEPasswordAuth reports whether a method logs in with a user name and a
+// password (or a one-time code), which can be typed.
+func IKEPasswordAuth(auth string) bool {
+	return auth == IKEAuthEAPMSCHAPv2 || auth == IKEAuthEAPGTC
+}
+
+// CheckIKELogin checks login and reuse_password for a method and returns the
+// credential keys the profile uses: a typed password has no password_file.
+func CheckIKELogin(auth, login string, reuse bool) ([]string, error) {
+	keys, ok := IKEAuthKeys(auth)
+	if !ok {
+		return nil, fmt.Errorf("auth: %q is not supported (supported: %s)", auth, IKEAuths)
+	}
+	if reuse && login != LoginInteractive {
+		return keys, fmt.Errorf("reuse_password: only used with login = %q", LoginInteractive)
+	}
+	if login == "" {
+		return keys, nil
+	}
+	if !IKEPasswordAuth(auth) {
+		return keys, fmt.Errorf("login: not used with auth = %q", auth)
+	}
+	switch login {
+	case LoginPasswordFile:
+	case LoginInteractive:
+		keys = slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return k == "password_file" })
+	default:
+		return keys, fmt.Errorf("login: %q is not supported (supported: %s, %s)", login, LoginPasswordFile, LoginInteractive)
+	}
+	return keys, nil
+}
+
+// Interactive reports whether a user types the password (vpncell login).
+func (o *IKEv2) Interactive() bool { return o.Login == LoginInteractive }
+
+// CredentialKeys are the credential keys the profile uses.
+func (o *IKEv2) CredentialKeys() []string {
+	keys, _ := CheckIKELogin(o.Auth, o.Login, o.ReusePassword)
+	return keys
 }
 
 // DefaultRemoteTS is the selector of a full tunnel, DefaultRemoteTS6 its
@@ -75,10 +126,10 @@ var (
 func (o *IKEv2) WantIPv6() bool { return o.IPv6 != nil && *o.IPv6 }
 
 // LocalIdentity is the identity vpncell sends: local_id, or for
-// eap-mschapv2 the user name. Empty: charon uses the certificate's subject
+// password logins the user name. Empty: charon uses the certificate's subject
 // (pubkey, eap-tls) or the host's address (psk).
 func (o *IKEv2) LocalIdentity() string {
-	if o.LocalID == "" && o.Auth == IKEAuthEAPMSCHAPv2 {
+	if o.LocalID == "" && IKEPasswordAuth(o.Auth) {
 		return o.EAPIdentity
 	}
 	return o.LocalID
@@ -130,9 +181,9 @@ func (o *IKEv2) validate() error {
 	if o.Auth == "" {
 		o.Auth = IKEAuthPubkey
 	}
-	keys, ok := IKEAuthKeys(o.Auth)
-	if !ok {
-		return fmt.Errorf("auth: %q is not supported (supported: %s)", o.Auth, IKEAuths)
+	keys, err := CheckIKELogin(o.Auth, o.Login, o.ReusePassword)
+	if err != nil {
+		return err
 	}
 	need := map[string]bool{}
 	for _, k := range keys {
@@ -141,6 +192,9 @@ func (o *IKEv2) validate() error {
 	for _, f := range []struct{ name, val string }{{"ca", o.CA}, {"cert", o.Cert}, {"key", o.Key}, {"psk_file", o.PSKFile}, {"password_file", o.PasswordFile}} {
 		if !need[f.name] {
 			if f.val != "" {
+				if f.name == "password_file" && o.Interactive() {
+					return fmt.Errorf("%s: not used with login = %q", f.name, o.Login)
+				}
 				return fmt.Errorf("%s: not used with auth = %q", f.name, o.Auth)
 			}
 			continue

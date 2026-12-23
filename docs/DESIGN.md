@@ -909,7 +909,7 @@ after validation. What the protocols change, and how each case is handled:
   decodes the bytes; the pinned scripts are not edited. README states all of
   this.
 
-### 4.6 IPsec IKEv2 (design for #60 and #91; IK2, IK3 and IK4 built)
+### 4.6 IPsec IKEv2 (design for #60 and #91; IK2–IK6 built)
 
 Status: **approved** by the user on 2026-11-29 (IK0, #91), including
 the host XFRM state in 4.6.5; decisions in 4.6.10. Layers IK1–IK6 (#92–#97) build it; the
@@ -1041,7 +1041,7 @@ charon-systemd {
 }
 charon {
   load_modular = no
-  load = random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls
+  load = random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls eap-gtc
   port = 0                  # random IKE ports (verified)
   port_nat_t = 0
   receive_delay = 50        # ms, IKE_AUTH responses only (IK3, 4.6.7)
@@ -1225,7 +1225,8 @@ Options:
   the connection. Reasons (IK3, as #14 did for OpenVPN): `unreachable`,
   `name-not-found`, `server-cert`, `auth-failure`, `no-proposal`,
   `no-selectors`, `no-address`, `bad-answer` (IK5, 4.6.11),
-  `password-withheld`, `identity-conflict`, `hook`, `charon`, `failed`. A wrong PSK, a refused certificate and an unknown gateway
+  `password-withheld`, `identity-conflict`, `eap-method` and `second-prompt`
+  (IK6), `hook`, `charon`, `failed`. A wrong PSK, a refused certificate and an unknown gateway
   identity look the same to the client (AUTHENTICATION_FAILED), so the hint
   names all of them. Bytes from `list-sas`.
 - **IPv6 and split tunnels (IK3):** with `ipv6 = true` vpncell asks for both
@@ -1353,11 +1354,82 @@ built in IK3, with charon 6.0.4 (`test/ikspike`, `TestLogins`):
   gateway's place can test guesses offline. This is how IKEv2 PSK works.
   The import warns about a PSK under 20 bytes.
 
-Interactive EAP (password or OTP typed by the user) reuses the `login`
-request and the `login-needed` state designed for OpenConnect (§4.5.8,
-§11): the CLI asks for the secret, sends it in
-`login`, the daemon loads it with `load-shared` and initiates; it is kept
-in charon's and the daemon's memory only (IK6, after OC5).
+##### Interactive logins (IK6, #97)
+
+`login = "interactive"` in `[ikev2]`, with `auth = "eap-mschapv2"` or
+`"eap-gtc"`: the user types the password or the one-time code in `vpncell
+login`. It reuses the `login` request and the `login-needed` state of
+OpenConnect (§4.5.8, §11). The CLI runs no VPN program here: it asks for
+the secret without echo and sends it to the daemon, which gives it to
+charon when the gateway has proved itself. It is in no file, argument,
+environment variable, event, reply or log line.
+
+- **EAP methods** (strongSwan 6.0.4, read in its source and measured with
+  `TestInteractive` in `test/ikspike`):
+  - *EAP-MSCHAPv2* sends a response made from the password. A one-time code
+    works only at gateways that know the code in advance (or a RADIUS
+    server that does).
+  - *EAP-GTC* (new in IK6, also with a password file) sends the password or
+    code itself, readable for the gateway, so that it can ask any
+    backend: this is what most gateways with one-time codes use. The plugin
+    is in `libcharon-extra-plugins`, which the package suggests already.
+    Everything of IK3 applies, and matters more: the secret is loaded only
+    after `gatewayProved`, so a gateway without the right certificate gets
+    nothing. The same limit holds too: no EAP identity request, no login
+    (`password-withheld`).
+  - The profile names one method. If the gateway asks for the other one,
+    charon refuses, nothing is sent, and the reason `eap-method` says which
+    one the gateway wants. vpncell never changes by itself from a method
+    that hides the password to one that shows it.
+  - Not supported: EAP-MD5 (weak), EAP-TTLS and PEAP (a TLS tunnel inside
+    IKEv2, with a second certificate to check that charon takes from global
+    CAs), EAP-OTP (strongSwan has no implementation).
+- **One prompt per login.** charon's EAP-GTC client does not show the
+  gateway's text, and answers every request of a login with the same loaded
+  secret; vici has no way to ask back. A gateway that asks for the password
+  first and for the code in a second round would get the password twice,
+  which is a wrong code. So the daemon takes the secret out of charon as
+  soon as charon has written the message with it (the log line `generating
+  IKE_AUTH request … EAP/RES/GTC`); `receive_delay` leaves 50 ms before the
+  next request is handled. charon then finds nothing to answer with and the
+  login ends: `second-prompt`, not retried. This holds for password files
+  too. Gateways that take password and code in one line work.
+- **What was typed is good for one login attempt.** The daemon cannot tell a
+  one-time code from a password, so it treats everything as a code: the
+  secret is forgotten when it was sent, and also when the attempt ends
+  before that (an unreachable gateway: a code that is minutes old is a wrong
+  code). Then:
+
+  | What happens | State |
+  |---|---|
+  | refused | `login-needed`, `login-refused` |
+  | failed before or after sending, for another reason | `login-needed`, `login-failed`; `status` has the reason |
+  | connected, later the tunnel ends (dead gateway, end of the login's lifetime, network change without MOBIKE, charon crash) | `login-needed`, `login-used` |
+  | network change with MOBIKE, rekey, daemon restart | stays up: no login involved |
+  | `down` | `down` |
+
+  The daemon never starts an attempt without a secret, so a drop causes no
+  login at the gateway. charon does by itself in two cases (reauthentication
+  and an address change without MOBIKE, 4.6.6), but it has no secret: the
+  gateway sees an attempt that stops at the challenge, not a wrong code
+  (`TestIKEv2InteractiveLifetime`).
+- **`reuse_password = true`** is for a password that stays valid: the daemon
+  keeps it in memory and logs in again after a drop, with the backoff of
+  every profile, until `down`, a daemon restart (the tunnel is adopted, the
+  password is gone) or a refusal. A refused one is forgotten:
+  `login-needed`. It is off by default, because a wrong "on" sends a used
+  code again, and a wrong "off" only asks once more.
+- **A login in use is never replaced** (§4.5.8): `already_up` while the
+  daemon holds a secret or charon has an IKE_SA of the profile. The first
+  `login` request also checks what would stop the connection anyway
+  (charon, plugins, a system strongSwan), so nobody types a code for
+  nothing.
+- **Identities.** `eap_identity` is required: the user types the secret, not
+  the name. A typed secret does not count for `identity-conflict`: it is
+  in charon only during its own login, and logins that share an identity
+  run one after the other.
+- `login = "password-file"` is the default, so older profiles keep their
+  meaning.
 
 #### 4.6.8 Where the code lives
 
@@ -1382,7 +1454,7 @@ in charon's and the daemon's memory only (IK6, after OC5).
 | IK3 #94 | PSK, EAP-MSCHAPv2 (password file), EAP-TLS; IPv6 inside and outside; split routes from narrowed selectors; search domains from the import file (charon does not pass on the gateway's, 4.6.6); failure reasons | one lab variant each |
 | IK4 #95 | rekey, DPD, NAT-T through a lab NAT, MOBIKE and host network changes, `Adopt`, charon restart; strongSwan on `free-vm`; coexistence with a system strongSwan in a test namespace (4.6.5) | overlap, real IPv6 path, leak capture on `ens18`, restarts during traffic |
 | IK5 #96 | libreswan responder; Windows RRAS (manual) | libreswan in `make itest`; Windows checklist |
-| IK6 #97 | interactive EAP through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
+| IK6 #97 | interactive EAP (MSCHAPv2 and the new GTC) through `login`, `login-needed`, `import --from-nm` for NetworkManager-strongswan | secrets never in `ps`, the journal or `/run/vpncell`; refused login gives `login-needed`; NM golden test |
 
 #### 4.6.10 Decisions (approved by the user, 2026-11-29)
 
@@ -1794,13 +1866,15 @@ config = "/etc/vpncell/secrets/work/wg.conf"     # sanitized at import
 # [ikev2]                       # §4.6, backend = "ikev2"
 # server     = "vpn.example.com"
 # remote_id  = "vpn.example.com"
-# auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-tls"
+# auth       = "pubkey"         # "psk" | "eap-mschapv2" | "eap-gtc" | "eap-tls"
 # ca         = "/etc/vpncell/secrets/corp/ca.pem"    # not for psk
 # cert       = "/etc/vpncell/secrets/corp/cert.pem"  # pubkey, eap-tls
 # key        = "/etc/vpncell/secrets/corp/key.pem"
 # psk_file      = "/etc/vpncell/secrets/corp/psk"      # psk
-# eap_identity  = "alice"                              # eap-mschapv2
-# password_file = "/etc/vpncell/secrets/corp/password" # eap-mschapv2
+# eap_identity  = "alice"                              # eap-mschapv2, eap-gtc
+# password_file = "/etc/vpncell/secrets/corp/password" # eap-mschapv2, eap-gtc
+# login         = "password-file"  # or "interactive": typed (§4.6.7), no password_file
+# reuse_password = false        # interactive: keep it in memory for reconnects
 # local_id   = ""               # default: the certificate's subject
 # remote_ts  = ["0.0.0.0/0", "::/0"]
 # ipv6       = true             # also ask for an IPv6 virtual IP. The import
@@ -1980,13 +2054,15 @@ TOML file, with an allowlist like the others:
 server    = "vpn.example.com"      # host name or address; port 500 (4500 with NAT-T)
 remote_id = "vpn.example.com"      # default: server
 local_id  = ""                     # default: the certificate's subject / the EAP identity
-auth      = "pubkey"               # or psk, eap-mschapv2, eap-tls
+auth      = "pubkey"               # or psk, eap-mschapv2, eap-gtc, eap-tls
 ca        = "ca.pem"               # CA for the gateway's certificate (pubkey, eap-*)
 cert      = "client.pem"           # pubkey, eap-tls
 key       = "client.key"           # unencrypted PEM; encrypted keys are rejected
 psk_file  = "psk.txt"              # psk: the first line
-eap_identity  = "alice"            # eap-mschapv2: the user name, or DOMAIN\\user
-password_file = "password.txt"     # eap-mschapv2: the first line
+eap_identity  = "alice"            # eap-mschapv2, eap-gtc: the user name, or DOMAIN\\user
+password_file = "password.txt"     # eap-mschapv2, eap-gtc: the first line
+login     = "password-file"        # or "interactive": typed at login, no password_file
+reuse_password = false             # interactive: a password that stays valid (§4.6.7)
 remote_ts = ["0.0.0.0/0", "::/0"]  # what to send into the tunnel; narrower = split tunnel
 ipv6      = true                   # ask for an IPv6 virtual IP too (default, unless
                                    # remote_ts lists IPv4 networks only)
@@ -2007,7 +2083,40 @@ mobike    = true
   `policies`); IKEv1 (`version = 1`, aggressive mode, XAuth); encrypted
   keys; weak proposals (`modp768`, `modp1024`, `des`, `3des`, `md5`;
   `sha1` with a warning); PSKs under 20 bytes (warning: offline guessable).
-- `import --from-nm` for NetworkManager-strongswan connections is IK6.
+- **`import --from-nm`** (IK6) for NetworkManager-strongswan connections
+  (`vpn.service-type` `org.freedesktop.NetworkManager.strongswan`; the plugin
+  need not be installed). The `vpn.data` keys are from the plugin 1.6.4
+  (`properties/nm-strongswan.c`) and charon-nm 6.0.4 (`nm_service.c`). They
+  become an import file as above, so the same checks and report apply:
+  `address` → `server`; `remote-identity` → `remote_id`; `local-identity` →
+  `local_id`; `certificate` → `ca`; `usercert`, `userkey` → `cert`, `key`
+  (read as whoever could choose the paths, never from `/etc/vpncell`);
+  `user` → `eap_identity`; `remote-ts` → `remote_ts`; `ike`, `esp` → the
+  proposals, if `proposal = yes` (else charon-nm ignores them);
+  `method`: `cert` (and the old `key`) → `pubkey`, `eap-tls`, `psk`,
+  `eap` → `eap-mschapv2` with `login = "interactive"`.
+  - NetworkManager's `eap` takes any method the gateway wants; vpncell names
+    one. `--auth eap-gtc` chooses the other, and the reason `eap-method`
+    says when that is needed.
+  - **No secret is read from NetworkManager.** A password is typed at `vpncell
+    login`, or given with `--password-file`; a pre-shared key with
+    `--psk-file`. `password-flags` says whether NetworkManager keeps the
+    password: then it is no one-time code, and the profile gets
+    `reuse_password = true`. "Always ask" (2) leaves it off.
+  - **`certificate` is missing** in many connections: NetworkManager then
+    trusts the system's CAs, vpncell never does (4.6.10 item 5). The import
+    refuses and asks for `--ca FILE`. It also refuses a gateway's own
+    certificate there: vpncell pins CAs.
+  - **Refused, with the reason:** a `server-port` other than 500, keys on a
+    smart card or in an SSH agent (`cert-source`, or the old `method`),
+    `local-ts` without `virtual`, an unknown `method`, any other key not
+    listed here.
+  - **Not carried over, listed:** `encap` (vpncell uses UDP where there is a
+    NAT), `ipcomp`, `virtual = no` (vpncell always asks for an address),
+    `local-ts` with `virtual`, unused proposals, and the loose check of the
+    gateway's identity: without `remote-identity` NetworkManager takes any
+    identity if the certificate also has the address, vpncell expects the
+    address itself.
 
 ## 11. Control socket protocol
 
@@ -2030,6 +2139,8 @@ mobike    = true
 | `reload` | root | re-read profile files |
 | `login {profile}` (planned, §4.5.8) | allowed users | OpenConnect `interactive`/`sso` profiles: the login parameters from the profile (gateway URL, protocol, server pins, user group, user name, method), so the CLI can run `openconnect --authenticate` as the user; `already_up` while a login is in use (a cookie held or the unit active) |
 | `login {profile, cookie, connect_url, fingerprint, resolve}` (planned) | allowed users | `already_up` while a login is in use (never replaces one); checks them against the profile (pin, `connect_url` host is the gateway or in `allowed_hosts`, `resolve` names that host), keeps the cookie and the caller's uid in memory only, brings the profile up; reply as for `up` |
+| `login {profile}` for IKEv2 `interactive` profiles (§4.6.7) | allowed users | server, `eap_identity`, whether the password is reused; an error if the connection could not start anyway |
+| `login {profile, secret}` | allowed users | as above for the cookie: `already_up` while a login is in use; the secret in memory only, one attempt; reply as for `up`, also when the profile is `login-needed` again |
 | `tunnel_secret {profile}` (planned, internal) | root, only from the cgroup of `vpncell-openconnect@<profile>.service` (checked like `current`) | the cookie, `connect_url` and `resolve` for `oc-exec`; `not_found` when none is held (the unit then exits 2: login needed) |
 
 **Login needed (planned, §4.5).** A new state `login-needed` (in
@@ -2043,7 +2154,8 @@ An active tunnel is never `login-needed` (§4.5.5). `status` adds
 (who logged in) while a login is held, and `login_command` (`vpncell
 login <profile>`, `interactive`/`sso` only) while one is needed; the
 event carries `reason`
-(`no-login`, `cookie-rejected`, `expired`). Clients that do not know the
+(`no-login`, `cookie-rejected`, `expired`; for IKEv2 `login-refused`,
+`login-failed`, `login-used`, §4.6.7). Clients that do not know the
 state treat it as a failure (the extension already does).
 
 **The cookie** is a secret like the SOCKS password: it travels only in

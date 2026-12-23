@@ -1,0 +1,1 @@
+vpn.data:                               address = vpn.example.com, certificate = /home/user/.cert/nm-strongswan/example-ca.pem, encap = yes, ipcomp = yes, local-identity = laptop.example.com, method = eap, password-flags = 2, proposal = no, remote-identity = gw.example.com, remote-ts = 10.0.0.0/8;192.168.0.0/16, user = CORP\alice, virtual = yes

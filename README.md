@@ -460,7 +460,7 @@ running with the old settings, and `journalctl -u vpncelld` shows the error.
 | `vpncell up <profile>` / `down [--force\|--kill] <profile>` | bring a profile up or down (for OpenVPN, `up` exits with 3 if the tunnel is not connected after its 20 s wait; see "When an OpenVPN profile does not connect") |
 | `vpncell shell <profile>` | your shell inside the profile |
 | `vpncell run [-t\|-T] <profile> -- <cmd>...` | one command inside the profile |
-| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager OpenVPN, OpenConnect or WireGuard connection; without arguments, list them (see "Importing from NetworkManager") |
+| `sudo vpncell import --from-nm [<connection> <name>]` | import a NetworkManager OpenVPN, OpenConnect, IKEv2 (strongSwan) or WireGuard connection; without arguments, list them (see "Importing from NetworkManager") |
 | `sudo vpncell import [--user u] [--group g] [--replace] <name> <file>` | import a `wg-quick` or `.ovpn` config (`--replace`: new config, same settings; see "Updating a profile's config") |
 | `sudo vpncell remove [--force\|--kill] <profile>` | take a profile down and delete its profile file and `/etc/vpncell/secrets/<name>/` (see "Removing a profile") |
 | `sudo vpncell reload` | re-read `/etc/vpncell/profiles.d` |
@@ -613,17 +613,17 @@ names are resolved inside the profile (`proxyDNS`).
   needs a login (see below), and a red `!` when the tab is blocked (daemon
   not reachable, profile unknown, down with `autostart = "manual"`, or
   failed). Its tooltip names the profile and state.
-- **Login needed (OpenConnect `interactive` and `sso` profiles):** the
+- **Login needed (OpenConnect `interactive` and `sso`, IKEv2 `interactive`
+  profiles):** the
   profile's card shows a blue "login needed" state, why (no login yet, the
-  login expired, the gateway ended it), and the exact command to run in a
+  login expired, the gateway ended or refused it), and the exact command to run in a
   terminal, with a Copy button: `vpncell login corp`. The badge on a tab of
   a mapped container is a blue `!` and its tooltip has the same command. The
   popup follows the daemon's `profile_changed` events, so it shows the
   profile as up a moment after you log in. The tabs stay blocked (never
-  direct) until then. The popup has no login button: `vpncell login` runs
-  `openconnect` as you in a terminal (it asks for your password and code,
-  or opens your browser), and a button that starts that is a separate
-  design question.
+  direct) until then. The popup has no login button: `vpncell login` asks
+  for your password or code in a terminal (or opens your browser), and a
+  button that starts that is a separate design question.
 - **Only Multi-Account Containers can be mapped.** Default tabs and private
   windows always connect directly. Containers made by other extensions (for
   example Temporary Containers) get a new ID each time, so they are never
@@ -749,7 +749,8 @@ key by key, copies the files it uses root-only into
 same allowlist and report. The other `import` options work as usual
 (`--user`, `--group`, `--autostart`, `--replace`, `--auth-file`).
 
-- **OpenVPN**, **OpenConnect** and **WireGuard** connections are supported.
+- **OpenVPN**, **OpenConnect**, **IKEv2** (strongSwan) and **WireGuard**
+  connections are supported.
   For OpenVPN, `tap`, proxies, static-key mode, PKCS#11 and settings
   vpncell does not know make the import fail with the reason; import an
   `.ovpn` file then.
@@ -796,6 +797,29 @@ same allowlist and report. The other `import` options work as usual
   `f5`, `fortinet`, `array`) is passed on; the import applies the same
   rules as `--protocol` (see "OpenConnect profiles", for example `--login
   sso` works only with `anyconnect`).
+- **IKEv2 (NetworkManager-strongswan):** the gateway, the identities, the
+  CA, a client certificate with its key file, the user name, `remote-ts` and
+  custom proposals that are switched on are imported, as an IKEv2 import file
+  would be (see "IKEv2 profiles"). **No secret is read from
+  NetworkManager:** you type the password with `vpncell login NAME`, or give
+  it with `--password-file FILE`; a pre-shared key needs `--psk-file FILE`.
+  If NetworkManager keeps the password, the profile gets
+  `reuse_password = true`; if it always asks, the profile treats what you
+  type as a one-time code.
+  - `--auth eap-gtc`: NetworkManager takes any EAP method; a vpncell profile
+    names one, `eap-mschapv2` by default. `vpncell status` says so if the
+    gateway wants the other (`eap-method`).
+  - `--ca FILE`: many connections name no certificate, and NetworkManager
+    then trusts every CA of the computer. vpncell does not: the import asks
+    for the CA of the gateway. It also wants a CA, not the gateway's own
+    certificate.
+  - `--login-user`, `--cert` and `--key` win over the connection.
+  - **Refused, with the reason:** another port than 500, keys on a smart card
+    or in an SSH agent, `local-ts` without a virtual IP, and settings vpncell
+    does not know. **Not carried over, listed in the output:** `encap`,
+    `ipcomp`, `virtual = no`, proposals that are switched off, and
+    NetworkManager's loose check of the gateway's identity (set `remote_id` if
+    the gateway sends another name than its address).
 - `nmcli connection export` is not used: it drops settings such as
   `auth`.
 
@@ -1110,10 +1134,11 @@ Needs Linux with XFRM interfaces (not WSL2's current x64 kernel).
 | `pubkey` | client certificate | |
 | `psk` | pre-shared key | |
 | `eap-mschapv2` | user name and password | `libcharon-extra-plugins`, `libcharon-extauth-plugins` |
+| `eap-gtc` | user name and password or one-time code; the gateway can read it | `libcharon-extra-plugins` |
 | `eap-tls` | client certificate, over EAP | `libcharon-extra-plugins` |
 
-Logins that need you to type something (one-time codes) come in a later
-version.
+With the two password logins you can also type the password or a one-time
+code yourself (see "Typing the password or a one-time code" below).
 
 **One-time setup.** vpncell only suggests `charon-systemd`, because its
 package starts a system strongSwan that would conflict with vpncell's own
@@ -1125,7 +1150,7 @@ sudo systemctl mask strongswan.service
 sudo apt install charon-systemd
 ```
 
-For the two EAP logins also install their plugins:
+For the three EAP logins also install their plugins:
 
 ```bash
 sudo apt install libcharon-extra-plugins libcharon-extauth-plugins
@@ -1145,7 +1170,7 @@ TOML file of its own:
 server    = "vpn.example.com"      # host name or IP address
 remote_id = "vpn.example.com"      # the gateway's identity (default: server)
 local_id  = "alice@example.com"    # your identity (default: the certificate's subject)
-auth      = "pubkey"               # or "psk", "eap-mschapv2", "eap-tls"
+auth      = "pubkey"               # or "psk", "eap-mschapv2", "eap-gtc", "eap-tls"
 ca        = "ca.pem"               # the CA of the gateway's certificate (PEM)
 cert      = "client.pem"           # your certificate (PEM, or PKCS#12 without a passphrase)
 key       = "client.key"           # unencrypted PEM; may be in the cert file
@@ -1173,9 +1198,16 @@ psk_file  = "psk.txt"              # the key is the first line
 With a user name and password, instead of `cert` and `key` (`ca` stays):
 
 ```toml
-auth          = "eap-mschapv2"
+auth          = "eap-mschapv2"     # or "eap-gtc"
 eap_identity  = "alice"            # the user name, or "CORP\\alice" for a domain
 password_file = "password.txt"     # the password is the first line
+```
+
+To type the password instead of storing it, replace `password_file` with:
+
+```toml
+login          = "interactive"
+reuse_password = false             # true: a password that stays valid (see below)
 ```
 
 Keys that the chosen `auth` does not use are refused.
@@ -1197,7 +1229,38 @@ sets itself (`updown`, `if_id_in`, `vips`, `start_action`, `version = 1`,
 has proved its identity with its certificate, and takes it back when the
 login is done. A gateway that asks for the password without showing a
 certificate gets nothing. A refused password is not sent again until you
-run `vpncell up`, so your account is not locked.
+run `vpncell up`, so your account is not locked. With `eap-gtc` the gateway
+gets the password in readable form (inside the encrypted connection);
+`eap-mschapv2` sends only a proof made from it. vpncell uses the method in the
+profile and never changes to the other by itself.
+
+**Typing the password or a one-time code.** A profile with
+`login = "interactive"` stores no password:
+
+```bash
+vpncell login corp          # asks for the password or code, then connects
+```
+
+`vpncell up`, `shell` and `run` ask as well if they run in a terminal;
+otherwise they fail with `login-needed`, and `vpncell status` and the
+Firefox popup show the command. What you type goes to the daemon only and
+stays in its memory.
+
+- **It is good for one login.** vpncell cannot tell a one-time code from a
+  password, so it sends it once and forgets it, also when the gateway did
+  not answer. While the tunnel is up you need no new one: rekeys, daemon
+  restarts and network changes (with MOBIKE) keep it. When the tunnel ends
+  (the gateway stops answering or ends the login, or the network changes
+  without MOBIKE), the profile goes to `login-needed` and vpncell does not
+  contact the gateway until you log in again.
+- **`reuse_password = true`** is for a password that stays valid: vpncell
+  keeps it in memory and reconnects with it, until `vpncell down`, a restart
+  of the daemon, or a refusal. Do not set it for one-time codes: a used code
+  counts as a wrong one, and wrong ones can lock your account.
+- **One question per login.** A gateway that asks for the password first and
+  for the code in a second step is not supported (`second-prompt`). If it takes
+  both in one line, type them in one line.
+- A login in use is never replaced: run `vpncell down` first.
 
 **If it does not connect,** `vpncell status NAME` gives the reason:
 
@@ -1211,13 +1274,16 @@ run `vpncell up`, so your account is not locked.
 | `no-address` | the gateway has no virtual address for you |
 | `bad-answer` | the gateway's answer breaks the IKEv2 rules, and strongSwan refuses it (see "Gateways" below) |
 | `password-withheld` | the gateway sends its certificate and the password challenge in one message, so vpncell cannot check the certificate first. It needs an EAP identity request from the gateway (strongSwan: `eap_id = %any`) |
+| `eap-method` | the gateway wants another login method than `auth`; nothing was sent |
+| `second-prompt` | the gateway asked for a second password or code in the same login |
+| `login-used` | the tunnel ended, and what you typed was good for one login: log in again |
 | `identity-conflict` | another profile that is up has the same identities with another secret or certificate. strongSwan picks credentials by identity, so the two cannot be up together |
 
 **Gateways.** Every release is tested against two:
 
 | Gateway | Works | Does not |
 |---|---|---|
-| strongSwan 6.0.4 | all four logins, IPv6, split tunnel, MOBIKE | |
+| strongSwan 6.0.4 | all five logins, typed passwords and codes, IPv6, split tunnel, MOBIKE | |
 | libreswan 5.2 | `pubkey` (RSA and ECDSA), `psk`, IPv6, split tunnel | pushing an IPv6 DNS server: libreswan sends it malformed (`bad-answer`; fixed in 5.5), so list only IPv4 addresses in `modecfgdns`. EAP: 5.2 has no working EAP server. MOBIKE needs a gateway kernel with `CONFIG_XFRM_MIGRATE` |
 
 Windows Server (RRAS) and vendor firewalls have not been tested.
@@ -1491,9 +1557,9 @@ See also DESIGN.md §12 (every change made during the build) and §16.
 - IPv6 works in a profile only when its tunnel has an IPv6 address;
   otherwise IPv6 connections fail at once (no fallback).
 - IKEv2: the gateway's search domains are not used (strongSwan does not
-  pass them on; set `dns_search`). `eap-mschapv2` works only with gateways
-  that send an EAP identity request (see "IKEv2 profiles"). Logins with a one-time code are not
-  supported yet. Two profiles with the same identities but different
+  pass them on; set `dns_search`). `eap-mschapv2` and `eap-gtc` work only
+  with gateways that send an EAP identity request (see "IKEv2 profiles"),
+  and with one question per login. EAP-TTLS and PEAP are not supported. Two profiles with the same identities but different
   credentials cannot be up together. The host's XFRM tables hold the
   profile's SAs (see "IKEv2 profiles"); a system strongSwan service must
   stay masked; WSL2's x64 kernel has no XFRM interfaces.

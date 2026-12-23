@@ -369,7 +369,7 @@ func (d *Daemon) profileStatus(c *caller, p *profile.Profile, rt *rtProfile) con
 			ps.Warnings = append(ps.Warnings, wslEndpointWarnings(d.wsl.mode, st.Endpoints)...)
 		}
 	}
-	if p.Backend == profile.BackendOpenConnect {
+	if p.Backend == profile.BackendOpenConnect || needsLogin(p) {
 		if !st.LoginExpires.IsZero() && ps.State != backend.StateDown {
 			ps.LoginExpires = st.LoginExpires.Unix()
 		}

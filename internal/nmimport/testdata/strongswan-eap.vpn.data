@@ -1,0 +1,1 @@
+vpn.data:                               address = vpn.example.com, certificate = /home/user/.cert/nm-strongswan/example-ca.pem, encap = no, esp = aes256gcm16-ecp256, ike = aes256-sha256-ecp256, ipcomp = no, method = eap, password-flags = 1, proposal = no, server-port = 0, user = alice, virtual = yes

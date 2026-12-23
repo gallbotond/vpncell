@@ -88,7 +88,7 @@ var profiles = []struct {
 // systemd-resolved over D-Bus, even from a test namespace), no bypass-lan,
 // connmark, farp, dhcp. The responder's pools come over vici, so it needs
 // no attr plugin either.
-const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls"
+const plugins = "random nonce openssl pem pkcs1 pkcs8 x509 revocation constraints pubkey socket-default kernel-netlink vici updown eap-identity eap-mschapv2 eap-tls eap-gtc"
 
 // Go's main thread never runs inNS: package lab's init locks it to the
 // main goroutine.
@@ -293,6 +293,7 @@ func (c *charon) confTable(port, portNATT int, table string) string {
   filelog {
     spike {
       path = %[1]s
+      flush_line = yes
       time_format = %%T
       default = 1
       knl = 2

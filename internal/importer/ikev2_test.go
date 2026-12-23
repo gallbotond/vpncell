@@ -217,6 +217,27 @@ func TestParseIKEv2Logins(t *testing.T) {
 		t.Errorf("non-ASCII password: %v %v", err, rep.Warnings)
 	}
 
+	// Typed logins: no password in the import.
+	typed := srv + "ca = \"ca.pem\"\neap_identity = \"bob\"\nlogin = \"interactive\"\n"
+	kept := func(rep *Report, s string) bool { return strings.Contains(strings.Join(rep.Kept, "\n"), s) }
+	if c, rep, err = ParseIKEv2(typed+"auth = \"eap-gtc\"\n", files); err != nil || c.Login != profile.LoginInteractive || c.ReusePassword || c.Password != "" ||
+		!kept(rep, "eap_identity bob") || !kept(rep, "for each connection") || !warned(rep, "readable") {
+		t.Errorf("interactive: %v %+v %+v", err, c, rep)
+	}
+	if c, rep, err = ParseIKEv2(typed+"auth = \"eap-mschapv2\"\nreuse_password = true\n", files); err != nil || !c.ReusePassword || !kept(rep, "reconnects with it") || warned(rep, "readable") {
+		t.Errorf("reuse_password: %v %+v", err, rep)
+	}
+	for text, want := range map[string]string{
+		typed + "auth = \"eap-gtc\"\npassword_file = \"long\"\n": "password_file: not used with login",
+		eap + "eap_identity = \"bob\"\nreuse_password = true\n":  "reuse_password: only used with",
+		eap + "eap_identity = \"bob\"\nlogin = \"sso\"\n":        "login: \"sso\" is not supported",
+		ikBase + "login = \"interactive\"\n":                     "login: not used with auth",
+	} {
+		if _, _, err = ParseIKEv2(text, files); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %s", text, err, want)
+		}
+	}
+
 	// EAP-TLS: the identity must be a name of the certificate, or absent.
 	tls := ikBase + "auth = \"eap-tls\"\n"
 	if c, _, err = ParseIKEv2(tls, files); err != nil || len(c.Cert) == 0 || len(c.Key) == 0 {
@@ -286,6 +307,7 @@ func FuzzParseIKEv2(f *testing.F) {
 	f.Add("updown = \"x\"\n", "", "", "")
 	f.Add("server = \"a.b\"\nauth = \"psk\"\npsk_file = \"client.key\"\n", "", "", "x")
 	f.Add("server = \"a.b\"\nauth = \"eap-mschapv2\"\nca = \"ca.pem\"\neap_identity = \"bob\"\npassword_file = \"client.key\"\nipv6 = true\n", ca, "", "x")
+	f.Add("server = \"a.b\"\nauth = \"eap-gtc\"\nca = \"ca.pem\"\neap_identity = \"bob\"\nlogin = \"interactive\"\nreuse_password = true\n", ca, "", "")
 	f.Fuzz(func(t *testing.T, cfg, caf, certf, keyf string) {
 		files := map[string]string{"ca.pem": caf, "client.pem": certf, "client.key": keyf}
 		c, rep, err := ParseIKEv2(cfg, files)
@@ -297,7 +319,7 @@ func FuzzParseIKEv2(f *testing.F) {
 		if c.Server == "" || len(c.RemoteTS) == 0 {
 			t.Fatalf("incomplete: %+v", c)
 		}
-		keys, ok := profile.IKEAuthKeys(c.Auth)
+		keys, lerr := profile.CheckIKELogin(c.Auth, c.Login, c.ReusePassword)
 		have := map[string]bool{"ca": len(c.CA) > 0, "cert": len(c.Cert) > 0, "key": len(c.Key) > 0,
 			"psk_file": c.PSK != "", "eap_identity": c.EAPIdentity != "", "password_file": c.Password != ""}
 		for _, k := range keys {
@@ -305,8 +327,8 @@ func FuzzParseIKEv2(f *testing.F) {
 				t.Fatalf("auth %q without %s", c.Auth, k)
 			}
 		}
-		if !ok {
-			t.Fatalf("auth %q", c.Auth)
+		if lerr != nil {
+			t.Fatal(lerr)
 		}
 		if err := profile.CheckIKEServer(c.Server); err != nil {
 			t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ func owners(p *profile.Profile) []string {
 // loadSecret gives charon the profile's PSK or password.
 func loadSecret(ctx context.Context, s *vici.Session, p *profile.Profile, c *Credentials) error {
 	typ, data := "IKE", c.PSK
-	if p.IKEv2.Auth == profile.IKEAuthEAPMSCHAPv2 {
+	if profile.IKEPasswordAuth(p.IKEv2.Auth) {
 		typ, data = "EAP", c.Password
 	}
 	_, err := viciCall(ctx, s, "load-shared", msg("id", SecretID(p.Name), "type", typ, "data", data, "owners", owners(p)))
@@ -106,6 +107,19 @@ func gatewayProved(line, remoteID string) bool {
 // and not "EAP".
 var certSchemeRE = regexp.MustCompile(`^((RSA|ECDSA-(256|384|521)) signature|RSA_EMSA_[A-Z0-9_]+|ECDSA_WITH_[A-Z0-9_]+|ECDSA-(256|384|521)|ED25519|ED448)$`)
 
+// secretSent reports whether a line of charon's log says that charon wrote a
+// message with the password in it (EAP-GTC) or made from it (EAP-MSCHAPv2).
+// From then on the login needs it no more. charon would answer another
+// request with it, so the daemon takes it away: a gateway that wants a second
+// secret must not get the first one again, as a wrong code.
+func secretSent(line string) bool {
+	if !strings.HasPrefix(line, "generating IKE_AUTH request ") {
+		return false
+	}
+	f := strings.Fields(line)
+	return slices.Contains(f, "EAP/RES/GTC") || slices.Contains(f, "EAP/RES/MSCHAPV2")
+}
+
 // login is what charon uses to choose a credential for a profile, kept in
 // memory while the profile is up: charon chooses by identity among all it
 // has loaded, not by connection.
@@ -122,6 +136,12 @@ type login struct {
 
 func loginOf(p *profile.Profile, c *Credentials) login {
 	l := login{auth: p.IKEv2.Auth, id: p.IKEv2.LocalID}
+	// A typed password is not kept here, and need not be: a password is in
+	// charon only during its own login (enterLogin), and a one-time code
+	// differs every time.
+	if p.IKEv2.Interactive() {
+		return l
+	}
 	if l.secret = c.PSK + c.Password; l.secret != "" {
 		l.owners = owners(p)
 	}
@@ -256,6 +276,7 @@ func keyInUse(name, id string) bool {
 // packages that ship them. charon-systemd does not depend on those.
 var eapPlugins = map[string][]struct{ plugin, pkg string }{
 	profile.IKEAuthEAPMSCHAPv2: {{"eap-identity", "libcharon-extra-plugins"}, {"eap-mschapv2", "libcharon-extauth-plugins"}},
+	profile.IKEAuthEAPGTC:      {{"eap-identity", "libcharon-extra-plugins"}, {"eap-gtc", "libcharon-extra-plugins"}},
 	profile.IKEAuthEAPTLS:      {{"eap-identity", "libcharon-extra-plugins"}, {"eap-tls", "libcharon-extra-plugins"}},
 }
 

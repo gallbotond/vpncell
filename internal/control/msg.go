@@ -19,8 +19,9 @@ type Request struct {
 
 	Exec   *ExecRequest   `json:"exec,omitempty"`
 	Import *ImportRequest `json:"import,omitempty"`
-	// Login: OpenConnect interactive/sso login (DESIGN.md §4.5.8, §11).
-	// Without a cookie it asks for the login parameters.
+	// Login: OpenConnect interactive/sso login (DESIGN.md §4.5.8, §11), or
+	// the typed password of an IKEv2 profile (§4.6.7). Without a cookie or
+	// secret it asks for the login parameters.
 	Login *LoginRequest `json:"login,omitempty"`
 }
 
@@ -31,17 +32,22 @@ type LoginRequest struct {
 	ConnectURL  string `json:"connect_url,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Resolve     string `json:"resolve,omitempty"`
+	// Secret is the password or one-time code a user typed (IKEv2).
+	Secret string `json:"secret,omitempty"`
 }
 
 // LoginParams are the profile's login parameters (reply to a login
 // request without a cookie); the user never chooses the gateway.
 type LoginParams struct {
+	Backend    string   `json:"backend,omitempty"` // "ikev2"; empty: openconnect
 	Gateway    string   `json:"gateway"`
 	Protocol   string   `json:"protocol"`
 	ServerCert []string `json:"server_cert"`
 	Usergroup  string   `json:"usergroup,omitempty"`
 	User       string   `json:"user,omitempty"`
 	Method     string   `json:"method"` // "interactive" | "sso"
+	// Reuse: IKEv2, the secret is a password that is used for reconnects.
+	Reuse bool `json:"reuse,omitempty"`
 }
 
 // TunnelSecret is the reply to tunnel_secret (root, only from the

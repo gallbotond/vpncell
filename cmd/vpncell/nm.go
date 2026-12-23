@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +64,7 @@ func listNM() error {
 		}
 	}
 	if len(ok) == 0 {
-		fmt.Println("no NetworkManager OpenVPN, OpenConnect or WireGuard connections")
+		fmt.Println("no NetworkManager OpenVPN, OpenConnect, IKEv2 (strongSwan) or WireGuard connections")
 	} else {
 		fmt.Println("NetworkManager connections you can import (sudo vpncell import --from-nm <connection> <name>):")
 		for _, c := range ok {
@@ -88,7 +87,7 @@ func safe(s string) string {
 
 // buildImportNM builds the import request for NetworkManager connection
 // conn as profile name.
-func buildImportNM(name, connName, authFile string, tlsAuth bool, oc *ocFlags) (*control.ImportRequest, error) {
+func buildImportNM(name, connName, authFile string, tlsAuth bool, oc *ocFlags, ss *ssFlags) (*control.ImportRequest, error) {
 	if tlsAuth {
 		return nil, fmt.Errorf("--tls-auth is for config files; a NetworkManager connection already says whether it uses tls-auth or tls-crypt")
 	}
@@ -109,6 +108,15 @@ func buildImportNM(name, connName, authFile string, tlsAuth bool, oc *ocFlags) (
 	r, err := nmimport.Read(ctx, conn, c)
 	if err != nil {
 		return nil, err
+	}
+	if r.Kind == "ikev2" {
+		if authFile != "" {
+			return nil, fmt.Errorf("--auth-file is for OpenVPN; for an IKEv2 connection use --login-user and --password-file")
+		}
+		return buildImportNMStrongSwan(name, c, r, oc, ss)
+	}
+	if ss.used() {
+		return nil, fmt.Errorf("--ca, --auth and --psk-file apply to NetworkManager strongSwan (IKEv2) connections only; %q is %s", safe(c.ID), c.Kind)
 	}
 	if r.Kind == "openconnect" {
 		if authFile != "" {
@@ -260,11 +268,8 @@ func buildImportNMOpenConnect(name string, c nmimport.Connection, r *nmimport.Re
 		if f == "" {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(f); err == nil {
-			f = real
-		}
-		if f == "/etc/vpncell" || strings.HasPrefix(f, "/etc/vpncell/") {
-			return nil, fmt.Errorf("NetworkManager connection %q names %s, which is inside /etc/vpncell; refusing to read it", safe(c.ID), safe(f))
+		if err := notVpncellFile(f); err != nil {
+			return nil, fmt.Errorf("NetworkManager connection %q: %w", safe(c.ID), err)
 		}
 	}
 	fmt.Fprintf(os.Stdout, "read NetworkManager connection %q (%s)\n", safe(c.ID), r.Summary)

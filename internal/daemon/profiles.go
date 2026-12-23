@@ -70,10 +70,10 @@ func (d *Daemon) upLocked(p *profile.Profile, rt *rtProfile) error {
 			}
 		}
 	}
-	if needsLogin(p) && d.logins.get(p.Name) == nil {
-		// No cookie: login-needed without starting the unit (§4.5.7). A
-		// unit that still runs (adopted after a daemon restart) keeps its
-		// own cookie and was handled above.
+	if needsLogin(p) && !d.logins.usable(p.Name) {
+		// No cookie, or no typed password (§4.6.7): login-needed without
+		// starting the unit (§4.5.7). A unit that still runs (adopted after
+		// a daemon restart) keeps its own cookie and was handled above.
 		return d.upNeedsLogin(p, rt, ifn)
 	}
 	if err := d.wslModuleError(p); err != nil {
@@ -92,7 +92,15 @@ func (d *Daemon) upLocked(p *profile.Profile, rt *rtProfile) error {
 	}
 	ctx, cancel := context.WithTimeout(d.ctx, 60*time.Second)
 	defer cancel()
-	if err := b.Up(ctx, p, ifn); err != nil {
+	err = b.Up(ctx, p, ifn)
+	if needsIKELogin(p) {
+		d.logins.spend(p.Name, false) // one attempt, whatever came of it
+		if err != nil && d.refreshStatus(p, rt).State == backend.StateLoginNeeded {
+			d.log.Info("the login did not bring the profile up", "profile", p.Name, "err", err)
+			return errLoginNeeded(p.Name)
+		}
+	}
+	if err != nil {
 		d.setState(p.Name, rt, "failed: "+err.Error(), err.Error())
 		rt.mu.Lock()
 		rt.retryAt = time.Now().Add(nextBackoff(rt))
