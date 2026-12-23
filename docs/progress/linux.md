@@ -1018,7 +1018,7 @@ passed before each run. Tests run against the installed package
 | #136 daemon crash and denial-of-service hardening (control socket and SOCKS ports); package 0.9.65 | `fix/daemon-dos-hardening` | [#165](https://github.com/gallbotond/vpncell/pull/165) | merged |
 | #137 session and profile bookkeeping: `--replace` with a broken old file, spoofed `current`, reuse of a removed name, address watcher start-up; package 0.9.69 | `fix/session-bookkeeping` | [#166](https://github.com/gallbotond/vpncell/pull/166) | merged |
 | false leak alarm in `TestVMIKEv2` (test only) | `fix/ikev2-vm-leak-false-alarm` | [#168](https://github.com/gallbotond/vpncell/pull/168) | merged |
-| `test/ikspike` added to the shared resources in AGENTS.md; reason corrected below (docs only) | `chore/ikspike-shared-resource` | [#PRNUM](https://github.com/gallbotond/vpncell/pull/PRNUM) | merged |
+| `test/ikspike` added to the shared resources in AGENTS.md; reason corrected below (docs only) | `chore/ikspike-shared-resource` | [#170](https://github.com/gallbotond/vpncell/pull/170) | merged |
 
 ### #145 (package 0.9.46)
 
