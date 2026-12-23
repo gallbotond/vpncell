@@ -126,6 +126,9 @@ and `make test` can run in parallel. These are shared by the whole host, so
 only one agent at a time may use them:
 
 - `make itest`, the running daemon and the test VM (`free-vm`).
+- `make spike-ikev2` (`test/ikspike`): not during `make itest`, and not
+  twice at once. It fails if the host's links, XFRM tables or IKE ports
+  change while it runs, and `make itest` changes them.
 - Installing a `.deb` (one `/etc/vpncell`, one installed package).
 - Package version `0.9.N`: pick the next free number when you build, not
   when you start.
